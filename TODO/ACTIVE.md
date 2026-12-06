@@ -10,8 +10,9 @@
   from Macha 0.97.1; Ath answered its eleven questions, two of them passed to Tom.
 - Then step 3, which waits on nothing outside Ath: libath's interface, the data layer and the FUSE adapter (libfuse 3
   low-level API) over a metadata port with a fake. Then step 4, the merged engine (decision 12).
-- Asked of Dagda: whether its at-rest sealing lets Ath name existing data objects as pieces by their plain SHA-256,
-  and whether extent cutting lands in its G1 (large objects).
+- Extent cutting lands in Dagda's G1 (large objects), after its P0 and the Ilmarinen mission; Dagda sends G1's
+  design draft. Until then Ath builds against a cutter port with a fake and ships no cutter of its own unless it
+  needs one before G1.
 - Macha's map is answered; the hook interfaces go to Macha before step 3 builds them.
 - Waits on Dannan: 0.15.0, for atomic commit across names and slots, several nodes in one process, and post-quantum
   certificates and key exchange on its listener, and plain SHA-256 behind `crypto::Hash` for piece ids (decision 15).
@@ -65,8 +66,9 @@ All Tom's, 2026-12-06.
 14. Ath's namespace head carries the namespace and one opaque, versioned, bounded application root, nothing else.
    Macha keeps its cluster policy and telemetry in its own Dagda state. Reason: the namespace stays generic.
 15. Macha's media ids are kept across the cutover (Tom, to Macha), so every Ath filesystem, of either engine, names
-   a piece by the plain SHA-256 of its bytes, with no domain separation (Tom, here). Macha's Dagda data objects then
-   become Ath's pieces unchanged and no data is rewritten. libath gives a file's extent list (offset, length, hole,
+   a piece by the plain SHA-256 of its bytes, with no domain separation (Tom, here). That name is Ath's, kept in Ath's
+   extent map beside the opaque Dagda object id the piece is read by (Tom, 2026-12-06): Dagda's layout v20 makes
+   object ids SHA-384, and Ath never assumes an id's length or form. Macha's data is not rewritten. libath gives a file's extent list (offset, length, hole,
    piece id) on demand; readdir does not carry extents. Invariant 8 carries this one exception. Reason: one rule for
    both engines, and Macha's data and client-visible ids survive. The hash is Dannan's `crypto::Hash` port (plain
    SHA-256, in Dannan 0.15.0). Macha's live data is in extents of at most 4 MiB (its `dht.extent_size`), of any length
