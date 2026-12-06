@@ -6,18 +6,19 @@
   repository `github.com/tomdionysus/ath` (Tom, 2026-12-06). Commit and push again only when Tom asks.
 - Then step 2: the operation tables (POSIX's per operation, and the merged engine's), and with the Macha session the
   map of Macha's filesystem. Macha has answered how its FUSE works (design 4.12 and 5); Tom gave the word to start
-  the map (2026-12-06). Macha starts it after its current P0 steps (later today or tomorrow) and sends the path to
-  a first cut; the map names each stored format and where it lives.
+  the map (2026-12-06). Macha's first cut is `docs/ath-map.md` on Macha's branch `docs/ath-map` (b13a118f), read
+  from Macha 0.97.1; Ath answered its eleven questions, two of them passed to Tom.
 - Then step 3, which waits on nothing outside Ath: libath's interface, the data layer and the FUSE adapter (libfuse 3
-  low-level API) over a metadata port with a fake.
-- Open for Tom (design 11.2 and 11.3), under discussion: the merged engine as Macha's model, moved, and built
-  before the agreed engine. Tom asked whether Macha's engine is itself on Dannan and Dagda (it is); the answer is
-  with him.
+  low-level API) over a metadata port with a fake. Then step 4, the merged engine (decision 12).
+- Asked of Dannan: whether its crypto port offers plain SHA-256 (decision 15).
+- Asked of Dagda: whether its at-rest sealing lets Ath name existing data objects as pieces by their plain SHA-256,
+  and whether extent cutting lands in its G1 (large objects).
+- Macha's map is answered; the hook interfaces go to Macha before step 3 builds them.
 - Waits on Dannan: 0.15.0, for atomic commit across names and slots, several nodes in one process, and post-quantum
   certificates and key exchange on its listener. Ath pins 0.14.0 until then.
 - Waits on Dagda: the durable acceptor store (after its 0.8.0); the provider's head and claim clock for a domain per
   filesystem (ruled; queued by Dagda after 0.8.0 and wrap/2, which will send the port shape before building so Ath's
-  fake matches). Tell Dagda when the repository is up.
+  fake matches).
 
 ## What Ath is
 
@@ -55,7 +56,20 @@ All Tom's, 2026-12-06.
    Macha's cutover is a one-time migration, never a permanent reader of the old format (Macha's rule: no legacy
    formats before public release). It moves the stored namespace (Merkle tree, heads, conflict records), and either
    moves any un-replayed FUSE journal and spool or drains them before the switch. The live library must survive.
-12. FUSE is the libfuse 3 low-level API from the start. Reason: Macha's experience; the high-level API forced a second
+12. The merged engine is built before the agreed one (step 4 before step 5). Reason: it needs only what Dannan
+   0.14.0 and Dagda 0.7.1 already give (heads, claims, repair, the register map), is proved on Macha's suite, and
+   delivers decision 5; the agreed engine cannot finish before Dannan 0.15.0's atomic commit. (Tom asked whether
+   Macha's engine is itself on Dannan and Dagda: it is, which is why it waits on nothing unbuilt.)
+13. The merged engine has stable inode numbers and no hard links at first. Reason: a link count does not merge
+   cleanly across a split. The agreed engine has hard links in full.
+14. Ath's namespace head carries the namespace and one opaque, versioned, bounded application root, nothing else.
+   Macha keeps its cluster policy and telemetry in its own Dagda state. Reason: the namespace stays generic.
+15. Macha's media ids are kept across the cutover (Tom, to Macha), so every Ath filesystem, of either engine, names
+   a piece by the plain SHA-256 of its bytes, with no domain separation (Tom, here). Macha's Dagda data objects then
+   become Ath's pieces unchanged and no data is rewritten. libath gives a file's extent list (offset, length, hole,
+   piece id) on demand; readdir does not carry extents. Invariant 8 carries this one exception. Reason: one rule for
+   both engines, and Macha's data and client-visible ids survive. The hash is computed through Dannan's crypto port.
+16. FUSE is the libfuse 3 low-level API from the start. Reason: Macha's experience; the high-level API forced a second
    inode table, short timeouts and no kernel cache, and Macha plans to leave it.
 
 ## Order of work
@@ -83,4 +97,4 @@ Each step ends in a gate.
 
 Shard split size and when shards spread over slots; the inline bound, the maximum piece size and the compaction
 threshold; the session period and margin; the error a request fails with at its deadline and on a minority side;
-what macFUSE's low-level API lacks; hard links and inode numbers in the merged engine.
+what macFUSE's low-level API lacks; the fixed extent size Macha cuts at, and whether Ath keeps it.
