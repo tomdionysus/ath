@@ -132,7 +132,8 @@ behind it waits no longer than that bound.
 5. Nothing a holder has outlives its session, and no one waits on a dead holder longer than its session's time.
 6. A piece named by committed metadata is never collected.
 7. No request waits without a deadline, and background work never makes a request wait.
-8. Ath names no cryptographic algorithm.
+8. Ath names no cryptographic algorithm but one: a piece is named by the plain SHA-256 of its bytes, computed
+   through Dannan's crypto port, so Macha's data and its ids carry over unchanged.
 
 ## Non-bypassable end-to-end invariant
 

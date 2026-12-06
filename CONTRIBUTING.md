@@ -53,5 +53,6 @@ Dannan and Dagda are fetched at the tags `ATH_DANNAN_TAG` and `ATH_DAGDA_TAG` na
 
 `.clang-format` (Google base, 160 columns), `snake_case` functions and files, `PascalCase` types, `_`-prefixed
 private members, namespaces `ath::<subsystem>`, `#pragma once`, the header block on every source. Ath names no
-cryptographic algorithm: everything goes through Dannan's crypto ports, and no RSA is used anywhere Ath runs or
+cryptographic algorithm but the piece id, the plain SHA-256 of a piece's bytes: everything goes through Dannan's
+crypto ports, and no RSA is used anywhere Ath runs or
 serves.
