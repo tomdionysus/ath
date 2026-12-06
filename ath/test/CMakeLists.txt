@@ -1,0 +1,23 @@
+#
+# Ath - The Distributed Filesystem
+#
+# Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+# Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+#
+
+add_executable(ath_tests
+  ioc_check_test.cpp
+  tools_athd_test.cpp
+  version_test.cpp
+)
+# The fuzz targets, smoked by the suite once there are any.
+foreach(format ${ATH_FUZZ_TARGETS})
+  target_sources(ath_tests PRIVATE ../fuzz/${format}_fuzz.cpp)
+endforeach()
+target_link_libraries(ath_tests PRIVATE ath dannan::testing GTest::gtest_main ath_warnings)
+# The process tests run the real daemon.
+add_dependencies(ath_tests athd)
+target_compile_definitions(ath_tests PRIVATE ATHD_BINARY="$<TARGET_FILE:athd>"
+  ATH_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+  # Dannan's fixtures make their directories here, inside the build tree.
+  DANNAN_TEST_TEMP_ROOT="${CMAKE_CURRENT_BINARY_DIR}/tmp")

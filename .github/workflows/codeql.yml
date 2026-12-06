@@ -1,0 +1,65 @@
+#
+# Ath - The Distributed Filesystem
+#
+# Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+# Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+#
+# CodeQL security analysis of libath and athd, built as in CI.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['TODO/**', 'docs/**', '**/*.md']
+  schedule:
+    - cron: "23 4 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      # A private repository's run is read back by the analysis (actions: read).
+      actions: read
+      contents: read
+      security-events: write
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            g++ cmake ninja-build git ca-certificates curl libssl-dev zlib1g-dev libyaml-cpp-dev
+
+      - uses: actions/checkout@v7
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Boost
+        run: tools/ci.sh boost
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-and-quality
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DATH_DANNAN_REPOSITORY=https://github.com/tomdionysus/dannan.git \
+            -DATH_DAGDA_REPOSITORY=https://github.com/tomdionysus/dagda.git
+          cmake --build build -j "$(nproc)"
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:c-cpp"

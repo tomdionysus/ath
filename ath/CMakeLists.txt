@@ -1,0 +1,26 @@
+#
+# Ath - The Distributed Filesystem
+#
+# Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+# Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+#
+
+# Public headers are ath/include/ath/*.h, included as "ath/x.h"; everything else is included from
+# the repository root as "ath/<subsystem>/x.h".
+
+# libath: the filesystem as a library, linked into athd, the tools and the tests. Static for now; it
+# gains an install and export target (find_package(ath), ath::ath) with its public interface
+# (TODO/ACTIVE.md, step 3).
+add_library(ath STATIC
+  version.cpp
+)
+target_include_directories(ath
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated>
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
+)
+target_link_libraries(ath
+  PUBLIC dannan::dannan dagda::dagda OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+  PRIVATE ath_warnings
+)
