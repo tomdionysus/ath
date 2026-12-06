@@ -10,12 +10,12 @@
   from Macha 0.97.1; Ath answered its eleven questions, two of them passed to Tom.
 - Then step 3, which waits on nothing outside Ath: libath's interface, the data layer and the FUSE adapter (libfuse 3
   low-level API) over a metadata port with a fake. Then step 4, the merged engine (decision 12).
-- Asked of Dannan: whether its crypto port offers plain SHA-256 (decision 15).
 - Asked of Dagda: whether its at-rest sealing lets Ath name existing data objects as pieces by their plain SHA-256,
   and whether extent cutting lands in its G1 (large objects).
 - Macha's map is answered; the hook interfaces go to Macha before step 3 builds them.
 - Waits on Dannan: 0.15.0, for atomic commit across names and slots, several nodes in one process, and post-quantum
-  certificates and key exchange on its listener. Ath pins 0.14.0 until then.
+  certificates and key exchange on its listener, and plain SHA-256 behind `crypto::Hash` for piece ids (decision 15).
+  Ath pins 0.14.0 until then; its fake implements `crypto::Hash`.
 - Waits on Dagda: the durable acceptor store (after its 0.8.0); the provider's head and claim clock for a domain per
   filesystem (ruled; queued by Dagda after 0.8.0 and wrap/2, which will send the port shape before building so Ath's
   fake matches).
@@ -68,7 +68,10 @@ All Tom's, 2026-12-06.
    a piece by the plain SHA-256 of its bytes, with no domain separation (Tom, here). Macha's Dagda data objects then
    become Ath's pieces unchanged and no data is rewritten. libath gives a file's extent list (offset, length, hole,
    piece id) on demand; readdir does not carry extents. Invariant 8 carries this one exception. Reason: one rule for
-   both engines, and Macha's data and client-visible ids survive. The hash is computed through Dannan's crypto port.
+   both engines, and Macha's data and client-visible ids survive. The hash is Dannan's `crypto::Hash` port (plain
+   SHA-256, in Dannan 0.15.0). Macha's live data is cut at fixed 4 MiB offsets (its `dht.extent_size`); Ath's extent
+   map names pieces of any length, so those pieces are named as they are and new writes follow Ath's own measured
+   sizes. No fixed extent size is carried over.
 16. FUSE is the libfuse 3 low-level API from the start. Reason: Macha's experience; the high-level API forced a second
    inode table, short timeouts and no kernel cache, and Macha plans to leave it.
 
@@ -97,4 +100,4 @@ Each step ends in a gate.
 
 Shard split size and when shards spread over slots; the inline bound, the maximum piece size and the compaction
 threshold; the session period and margin; the error a request fails with at its deadline and on a minority side;
-what macFUSE's low-level API lacks; the fixed extent size Macha cuts at, and whether Ath keeps it.
+what macFUSE's low-level API lacks.
