@@ -6,7 +6,7 @@
   repository `github.com/tomdionysus/ath` (Tom, 2026-12-06). Commit and push again only when Tom asks.
 - Then step 2: the operation tables (POSIX's per operation, and the merged engine's), and with the Macha session the
   map of Macha's filesystem. Macha has answered how its FUSE works (design 4.12 and 5); Tom gave the word to start
-  the map (2026-12-06). Macha's first cut is `docs/ath-map.md` on Macha's branch `docs/ath-map` (b13a118f), read
+  the map (2026-12-06). Macha's first cut is `docs/ath-map.md` on Macha's branch `docs/ath-map` (584fd5f5; its history was rewritten, so older hashes are gone), read
   from Macha 0.97.1; Ath answered its eleven questions, two of them passed to Tom.
 - Then step 3, which waits on nothing outside Ath: libath's interface, the data layer and the FUSE adapter (libfuse 3
   low-level API) over a metadata port with a fake. Then step 4, the merged engine (decision 12).
