@@ -69,8 +69,8 @@ All Tom's, 2026-12-06.
    become Ath's pieces unchanged and no data is rewritten. libath gives a file's extent list (offset, length, hole,
    piece id) on demand; readdir does not carry extents. Invariant 8 carries this one exception. Reason: one rule for
    both engines, and Macha's data and client-visible ids survive. The hash is Dannan's `crypto::Hash` port (plain
-   SHA-256, in Dannan 0.15.0). Macha's live data is cut at fixed 4 MiB offsets (its `dht.extent_size`); Ath's extent
-   map names pieces of any length, so those pieces are named as they are and new writes follow Ath's own measured
+   SHA-256, in Dannan 0.15.0). Macha's live data is in extents of at most 4 MiB (its `dht.extent_size`), of any length
+   and offset until Macha confirms otherwise; Ath's extent map names pieces of any length at any offset, so those pieces are named as they are and new writes follow Ath's own measured
    sizes. No fixed extent size is carried over.
 16. FUSE is the libfuse 3 low-level API from the start. Reason: Macha's experience; the high-level API forced a second
    inode table, short timeouts and no kernel cache, and Macha plans to leave it.
