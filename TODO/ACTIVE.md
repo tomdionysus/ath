@@ -4,7 +4,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: step 3. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`); the operation
+Paused by Tom (2026-12-07, through the coordinator) before step 3 began; nothing is half done and no claim is
+held. Resume only on his word. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`); the operation
 tables are in `docs/operations.md`.
 
 Next, in order (each step ends in a gate):
