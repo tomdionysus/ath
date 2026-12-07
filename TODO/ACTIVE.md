@@ -11,11 +11,14 @@ and pushed to `develop`:
 - 3c, libath's inode-level async interface, in two slices: 3c-1 (ports for stage pins and the cutter with fakes,
   the write buffer, `fs::Filesystem`: open, read-your-writes, flush to commit, fsync, release, truncate, stop), then
   3c-2 (the read observer, hint, idle_for, extents). The tree-diff, liveness and app-root hooks wait for step 4.
-  3c-1 is next; its gate also moves the Dagda pin from 0.7.1 to 0.8.0. 3d, the FUSE adapter, with macFUSE's gaps
+  3c-1 is being written: the ports, the write buffer and `fs::Filesystem` are drafted; the fakes, the tests and
+  the gate are next, on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
   per operation.
+- The Dagda pin moves to 0.8.1 (the register-space collector), not 0.8.0, once its debs are on apt (the
+  coordinator's ruling); not part of 3c-1's gate.
 
-The dependency audit (the coordinator, 2026-12-07) is done and sent: Dannan's items all match its 0.15.0 plan;
-Dagda confirmed the staged hold is its Next item 2: the shape follows its register-space collector study (0.8.1) and goes to Ath, Aonbharr, Ilmarinen, then the maintainer. Ath sent the StagePins signature to build toward. Dagda suggests pinning 0.8.1 (the register-space collector) once on apt.
+The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
+below are where each stands.
 
 The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
 (`github.com/tomdionysus/ath`).
@@ -45,13 +48,13 @@ Next, in order (each step ends in a gate):
 
 | Item | Owner | Waits on |
 | --- | --- | --- |
-| Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
+| Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.1 until then |
 | Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0, the first minor after the v20 cut (confirmed); Ath moves its pin after step 3's gate |
 | Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's after its 0.15.0; Dagda's from its 0.9.0 |
-| A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); no release until the shape is agreed; Ath's StagePins signature sent |
+| A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); the shape goes to Ath, Aonbharr, Ilmarinen, then the maintainer; likely keyed by a Dagda lease the session holds. Ath's StagePins signature is in Dagda's plan; Ath builds against `fs::StagePins` with a fake |
 | Provider head and claim clock for a domain per filesystem | Dagda | its plan's item 8, after 0.9.0, the v20 cut and node retirement (not in 0.8.0); Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
-| Extent cutting in G1 (large objects) | Dagda | its plan's item 6 (Aonbharr's asks), the design to the maintainer first; Ath cuts through a port with a fake meanwhile |
+| Extent cutting in G1 (large objects) | Dagda | its plan's item 7 (Aonbharr's asks, after 0.11.0), the design to the maintainer first; Ath cuts through a port with a fake meanwhile |
 | macFUSE's low-level API gaps per operation | Ath | step 3 |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
