@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## Step 3b: the metadata port and its fake (2026-12-07)
+
+- `ath/meta/ports.h`: the metadata port (design 4.4) at the level of inodes, answered in two layers: the Outcome's
+  fault says whether the engine decided, the `Reply` inside carries the POSIX decision (`meta::Error`, stable
+  numbers). Holds per session for an open file's lifetime (K.9).
+- `ath/meta/namespace.{h,cpp}`: the operation rules as plain code over an in-memory namespace, each member one step
+  that changes nothing when it refuses: names (C.1), lookup, listings with cookies that survive change (L.1 to L.3),
+  create, mknod, mkdir, symlink, link, unlink, rmdir, rename with its flags (R.2 to R.9), ownership and times (T.2 to
+  T.5), extended attribute namespaces (X.1 to X.5), writes and punches over the extent map (D.5, D.6, D.9), statfs.
+- `ath/test/fakes/meta_fakes.h`: an engine over one namespace that posts every answer, fails calls without change,
+  and holds answers back; a settable wall clock.
+- Gate: `check` passed and `release` 71 of 71 on a build node.
+
 ## Step 3a: the data layer (2026-12-07)
 
 - `ath/data/ports.h`: the `Hash` port (the shape of Dannan 0.15.0's `crypto::Hash`) and the `PieceStore` port;
