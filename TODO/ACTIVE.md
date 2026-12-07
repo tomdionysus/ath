@@ -4,12 +4,14 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: step 3 (resumed on Tom's word, 2026-12-07; Tir ML keeps 2 cores per node, so Ath's jobs run at -j2).
-The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Ath now links Dannan and Dagda as packages
-(decision 23); the release gate passed 7 of 7 against them. The hooks note and design 4.10 follow decision 24; Dagda will propose
-a staged hold for pre-commit pieces. Next: libath's interface, the data layer and the FUSE adapter over fakes, with
-the hooks (stage pins behind a port with a fake until Dagda's hold lands).
-Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
+In progress: step 3, in slices, each gated (`check`, `release`) on a node at -j2 and pushed to `develop`:
+
+- 3a, the data layer: done (`TODO/COMPLETED.md`).
+- 3b, the metadata port and its fake: next. 3c, libath's inode-level async interface with the hooks (stage pins behind a
+  port with a fake until Dagda's hold lands). 3d, the FUSE adapter, with macFUSE's gaps per operation.
+
+The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
+(`github.com/tomdionysus/ath`).
 
 Next, in order (each step ends in a gate):
 

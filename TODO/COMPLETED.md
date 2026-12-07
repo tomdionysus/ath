@@ -2,6 +2,18 @@
 
 The record, newest first, with the gate counts.
 
+## Step 3a: the data layer (2026-12-07)
+
+- `ath/data/ports.h`: the `Hash` port (the shape of Dannan 0.15.0's `crypto::Hash`) and the `PieceStore` port;
+  `PieceRef` (the SHA-256 name, the opaque object id, the size).
+- `ath/data/extent_map.{h,cpp}`: the extent map (design 4.9, decision 13), with holes, joining, punch, truncate,
+  SEEK_DATA and SEEK_HOLE, a bound of 4096 extents, and stored form version 1, which refuses what a write could not
+  have made.
+- `ath/adapters/sha256_hash`: the real hash, over Dannan's `identity::sha256`. Fakes in `ath/test/fakes/`.
+- The first fuzz target, `extent_map` (a taken form is canonical), with `ath/fuzz/` building `ath_fuzz_<target>` and
+  the suite smoking every target.
+- Gate: `check` passed and `release` 34 of 34 on a build node.
+
 ## Linking the stack as packages (2026-12-07)
 
 - CMake finds Dannan (0.14) and Dagda (0.7.1, exact) with `find_package`; FetchContent and the `boost` step are gone.
