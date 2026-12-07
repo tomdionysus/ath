@@ -1,0 +1,264 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// The metadata port (design 4.4): what libath asks of a filesystem's metadata engine, at the level
+// of inodes. Both engines give it, the agreed one (design 4.5) and the merged one (design 4.11), so
+// libath and the FUSE adapter above it take one path whichever engine a filesystem was created on.
+//
+// An engine decides every rule that depends on the namespace's state, atomically with the change it
+// makes: a name that exists (K.1), a directory that is not empty (R.3), a move below itself (R.4), a
+// link count (K.5, K.7), the sticky directory (K.8), ownership (T.2 to T.5) and the extended
+// attribute namespaces (X.1 to X.3). Mode-bit checks against the caller are the mount's (C.4).
+//
+// An answer has two layers. The Outcome's fault says whether the engine decided at all: unavailable,
+// timed_out or cancelled when it did not, and then nothing is known to have changed (C.5, C.7). The
+// Reply inside says what it decided: done, or refused with a POSIX error, which the FUSE adapter turns
+// into an errno.
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/data/extent_map.h"
+#include "ath/data/ports.h"
+#include "dannan/contract/completion.h"
+
+namespace ath::meta {
+
+using data::Bytes;
+using Ino = uint64_t;
+using SessionId = uint64_t;
+
+// The root directory's inode number; numbers are never reused (C.2).
+inline constexpr Ino root_ino = 1;
+
+// The limits of docs/operations.md, Part 1.
+inline constexpr size_t name_max = 255;
+inline constexpr size_t symlink_max = 4095;
+inline constexpr size_t xattr_name_max = 255;
+inline constexpr size_t xattr_value_max = 65536;
+inline constexpr uint32_t link_max = 65000;
+// The most entries one readdir page carries.
+inline constexpr size_t readdir_page_max = 1024;
+
+// Permission bits as POSIX numbers them; a mode here never carries the type.
+inline constexpr uint32_t mode_suid = 04000;
+inline constexpr uint32_t mode_sgid = 02000;
+inline constexpr uint32_t mode_sticky = 01000;
+inline constexpr uint32_t mode_group_exec = 00010;
+inline constexpr uint32_t mode_bits = 07777;
+
+// What an engine refused, as POSIX names it. The numbers are stable: a new kind is added last.
+enum class Error : uint8_t {
+  none,
+  no_entry,        // ENOENT
+  exists,          // EEXIST
+  not_directory,   // ENOTDIR
+  is_directory,    // EISDIR
+  not_empty,       // ENOTEMPTY
+  invalid,         // EINVAL
+  too_many_links,  // EMLINK
+  name_too_long,   // ENAMETOOLONG
+  no_data,         // ENODATA
+  range,           // ERANGE
+  too_big,         // E2BIG
+  file_too_big,    // EFBIG
+  stale,           // ESTALE
+  not_permitted,   // EPERM
+  access,          // EACCES
+  busy,            // EBUSY
+  not_supported,   // EOPNOTSUPP
+  cross_device,    // EXDEV
+  no_space,        // ENOSPC
+  quota,           // EDQUOT
+  read_only,       // EROFS
+  again,           // EAGAIN: the file must be compacted before it takes more extents
+};
+
+// "none", "no_entry", "exists", and so on: the enumerator's name.
+const char* error_name(Error error) noexcept;
+
+enum class Type : uint8_t { regular = 1, directory, symlink, fifo, socket, char_device, block_device };
+
+// Times are nanoseconds since the Unix epoch (C.3), signed, so a time before 1970 is kept.
+struct Attr {
+  Ino ino = 0;
+  Type type = Type::regular;
+  uint32_t mode = 0;
+  uint32_t uid = 0;
+  uint32_t gid = 0;
+  // Names (T.1): for a directory, 2 plus its subdirectories while it has a name, else 0.
+  uint32_t nlink = 0;
+  uint64_t size = 0;
+  // 512-byte units of stored data (T.1).
+  uint64_t blocks = 0;
+  uint64_t rdev = 0;
+  int64_t atime = 0;
+  int64_t mtime = 0;
+  int64_t ctime = 0;
+
+  bool operator==(const Attr&) const = default;
+};
+
+// Who asks, as the kernel gives it. Privilege is uid 0.
+struct Caller {
+  uint32_t uid = 0;
+  uint32_t gid = 0;
+  std::vector<uint32_t> groups;
+
+  bool privileged() const noexcept { return uid == 0; }
+  bool in_group(uint32_t group) const noexcept {
+    if (group == gid) return true;
+    for (const uint32_t g : groups) {
+      if (g == group) return true;
+    }
+    return false;
+  }
+};
+
+// An inode to create: create, mknod, mkdir or symlink. The mode is the caller's, with the umask or
+// the parent's default ACL already applied by the mount (K.3); a symbolic link's is ignored (K.6).
+struct NewNode {
+  Type type = Type::regular;
+  uint32_t mode = 0644;
+  uint64_t rdev = 0;
+  std::string target;
+};
+
+// One time of a setattr (T.5): left alone, now on the engine's clock, or as given.
+struct TimeSet {
+  enum class Kind : uint8_t { omit, now, given };
+  Kind kind = Kind::omit;
+  int64_t ns = 0;
+};
+
+// What a setattr changes; an empty field is left alone.
+struct SetAttr {
+  std::optional<uint32_t> mode;
+  std::optional<uint32_t> uid;
+  std::optional<uint32_t> gid;
+  std::optional<uint64_t> size;
+  TimeSet atime;
+  TimeSet mtime;
+};
+
+enum class RenameFlag : uint8_t { none, noreplace, exchange, whiteout };
+
+// setxattr's XATTR_CREATE and XATTR_REPLACE (X.3).
+enum class XattrFlag : uint8_t { either, create, replace };
+
+// One entry of a listing (L.1 to L.3). `cookie` resumes the listing after it, and stays valid for
+// as long as the entry has its name. "." is cookie 1 and ".." cookie 2.
+struct DirEntry {
+  std::string name;
+  Attr attr;
+  uint64_t cookie = 0;
+};
+
+struct DirPage {
+  std::vector<DirEntry> entries;
+  // No entry follows the last one given.
+  bool end = false;
+};
+
+struct StatFs {
+  uint64_t inodes = 0;
+  // Bytes of stored data.
+  uint64_t bytes = 0;
+  uint32_t max_name = static_cast<uint32_t>(name_max);
+};
+
+// An engine's decision: done, with a value, or refused with an error.
+template <typename T = dannan::contract::Nothing>
+struct Reply {
+  Error error = Error::none;
+  T value{};
+
+  bool ok() const noexcept { return error == Error::none; }
+  static Reply success(T result = T{}) { return Reply{Error::none, std::move(result)}; }
+  static Reply refusal(Error why) { return Reply{why, T{}}; }
+};
+
+// A refusal of any Reply type: `return refuse(Error::stale);`.
+struct Refusal {
+  Error error;
+  template <typename T>
+  operator Reply<T>() const {
+    return Reply<T>::refusal(error);
+  }
+};
+inline Refusal refuse(Error error) noexcept { return Refusal{error}; }
+
+template <typename T>
+using Answer = dannan::contract::Done<dannan::contract::Outcome<Reply<T>>>;
+
+// A filesystem's metadata. Every member is thread-safe, waits on the engine (its agreement or its
+// spool) and on nothing else, and posts its answer to the executor given, never inline, by the
+// deadline. A change is committed when it is answered (A.5; M.1 in the merged engine). An inode
+// the filesystem no longer has is refused with stale (C.6).
+class Metadata {
+ public:
+  using Deadline = dannan::contract::Deadline;
+  using Executor = dannan::contract::Executor;
+  using Nothing = dannan::contract::Nothing;
+
+  virtual ~Metadata() = default;
+
+  virtual void getattr(Ino ino, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  // N.1, N.2. The lookup count is the mount's; a held inode is hold()'s.
+  virtual void lookup(Ino parent, std::string name, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  // Up to `max` entries (at most readdir_page_max) after the entry whose cookie is `after`; 0
+  // starts the listing.
+  virtual void readdir(Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<DirPage> done) = 0;
+  // N.4.
+  virtual void readlink(Ino ino, Deadline deadline, Executor executor, Answer<std::string> done) = 0;
+
+  // create, mknod, mkdir, symlink: K.1, K.2, K.4 to K.6.
+  virtual void make(Ino parent, std::string name, NewNode node, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  // K.7.
+  virtual void link(Ino ino, Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  // K.8, K.9.
+  virtual void unlink(Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  // K.10.
+  virtual void rmdir(Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  // R.1 to R.9.
+  virtual void rename(Ino parent, std::string name, Ino new_parent, std::string new_name, RenameFlag flag, Caller caller, Deadline deadline, Executor executor,
+                      Answer<Nothing> done) = 0;
+  // T.2 to T.5.
+  virtual void setattr(Ino ino, SetAttr set, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+
+  // X.1 to X.5. The mount answers a size-0 or too-small buffer (X.4) from the value.
+  virtual void getxattr(Ino ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Bytes> done) = 0;
+  virtual void listxattr(Ino ino, Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) = 0;
+  virtual void setxattr(Ino ino, std::string name, Bytes value, XattrFlag flag, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void removexattr(Ino ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+
+  // A regular file's extent map: a read's plan, lseek (D.10), the extent list, a census.
+  virtual void extents(Ino ino, Deadline deadline, Executor executor, Answer<data::ExtentMap> done) = 0;
+  // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
+  virtual void write(Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
+                     Executor executor, Answer<Attr> done) = 0;
+  // fallocate's punch (D.9): the range reads as zeros; the size is kept.
+  virtual void punch(Ino ino, uint64_t offset, uint64_t length, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+
+  // A session holds an inode while it has it open or looked up, so its last name may go and it keeps
+  // working (K.9). Holds of one session on one inode count.
+  virtual void hold(Ino ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  // One hold less; invalid when the session holds none. An inode with no names and no holds is freed.
+  virtual void release(Ino ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  // Every hold of the session goes, as when it ends.
+  virtual void end_session(SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+
+  // F.1: the filesystem's own usage; the mount adds quota and capacity.
+  virtual void statfs(Deadline deadline, Executor executor, Answer<StatFs> done) = 0;
+};
+
+}  // namespace ath::meta

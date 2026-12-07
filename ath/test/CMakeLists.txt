@@ -11,6 +11,8 @@ add_executable(ath_tests
   data_fakes_test.cpp
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
+  meta_fakes_test.cpp
+  meta_namespace_test.cpp
   tools_athd_test.cpp
   version_test.cpp
 )
