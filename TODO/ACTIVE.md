@@ -20,7 +20,9 @@ and pushed to `develop`:
   and being gated on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
   per operation.
 - The Dagda pin moves to 0.8.1 (the register-space collector), not 0.8.0: now the only work, against unpacked
-  debs until they are on apt.
+  debs until they are on apt. 0.8.1 is not yet tagged; Dagda sends the tag and the staged debs' path when they
+  exist. It is a patch on 0.8.0 on Dannan 0.14.1, adding only collector types, so Ath expects no code change:
+  the repin is `build/remote.sh`'s package list, CMake's pin, and the gate.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
