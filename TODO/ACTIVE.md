@@ -4,18 +4,23 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: step 3, in slices, each gated (`check`, `release`) on a claimed node (-j no more than the cores claimed)
+**Paused by the maintainer's order (relayed by the coordinator, 2026-12-07):** every project gets up to date on
+Dannan and Dagda first. Ath does only the Dagda 0.8.1 repin (against unpacked debs until 0.8.1 is on apt), fixes
+only what it breaks, and gates it. Step 3c and every other item below waits. 3c-1's draft is on
+`feature/3c-1` (42f49da): `check` passes; the release build and tests have not run.
+
+Before the pause: step 3, in slices, each gated (`check`, `release`) on a claimed node (-j no more than the cores claimed)
 and pushed to `develop`:
 
 - 3a, the data layer, and 3b, the metadata port and its fake: done (`TODO/COMPLETED.md`).
 - 3c, libath's inode-level async interface, in two slices: 3c-1 (ports for stage pins and the cutter with fakes,
   the write buffer, `fs::Filesystem`: open, read-your-writes, flush to commit, fsync, release, truncate, stop), then
   3c-2 (the read observer, hint, idle_for, extents). The tree-diff, liveness and app-root hooks wait for step 4.
-  3c-1 is being written: the ports, the write buffer and `fs::Filesystem` are drafted; the fakes, the tests and
-  the gate are next, on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
+  3c-1 is written (ports, write buffer, `fs::Filesystem`, fakes, `fs_write_buffer_test`, `fs_filesystem_test`)
+  and being gated on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
   per operation.
-- The Dagda pin moves to 0.8.1 (the register-space collector), not 0.8.0, once its debs are on apt (the
-  coordinator's ruling); not part of 3c-1's gate.
+- The Dagda pin moves to 0.8.1 (the register-space collector), not 0.8.0: now the only work, against unpacked
+  debs until they are on apt.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
@@ -50,7 +55,7 @@ Next, in order (each step ends in a gate):
 | --- | --- | --- |
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.1 until then |
 | Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0, the first minor after the v20 cut (confirmed); Ath moves its pin after step 3's gate |
-| Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's after its 0.15.0; Dagda's from its 0.9.0 |
+| Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's in its 0.16.0; Dagda's with its first release on Dannan 0.16.0, same names and prefixes (Dagda sends the names when on apt). Dannan's OpenSSL floor is now 3.5 (breaking, from crypto-ports): the nodes must have it before Ath moves to that Dannan |
 | A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); the shape goes to Ath, Aonbharr, Ilmarinen, then the maintainer; likely keyed by a Dagda lease the session holds. Ath's StagePins signature is in Dagda's plan; Ath builds against `fs::StagePins` with a fake |
 | Provider head and claim clock for a domain per filesystem | Dagda | its plan's item 8, after 0.9.0, the v20 cut and node retirement (not in 0.8.0); Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
