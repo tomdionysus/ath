@@ -6,7 +6,9 @@
 #
 # tools/ci.sh's steps on Debian 13, as the nodes have it: the header and format check; release
 # builds on x86-64 and on arm64, as a build node builds them; clang with its thread-safety
-# analysis; ASan and UBSan on both, TSan; coverage to Codecov. Runs on the build nodes stay by hand.
+# analysis; coverage to Codecov. Dannan, Dagda and the stack's Boost are the packages from the
+# tomcully.com apt repository, never their sources. ASan and TSan return when Dannan and Dagda ship
+# their sanitized packages. Runs on the build nodes stay by hand.
 name: CI
 
 on:
@@ -37,9 +39,6 @@ jobs:
           - { step: release, arch: x86-64, runner: ubuntu-24.04 }
           - { step: release, arch: arm64, runner: ubuntu-24.04-arm }
           - { step: clang, arch: x86-64, runner: ubuntu-24.04 }
-          - { step: asan, arch: x86-64, runner: ubuntu-24.04 }
-          - { step: asan, arch: arm64, runner: ubuntu-24.04-arm }
-          - { step: tsan, arch: x86-64, runner: ubuntu-24.04 }
     container:
       image: debian:trixie
       # LeakSanitizer needs ptrace to stop the process's threads.
@@ -52,16 +51,15 @@ jobs:
             g++ clang clang-format cmake ninja-build git ca-certificates openssl curl \
             libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev \
             libclang-rt-19-dev  # clang's sanitizer runtimes
+          curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.7.1 libdagda0.7.1
 
       - uses: actions/checkout@v7
 
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      # The stack's Boost, which every step but the check builds against.
-      - name: Boost
-        if: matrix.step != 'check'
-        run: tools/ci.sh boost
 
       - name: ${{ matrix.step }}
         run: tools/ci.sh ${{ matrix.step }}
@@ -79,14 +77,15 @@ jobs:
             g++ cmake ninja-build git ca-certificates openssl curl \
             libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev lcov \
             gnupg  # Codecov's uploader verifies its own signature
+          curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.7.1 libdagda0.7.1
 
       - uses: actions/checkout@v7
 
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Boost
-        run: tools/ci.sh boost
 
       - name: Build and test
         run: tools/ci.sh coverage

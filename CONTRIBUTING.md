@@ -32,7 +32,9 @@ project in the stack cites them by) govern every change here, cited by number.
 
 ## Building and testing
 
-The stack's Boost first (`tools/ci.sh boost`, root or sudo), then:
+Ath links its dependencies as installed packages and never builds their sources: from the stack's apt repository,
+`dannan-boost1.92-dev`, `libdannan-dev` and `libdagda-dev` at the versions `CMakeLists.txt` pins (or a sibling's
+install prefix, named with `-DCMAKE_PREFIX_PATH`), and from Debian the rest `tools/ci.sh` lists. Then:
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DATH_BUILD_TESTING=ON -DATH_WARNINGS_AS_ERRORS=ON
@@ -40,7 +42,8 @@ cmake --build build
 build/ath_tests
 ```
 
-Dannan and Dagda are fetched at the tags `ATH_DANNAN_TAG` and `ATH_DAGDA_TAG` name. `tools/ci.sh` runs each CI step
+The sanitizer and fuzz steps link Dannan's and Dagda's instrumented packages (`ATH_ASAN_PREFIX`, `ATH_TSAN_PREFIX`).
+`tools/ci.sh` runs each CI step
 (`check`, `release`, `clang`, `asan`, `tsan`, `coverage`, `fuzz`) as CI runs it.
 
 - Tests come from the operation tables, the format specifications, the invariants and the laws, never from the

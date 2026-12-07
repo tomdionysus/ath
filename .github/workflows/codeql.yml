@@ -38,14 +38,15 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             g++ cmake ninja-build git ca-certificates curl libssl-dev zlib1g-dev libyaml-cpp-dev
+          curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.7.1 libdagda0.7.1
 
       - uses: actions/checkout@v7
 
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Boost
-        run: tools/ci.sh boost
 
       - uses: github/codeql-action/init@v4
         with:
@@ -55,9 +56,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DATH_DANNAN_REPOSITORY=https://github.com/tomdionysus/dannan.git \
-            -DATH_DAGDA_REPOSITORY=https://github.com/tomdionysus/dagda.git
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j "$(nproc)"
 
       - uses: github/codeql-action/analyze@v4
