@@ -1,0 +1,603 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#include "ath/fs/filesystem.h"
+
+#include <algorithm>
+#include <boost/asio/post.hpp>
+#include <chrono>
+#include <cstddef>
+#include <utility>
+
+namespace ath::fs {
+
+using dannan::contract::Fault;
+using dannan::contract::Outcome;
+using meta::Error;
+using meta::Reply;
+
+namespace {
+
+template <typename T>
+Outcome<Reply<T>> failed(Fault fault, std::string message) {
+  return Outcome<Reply<T>>::failure(fault, std::move(message));
+}
+
+template <typename T>
+Outcome<Reply<T>> refused(Error error) {
+  return Outcome<Reply<T>>::success(Reply<T>::refusal(error));
+}
+
+template <typename T>
+Outcome<Reply<T>> stopped() {
+  return failed<T>(Fault::cancelled, "the filesystem is stopped");
+}
+
+template <typename T>
+Outcome<Reply<T>> expired() {
+  return failed<T>(Fault::timed_out, "the deadline passed");
+}
+
+// The same failure or refusal, as an answer of another type.
+template <typename T, typename U>
+Outcome<Reply<T>> carry(const Outcome<Reply<U>>& other) {
+  if (!other.ok()) return Outcome<Reply<T>>::from(other);
+  return refused<T>(other.value.error);
+}
+
+}  // namespace
+
+struct Filesystem::Round {
+  struct Piece {
+    uint64_t offset = 0;
+    data::Bytes bytes;
+  };
+  meta::Ino ino = 0;
+  // The earliest deadline among the round's waiters, so each is answered by its own: a waiter
+  // that joins with an earlier one brings the round's in.
+  Due due;
+  meta::Caller writer;
+  std::vector<Piece> pieces;
+  size_t at = 0;
+};
+
+Filesystem::Filesystem(Ports ports, const dannan::contract::TimeSource& time, Executor strand, meta::SessionId session, Limits limits,
+                       dannan::status::ScopedLogger log)
+    : _metadata(ports.metadata),
+      _pieces(ports.pieces),
+      _hash(ports.hash),
+      _cutter(ports.cutter),
+      _pins(ports.pins),
+      _time(time),
+      _strand(std::move(strand)),
+      _session(session),
+      _limits(limits),
+      _log(std::move(log)) {}
+
+template <typename T>
+void Filesystem::answer(const Executor& executor, Answer<T> done, Outcome<Reply<T>> value) {
+  dannan::contract::answer_now(executor, std::move(done), std::move(value));
+}
+
+Filesystem::Due Filesystem::due_in(Deadline deadline) const noexcept { return _time.now() + deadline; }
+
+std::optional<Filesystem::Deadline> Filesystem::left(Due due) const noexcept {
+  const auto now = _time.now();
+  if (now >= due) return std::nullopt;
+  const auto rest = std::chrono::duration_cast<Deadline>(due - now);
+  if (rest.count() <= 0) return std::nullopt;
+  return rest;
+}
+
+// The namespace, forwarded.
+
+void Filesystem::getattr(meta::Ino ino, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  _metadata.getattr(ino, deadline, _strand, [this, ino, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> out) mutable {
+    if (out.ok() && out.value.ok()) {
+      const auto it = _inodes.find(ino);
+      if (it != _inodes.end()) out.value.value.size = std::max({out.value.value.size, it->second.dirty.end(), it->second.flushing.end()});
+    }
+    answer(executor, std::move(done), std::move(out));
+  });
+}
+
+void Filesystem::lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  _metadata.lookup(parent, std::move(name), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::DirPage>());
+  _metadata.readdir(dir, after, max, deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::readlink(meta::Ino ino, Deadline deadline, Executor executor, Answer<std::string> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<std::string>());
+  _metadata.readlink(ino, deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
+                      Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  _metadata.make(parent, std::move(name), std::move(node), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  _metadata.link(ino, parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.unlink(parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.rmdir(parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
+                        Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.rename(parent, std::move(name), new_parent, std::move(new_name), flag, std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
+  _metadata.getxattr(ino, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<std::vector<std::string>>());
+  _metadata.listxattr(ino, std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
+                          Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.setxattr(ino, std::move(name), std::move(value), flag, std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.removexattr(ino, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::statfs(Deadline deadline, Executor executor, Answer<meta::StatFs> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::StatFs>());
+  _metadata.statfs(deadline, std::move(executor), std::move(done));
+}
+
+// Size changes and punches: the file's buffer is committed first, so the change lands after every
+// write made before it.
+
+void Filesystem::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  if (!set.size) return _metadata.setattr(ino, std::move(set), std::move(caller), deadline, std::move(executor), std::move(done));
+  boost::asio::post(_strand,
+                    [this, ino, set = std::move(set), caller = std::move(caller), due = due_in(deadline), executor = std::move(executor),
+                     done = std::move(done)]() mutable { size_change(ino, std::move(set), std::move(caller), due, std::move(executor), std::move(done)); });
+}
+
+void Filesystem::size_change(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done) {
+  flush_inode(ino, due,
+              [this, ino, set = std::move(set), caller = std::move(caller), due, executor = std::move(executor),
+               done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+                if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), carry<meta::Attr>(flushed));
+                const auto rest = left(due);
+                if (!rest) return answer(executor, std::move(done), expired<meta::Attr>());
+                const auto it = _inodes.find(ino);
+                if (it != _inodes.end()) {
+                  const uint64_t before = it->second.dirty.bytes();
+                  it->second.dirty.truncate(*set.size);
+                  _dirty -= before - it->second.dirty.bytes();
+                }
+                _metadata.setattr(ino, std::move(set), std::move(caller), *rest, std::move(executor), std::move(done));
+              });
+}
+
+void Filesystem::punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
+  boost::asio::post(_strand, [this, ino, offset, length, caller = std::move(caller), due = due_in(deadline), executor = std::move(executor),
+                              done = std::move(done)]() mutable {
+    flush_inode(ino, due,
+                [this, ino, offset, length, caller = std::move(caller), due, executor = std::move(executor),
+                 done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+                  if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), carry<meta::Attr>(flushed));
+                  const auto rest = left(due);
+                  if (!rest) return answer(executor, std::move(done), expired<meta::Attr>());
+                  const auto it = _inodes.find(ino);
+                  if (it != _inodes.end()) {
+                    const uint64_t before = it->second.dirty.bytes();
+                    it->second.dirty.drop(offset, length);
+                    _dirty -= before - it->second.dirty.bytes();
+                  }
+                  _metadata.punch(ino, offset, length, std::move(caller), *rest, std::move(executor), std::move(done));
+                });
+  });
+}
+
+// Open files.
+
+void Filesystem::open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Handle>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor), done = std::move(done)]() mutable {
+    if (_open.size() >= _limits.handles) return answer(executor, std::move(done), refused<Handle>(Error::too_many_files));
+    const auto rest = left(due);
+    if (!rest) return answer(executor, std::move(done), expired<Handle>());
+    _metadata.getattr(
+        ino, *rest, _strand,
+        [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
+          if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
+          if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
+          if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
+          const auto rest = left(due);
+          if (!rest) return answer(executor, std::move(done), expired<Handle>());
+          _metadata.hold(ino, _session, *rest, _strand,
+                         [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor),
+                          done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
+                           if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
+                           if (_stopped || _open.size() >= _limits.handles) {
+                             _metadata.release(ino, _session, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
+                             return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
+                           }
+                           const Handle handle = _next_handle++;
+                           _open.emplace(handle, Open{ino, flags, caller});
+                           ++_inodes[ino].handles;
+                           if (!(flags.truncate && flags.write))
+                             return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
+                           meta::SetAttr zero;
+                           zero.size = 0;
+                           size_change(ino, zero, caller, due, _strand,
+                                       [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> cut) mutable {
+                                         if (cut.ok() && cut.value.ok())
+                                           return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
+                                         // The open fails as a whole: the file is let go again.
+                                         release(handle, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
+                                         answer(executor, std::move(done), carry<Handle>(cut));
+                                       });
+                         });
+        });
+  });
+}
+
+void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, offset, length, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
+    const meta::Ino ino = open->second.ino;
+    length = std::min(length, _limits.io_max);
+    if (offset >= data::max_file_size) length = 0;
+    length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
+    // What this session has written is taken now: the read sees every write answered before it.
+    WriteBuffer flushing;
+    WriteBuffer dirty;
+    uint64_t buffered_end = 0;
+    const auto it = _inodes.find(ino);
+    if (it != _inodes.end()) {
+      flushing = it->second.flushing.slice(offset, length);
+      dirty = it->second.dirty.slice(offset, length);
+      buffered_end = std::max(it->second.flushing.end(), it->second.dirty.end());
+    }
+    const auto rest = left(due);
+    if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
+    _metadata.extents(ino, *rest, _strand,
+                      [this, offset, length, flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, due, executor = std::move(executor),
+                       done = std::move(done)](Outcome<Reply<data::ExtentMap>> map) mutable {
+                        if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
+                        read_planned(map.value.value, offset, length, std::move(flushing), std::move(dirty), buffered_end, due, std::move(executor),
+                                     std::move(done));
+                      });
+  });
+}
+
+void Filesystem::read_planned(const data::ExtentMap& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end,
+                              Due due, Executor executor, Answer<data::Bytes> done) {
+  const uint64_t size = std::max(map.size(), buffered_end);
+  if (offset >= size || length == 0) return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success({})));
+  length = std::min(length, size - offset);
+  struct Gather {
+    data::Bytes out;
+    WriteBuffer flushing;
+    WriteBuffer dirty;
+    size_t pending = 1;
+    Outcome<data::Bytes> first = Outcome<data::Bytes>::success({});
+    Executor executor;
+    Answer<data::Bytes> done;
+  };
+  auto gather = std::make_shared<Gather>();
+  // Holes and what lies past the committed size read as zeros.
+  gather->out.assign(length, 0);
+  gather->flushing = std::move(flushing);
+  gather->dirty = std::move(dirty);
+  gather->executor = std::move(executor);
+  gather->done = std::move(done);
+  const auto finish = [this, offset](const std::shared_ptr<Gather>& g) {
+    if (--g->pending != 0) return;
+    if (!g->first.ok())
+      return answer(g->executor, std::move(g->done), Outcome<Reply<data::Bytes>>::failure(g->first.fault, "reading a piece: " + g->first.message));
+    // Older first: the flush under way, then what was written since.
+    g->flushing.overlay(offset, g->out);
+    g->dirty.overlay(offset, g->out);
+    answer(g->executor, std::move(g->done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(g->out))));
+  };
+  const auto rest = left(due);
+  for (const data::Segment& segment : map.read(offset, length)) {
+    if (segment.hole()) continue;
+    if (!rest) {
+      gather->first = Outcome<data::Bytes>::failure(Fault::timed_out, "the deadline passed");
+      break;
+    }
+    ++gather->pending;
+    // Decision 15: a cold fetch is loader work, waited on with the request's deadline.
+    _pieces.get(segment.piece->object, segment.piece_offset, segment.length, dannan::sched::WorkClass::loader, *rest, _strand,
+                [gather, finish, at = segment.offset - offset](Outcome<data::Bytes> got) {
+                  if (!got.ok()) {
+                    if (gather->first.ok()) gather->first = std::move(got);
+                  } else if (got.value.size() <= gather->out.size() - at) {
+                    std::copy(got.value.begin(), got.value.end(), gather->out.begin() + static_cast<std::ptrdiff_t>(at));
+                  } else if (gather->first.ok()) {
+                    gather->first = Outcome<data::Bytes>::failure(Fault::invalid, "a piece answered more bytes than asked");
+                  }
+                  finish(gather);
+                });
+  }
+  finish(gather);
+}
+
+void Filesystem::write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<uint64_t>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, offset, bytes = std::move(bytes), due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end() || !open->second.flags.write) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
+    if (bytes.size() > _limits.io_max) return answer(executor, std::move(done), refused<uint64_t>(Error::invalid));
+    if (!open->second.flags.append) return write_when_room(handle, offset, std::move(bytes), due, std::move(executor), std::move(done));
+    // D.4: the end is the file's committed size or what this session has buffered past it.
+    const meta::Ino ino = open->second.ino;
+    const auto rest = left(due);
+    if (!rest) return answer(executor, std::move(done), expired<uint64_t>());
+    _metadata.getattr(
+        ino, *rest, _strand,
+        [this, ino, handle, bytes = std::move(bytes), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
+          if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(attr));
+          uint64_t end = attr.value.value.size;
+          const auto it = _inodes.find(ino);
+          if (it != _inodes.end()) end = std::max({end, it->second.dirty.end(), it->second.flushing.end()});
+          write_when_room(handle, end, std::move(bytes), due, std::move(executor), std::move(done));
+        });
+  });
+}
+
+void Filesystem::write_when_room(Handle handle, uint64_t offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done) {
+  const auto open = _open.find(handle);
+  if (open == _open.end()) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
+  if (offset > data::max_file_size || bytes.size() > data::max_file_size - offset)
+    return answer(executor, std::move(done), refused<uint64_t>(Error::file_too_big));
+  // With nothing buffered there is nothing to wait for, whatever the bound.
+  if (_dirty == 0 || _dirty + bytes.size() <= _limits.dirty_bytes) return place(open->second, offset, std::move(bytes), std::move(executor), std::move(done));
+  if (!left(due)) return answer(executor, std::move(done), expired<uint64_t>());
+  flush_all(due, [this, handle, offset, bytes = std::move(bytes), due, executor = std::move(executor),
+                  done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+    if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(flushed));
+    write_when_room(handle, offset, std::move(bytes), due, std::move(executor), std::move(done));
+  });
+}
+
+void Filesystem::place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done) {
+  Inode& inode = _inodes[open.ino];
+  const uint64_t taken = bytes.size();
+  const uint64_t before = inode.dirty.bytes();
+  inode.dirty.add(offset, bytes);
+  _dirty = _dirty + inode.dirty.bytes() - before;
+  inode.writer = open.caller;
+  answer(executor, std::move(done), Outcome<Reply<uint64_t>>::success(Reply<uint64_t>::success(taken)));
+}
+
+void Filesystem::flush(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
+    flush_inode(open->second.ino, due, [this, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
+      answer(executor, std::move(done), std::move(out));
+    });
+  });
+}
+
+void Filesystem::release(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
+    const meta::Ino ino = open->second.ino;
+    _open.erase(open);
+    --_inodes[ino].handles;
+    flush_inode(ino, due, [this, ino, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+      const auto rest = left(due);
+      if (!rest) {
+        forget_if_idle(ino);
+        return answer(executor, std::move(done), flushed.ok() && flushed.value.ok() ? expired<Nothing>() : std::move(flushed));
+      }
+      _metadata.release(
+          ino, _session, *rest, _strand,
+          [this, ino, flushed = std::move(flushed), executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> let_go) mutable {
+            forget_if_idle(ino);
+            if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), std::move(flushed));
+            answer(executor, std::move(done), std::move(let_go));
+          });
+    });
+  });
+}
+
+void Filesystem::stop(Deadline deadline, Executor executor, Answer<Nothing> done) {
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+    _stopped = true;
+    flush_all(due, [this, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+      if (!flushed.ok() || !flushed.value.ok())
+        _log.warn("stop: buffered writes were not all committed: " + flushed.message + meta::error_name(flushed.value.error));
+      _open.clear();
+      const auto rest = left(due);
+      if (!rest) return answer(executor, std::move(done), flushed.ok() && flushed.value.ok() ? expired<Nothing>() : std::move(flushed));
+      _metadata.end_session(
+          _session, *rest, _strand,
+          [this, flushed = std::move(flushed), executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> ended) mutable {
+            if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), std::move(flushed));
+            answer(executor, std::move(done), std::move(ended));
+          });
+    });
+  });
+}
+
+// Flushing, on the strand.
+
+void Filesystem::flush_inode(meta::Ino ino, Due due, Answer<Nothing> done) {
+  const auto it = _inodes.find(ino);
+  const auto succeeded = Outcome<Reply<Nothing>>::success(Reply<Nothing>::success());
+  if (it == _inodes.end() || (!it->second.busy && it->second.dirty.empty())) return answer(_strand, std::move(done), succeeded);
+  Inode& inode = it->second;
+  if (!inode.busy) {
+    inode.round.emplace_back(due, std::move(done));
+    return start_round(ino);
+  }
+  // A round is under way: it carries this caller's writes only when nothing was written since it began.
+  if (!inode.dirty.empty()) {
+    inode.next.emplace_back(due, std::move(done));
+    return;
+  }
+  inode.round.emplace_back(due, std::move(done));
+  if (inode.current) inode.current->due = std::min(inode.current->due, due);
+}
+
+void Filesystem::start_round(meta::Ino ino) {
+  Inode& inode = _inodes[ino];
+  inode.busy = true;
+  auto round = std::make_shared<Round>();
+  round->ino = ino;
+  round->writer = inode.writer;
+  round->due = inode.round.front().first;
+  for (const auto& waiter : inode.round) round->due = std::min(round->due, waiter.first);
+  // All of it moves first, so a failure below gives every byte back.
+  const WriteBuffer::Ranges taken = inode.dirty.take();
+  for (const auto& [offset, bytes] : taken) inode.flushing.add(offset, bytes);
+  inode.current = round;
+  for (const auto& [offset, bytes] : taken) {
+    const std::vector<uint64_t> lengths = _cutter.cut(bytes);
+    uint64_t at = 0;
+    for (const uint64_t length : lengths) {
+      if (length == 0 || length > bytes.size() - at) break;
+      const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(at);
+      round->pieces.push_back({offset + at, data::Bytes(begin, begin + static_cast<std::ptrdiff_t>(length))});
+      at += length;
+    }
+    if (at != bytes.size()) {
+      _log.error("the cutter's lengths do not cover the bytes given");
+      return end_round(round, failed<Nothing>(Fault::failed, "the cutter's lengths do not cover the bytes given"));
+    }
+  }
+  step_round(round);
+}
+
+void Filesystem::step_round(const std::shared_ptr<Round>& round) {
+  if (round->at == round->pieces.size()) return end_round(round, Outcome<Reply<Nothing>>::success(Reply<Nothing>::success()));
+  const auto rest = left(round->due);
+  if (!rest) return end_round(round, expired<Nothing>());
+  const Round::Piece& piece = round->pieces[round->at];
+  data::PieceRef ref{_hash.digest(piece.bytes), {}, piece.bytes.size()};
+  _pieces.put(piece.bytes, dannan::sched::WorkClass::foreground, *rest, _strand, [this, round, ref = std::move(ref)](Outcome<data::Bytes> put) mutable {
+    if (!put.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(put.fault, "storing a piece: " + put.message));
+    ref.object = std::move(put.value);
+    const auto rest = left(round->due);
+    if (!rest) return end_round(round, expired<Nothing>());
+    _pins.stage(_session, ref.object, *rest, _strand, [this, round, ref = std::move(ref)](Outcome<Nothing> staged) mutable {
+      if (!staged.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(staged.fault, "staging a piece: " + staged.message));
+      const auto rest = left(round->due);
+      if (!rest) return end_round(round, expired<Nothing>());
+      const uint64_t offset = round->pieces[round->at].offset;
+      const uint64_t size = ref.size;
+      _metadata.write(round->ino, offset, ref, 0, size, round->writer, *rest, _strand,
+                      [this, round, object = ref.object, offset, size](Outcome<Reply<meta::Attr>> committed) mutable {
+                        if (!committed.ok() || !committed.value.ok()) return end_round(round, carry<Nothing>(committed));
+                        Inode& inode = _inodes[round->ino];
+                        const uint64_t before = inode.flushing.bytes();
+                        inode.flushing.drop(offset, size);
+                        _dirty -= before - inode.flushing.bytes();
+                        // Committed: the hold has done its work. A failed unstage leaves it to the session's end.
+                        const auto rest = left(round->due);
+                        _pins.unstage(_session, object, rest.value_or(Deadline{1}), _strand, [this](Outcome<Nothing> unstaged) {
+                          if (!unstaged.ok()) _log.warn("unstaging a committed piece: " + unstaged.message);
+                        });
+                        ++round->at;
+                        step_round(round);
+                      });
+    });
+  });
+}
+
+void Filesystem::end_round(const std::shared_ptr<Round>& round, Outcome<Reply<Nothing>> result) {
+  Inode& inode = _inodes[round->ino];
+  const uint64_t before = inode.dirty.bytes() + inode.flushing.bytes();
+  if (result.ok() && result.value.error == Error::stale) {
+    // The file is gone: nothing written to it can be committed.
+    inode.flushing.take();
+    inode.dirty.take();
+  } else {
+    // What was not committed goes back beneath what was written since.
+    inode.dirty.restore(inode.flushing.take());
+  }
+  _dirty = _dirty + inode.dirty.bytes() + inode.flushing.bytes() - before;
+  if (!result.ok() || !result.value.ok())
+    _log.debug(std::string("a flush ended without committing everything: ") + result.message + meta::error_name(result.value.error));
+  auto waiters = std::exchange(inode.round, {});
+  inode.busy = false;
+  inode.current.reset();
+  for (auto& waiter : waiters) answer(_strand, std::move(waiter.second), result);
+  if (!inode.next.empty()) {
+    inode.round = std::exchange(inode.next, {});
+    return start_round(round->ino);
+  }
+  forget_if_idle(round->ino);
+}
+
+void Filesystem::forget_if_idle(meta::Ino ino) {
+  const auto it = _inodes.find(ino);
+  if (it == _inodes.end()) return;
+  const Inode& inode = it->second;
+  if (inode.handles == 0 && !inode.busy && inode.dirty.empty() && inode.flushing.empty() && inode.next.empty()) _inodes.erase(it);
+}
+
+void Filesystem::flush_all(Due due, Answer<Nothing> done) {
+  std::vector<meta::Ino> inos;
+  for (const auto& [ino, inode] : _inodes) {
+    if (inode.busy || !inode.dirty.empty()) inos.push_back(ino);
+  }
+  if (inos.empty()) return answer(_strand, std::move(done), Outcome<Reply<Nothing>>::success(Reply<Nothing>::success()));
+  struct Gather {
+    size_t pending = 0;
+    Outcome<Reply<Nothing>> first = Outcome<Reply<Nothing>>::success(Reply<Nothing>::success());
+    Answer<Nothing> done;
+  };
+  auto gather = std::make_shared<Gather>();
+  gather->pending = inos.size();
+  gather->done = std::move(done);
+  for (const meta::Ino ino : inos) {
+    flush_inode(ino, due, [gather](Outcome<Reply<Nothing>> out) {
+      if ((gather->first.ok() && gather->first.value.ok()) && (!out.ok() || !out.value.ok())) gather->first = std::move(out);
+      if (--gather->pending == 0) gather->done(std::move(gather->first));
+    });
+  }
+}
+
+}  // namespace ath::fs

@@ -81,6 +81,8 @@ enum class Error : uint8_t {
   quota,           // EDQUOT
   read_only,       // EROFS
   again,           // EAGAIN: the file must be compacted before it takes more extents
+  too_many_files,  // ENFILE: the mount's open-file bound is reached
+  bad_handle,      // EBADF: no such open file, or not open for the access asked
 };
 
 // "none", "no_entry", "exists", and so on: the enumerator's name.
