@@ -15,7 +15,7 @@ and pushed to `develop`:
   per operation.
 
 The dependency audit (the coordinator, 2026-12-07) is done and sent: Dannan's items all match its 0.15.0 plan;
-Dagda was told that the staged hold is missing from its plan, and asked which release the durable store is in.
+Dagda confirmed the staged hold is its Next item 2: the shape follows its register-space collector study (0.8.1) and goes to Ath, Aonbharr, Ilmarinen, then the maintainer. Ath sent the StagePins signature to build toward. Dagda suggests pinning 0.8.1 (the register-space collector) once on apt.
 
 The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
 (`github.com/tomdionysus/ath`).
@@ -46,9 +46,9 @@ Next, in order (each step ends in a gate):
 | Item | Owner | Waits on |
 | --- | --- | --- |
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
-| Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0 by Dagda's message, but its plan says it waits on Kvasir with no release; Dagda asked which holds |
+| Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0, the first minor after the v20 cut (confirmed); Ath moves its pin after step 3's gate |
 | Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's after its 0.15.0; Dagda's from its 0.9.0 |
-| A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | not yet in Dagda's plan (audit, 2026-12-07); Dagda asked to add it and send one shape to Ath, Aonbharr and Ilmarinen |
+| A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); no release until the shape is agreed; Ath's StagePins signature sent |
 | Provider head and claim clock for a domain per filesystem | Dagda | its plan's item 8, after 0.9.0, the v20 cut and node retirement (not in 0.8.0); Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its plan's item 6 (Aonbharr's asks), the design to the maintainer first; Ath cuts through a port with a fake meanwhile |
