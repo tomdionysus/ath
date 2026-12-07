@@ -31,7 +31,7 @@ Next, in order (each step ends in a gate):
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
 | Durable acceptor store | Dagda | its 0.8.0 |
 | Provider head and claim clock for a domain per filesystem | Dagda | its 0.8.0 and wrap/2; Dagda sends the port shape first |
-| Space reservations for `fallocate` (decision 17) | Dagda | to be asked |
+| Space reservations for `fallocate` (decision 17) | Dagda | asked 2026-12-07; Dagda sends the port shape |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
 | The hook interfaces (read observer, tree-diff feed, liveness contributor, application root) | Ath, to Macha | step 3 |
 | macFUSE's low-level API gaps per operation | Ath | step 3 |
