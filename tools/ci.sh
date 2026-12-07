@@ -19,10 +19,11 @@
 #                          ATH_FUZZ_SECONDS each (default 60); a finding lands in build-ci/fuzz/findings/
 #
 # Builds go under build-ci/ (ATH_CI_OUT to move it), one job per CPU (ATH_CI_JOBS to set it: no more
-# than the cores claimed on a shared build node). Dannan and Dagda are fetched at their pinned tags
-# from the sibling checkouts when there are any, else from their public repositories
-# (ATH_DANNAN_REPOSITORY and ATH_DAGDA_REPOSITORY to name others). Needs g++ cmake ninja-build
-# libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev openssl, the stack's Boost
+# than the cores claimed on a shared build node). Dannan and Dagda are linked as installed packages,
+# never built here: libdannan-dev and libdagda-dev at the versions CMakeLists.txt pins, from the
+# stack's apt repository, or a sibling's install prefix named by ATH_PREFIX_PATH. The asan, tsan and
+# fuzz steps need their instrumented packages, under ATH_ASAN_PREFIX and ATH_TSAN_PREFIX. Needs g++
+# cmake ninja-build libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev openssl, the stack's Boost
 # (dannan-boost1.92-dev), and for its step clang, clang-format or lcov.
 
 set -eu
@@ -31,20 +32,9 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 out=${ATH_CI_OUT:-$top/build-ci}
 jobs=${ATH_CI_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 step=${1:-}
-if [ -z "${ATH_DANNAN_REPOSITORY:-}" ]; then
-  if [ -d "$top/../dannan/.git" ]; then
-    ATH_DANNAN_REPOSITORY=$top/../dannan
-  else
-    ATH_DANNAN_REPOSITORY=https://github.com/tomdionysus/dannan.git
-  fi
-fi
-if [ -z "${ATH_DAGDA_REPOSITORY:-}" ]; then
-  if [ -d "$top/../dagda/.git" ]; then
-    ATH_DAGDA_REPOSITORY=$top/../dagda
-  else
-    ATH_DAGDA_REPOSITORY=https://github.com/tomdionysus/dagda.git
-  fi
-fi
+prefix=${ATH_PREFIX_PATH:-}
+asan_prefix=${ATH_ASAN_PREFIX:-/opt/dannan/asan}
+tsan_prefix=${ATH_TSAN_PREFIX:-/opt/dannan/tsan}
 
 # Warnings are errors in every build but the sanitizers': instrumented, g++ warns inside libstdc++
 # and Asio, not in Ath. The release and clang steps hold the warning gate.
@@ -52,31 +42,23 @@ configure() {
   dir="$1"
   shift
   cmake -S "$top" -B "$out/$dir" -G Ninja -DATH_BUILD_TESTING=ON -DATH_WARNINGS_AS_ERRORS=ON \
-    -DATH_DANNAN_REPOSITORY="$ATH_DANNAN_REPOSITORY" -DATH_DAGDA_REPOSITORY="$ATH_DAGDA_REPOSITORY" "$@"
+    -DCMAKE_PREFIX_PATH="$prefix" "$@"
   cmake --build "$out/$dir" -j "$jobs"
 }
 
-# Fails unless the sanitizer build's libdannan and libdagda call the runtime: a gate that links an
-# uninstrumented library checks only Ath.
+# Fails unless the libdannan and libdagda under the sanitizer prefix call the runtime: a gate that
+# links an uninstrumented library checks only Ath.
 instrumented() {
   for name in libdannan libdagda; do
-    library=$(find "$out/$1" -name "$name.so.*" -type f | head -n 1)
-    count=$(nm -D --undefined-only "$library" | grep -c "$2" || true)
+    library=$(find "$prefix" -name "$name.so.*" -type f | head -n 1)
+    [ -n "$library" ] || { echo "no $name under $prefix"; return 1; }
+    count=$(nm -D --undefined-only "$library" | grep -c "$1" || true)
     echo "$library: $count $2 symbols"
     [ "$count" -gt 0 ]
   done
 }
 
 case "$step" in
-  boost)
-    # The stack's Boost, the version the pinned Dannan pins, by Dannan's own step at that tag:
-    # installed unless it is already (dannan-boost<major.minor>-dev, under /opt/dannan; root or sudo).
-    tag=$(sed -n 's/^set(ATH_DANNAN_TAG "\(.*\)")/\1/p' "$top/CMakeLists.txt")
-    rm -rf "$out/dannan-src"
-    mkdir -p "$out"
-    git clone --quiet --depth 1 --branch "$tag" "$ATH_DANNAN_REPOSITORY" "$out/dannan-src"
-    "$out/dannan-src/tools/ci.sh" boost
-    ;;
   check)
     cd "$top"
     missing=0
@@ -98,15 +80,17 @@ case "$step" in
     "$out/clang/ath_tests"
     ;;
   asan)
-    # DANNAN_SANITIZE instruments Ath, Dannan and Dagda alike; the check proves it before the suite
-    # runs.
+    # Ath instrumented, linked to Dannan's and Dagda's ASan packages; the check proves they are
+    # instrumented before the suite runs.
+    prefix=$asan_prefix
     configure asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DATH_WARNINGS_AS_ERRORS=OFF -DDANNAN_SANITIZE=address
-    instrumented asan __asan_
+    instrumented __asan_
     ASAN_OPTIONS=detect_stack_use_after_return=1 UBSAN_OPTIONS=print_stacktrace=1 "$out/asan/ath_tests"
     ;;
   tsan)
+    prefix=$tsan_prefix
     configure tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DATH_WARNINGS_AS_ERRORS=OFF -DDANNAN_SANITIZE=thread
-    instrumented tsan __tsan_
+    instrumented __tsan_
     suppressions=$(cat "$out/tsan/tsan-suppressions.path")
     TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1 suppressions=$suppressions" "$out/tsan/ath_tests"
     ;;
@@ -127,6 +111,7 @@ case "$step" in
       echo "no fuzz targets yet"
       exit 0
     fi
+    prefix=$asan_prefix
     CXX=clang++ configure fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DATH_BUILD_TESTING=OFF -DATH_BUILD_FUZZING=ON \
       -DATH_WARNINGS_AS_ERRORS=OFF -DDANNAN_SANITIZE=address
     mkdir -p "$out/fuzz/findings"
@@ -162,7 +147,7 @@ case "$step" in
     fi
     ;;
   *)
-    echo "usage: tools/ci.sh boost|check|release|clang|asan|tsan|coverage|fuzz" >&2
+    echo "usage: tools/ci.sh check|release|clang|asan|tsan|coverage|fuzz" >&2
     exit 2
     ;;
 esac

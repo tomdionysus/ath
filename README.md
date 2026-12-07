@@ -19,10 +19,10 @@ Ath is at its start: the skeleton builds and tests, and serves nothing yet. The 
 
 ## Building
 
-See `CONTRIBUTING.md`. In short, on Debian 13:
+See `CONTRIBUTING.md`. In short, on Debian 13 with the stack's packages installed (`dannan-boost1.92-dev`,
+`libdannan-dev`, `libdagda-dev`):
 
 ```
-tools/ci.sh boost
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DATH_BUILD_TESTING=ON
 cmake --build build
 build/ath_tests
