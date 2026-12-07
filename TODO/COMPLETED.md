@@ -2,6 +2,12 @@
 
 The record, newest first, with the gate counts.
 
+## Step 2: the operation tables (2026-12-07)
+
+- `docs/operations.md`: the common rules, POSIX's table for the agreed engine and the merged engine's own (M.1 to
+  M.20 with lettered additions), each rule with an identifier for tests to cite. Part 3 reviewed by the Macha session
+  against Macha's code; decisions 16 to 22. No gate: documents only.
+
 ## Step 2, part: Macha's map answered (2026-12-06)
 
 - Macha's map of its filesystem (`docs/ath-map.md`) read; its eleven questions answered; the rulings it raised

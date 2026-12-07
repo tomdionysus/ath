@@ -180,35 +180,52 @@ P.1 and P.5, and these additions.
   head has reached it and been merged; nothing bounds when that is.
 - **M.3** Convergence: any two nodes that hold the same heads hold the same namespace, whatever order the heads
   arrived in. The merge is deterministic and reads only the two heads.
-- **M.4** A write is acknowledged once it is in the node's local spool and journal. `fsync` returns once the range is
-  durable on the node's disk and published: its pieces stored in Dagda and the change committed in the namespace.
-  `flush` asks for publication and does not wait for it. The last release of a writable handle waits for local
-  durability.
-- **M.5** A full spool makes a write wait, by C.7, until there is room; it never gives `ENOSPC` for want of spool.
-- **M.6** After a crash, everything acknowledged and not yet published is replayed from the spool and journal and
-  published, without an operator.
+- **M.4** A write returns once its bytes are in the node's local spool, before they are durable, as on a local
+  filesystem; a group commit makes them durable on the node's disk within a bound. `fsync` returns once the file's
+  data and every change to it (its creation and renames included) are durable on the node's disk and published:
+  its pieces stored in Dagda to quorum, or `EIO`, and the change committed in the namespace. It does not wait for
+  other nodes to receive the change. `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush`
+  asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
+- **M.5** A full spool makes a write wait, by C.7, until there is room. The disk's free-space reserve and the
+  journal's limit give `ENOSPC`; a single write larger than the whole spool gives `EFBIG`. A failed durability sync
+  makes every later write on the node give `EIO` until the node has recovered.
+- **M.6** After a crash, everything made durable and not yet published is replayed from the spool and journal
+  and published, without an operator. A write not yet made durable may be lost, as M.4 says.
 
 ### What a merge does
 
-- **M.7** Two sides changing the same name to different content: the later change is installed and the other is kept
-  as a conflict record. One pair of alternatives is one conflict, however many heads carry it.
+- **M.7** Two sides changing the same name to different content: the later change is installed and the other is
+  kept as a conflict record. "Later" is the order of commit time, the committing node's bounded clock, with the
+  node's id breaking ties; a file's own times play no part, so a client cannot steer a merge. One pair of
+  alternatives is one conflict, however many heads carry it.
 - **M.8** A change on one side yields to a change on the other that has already seen it; only changes that have not
   seen each other conflict.
 - **M.9** A rename is followed by the file's identity, so a file renamed on one side and changed on the other ends
-  under its new name with its new content.
+  under its new name with its new content. This holds however many times either side renamed it. An open file
+  follows its renames.
 - **M.10** A directory removed on one side while an entry was added beneath it on the other comes back, holding that
   entry.
 - **M.11** A file whose name clashes with a directory holding entries gives way to the directory and is kept as the
   conflict's alternative.
+- **M.11a** Two directory moves that would form a cycle (one side moves x under y, the other y under x): the later
+  move, by M.7's order, stands; the other is undone and kept as a conflict. No directory ever has two names.
+- **M.11b** A merge that would lose the root or a directory, rather than move or keep it, is refused: the heads are
+  set aside, not merged, and the refusal is logged and counted.
+- **M.11c** The application root carried in each commit (decision 12) is merged by the application's hook, which
+  may record its own conflicts.
 - **M.12** A conflict stays until it is resolved through libath or `ath`, or its subject is rewritten. Resolving it
-  is a change, so a head that has not seen the resolution cannot bring it back.
+  chooses one side, the other, or the common base, and is itself a change, so a head that has not seen the
+  resolution cannot bring it back.
+- **M.12a** A namespace operation that cannot be published is parked visibly with its reason, and retried by
+  discipline 2. An operator can retry or abandon a parked publication, and skip a blocked operation, through libath
+  or `ath`.
 - **M.13** A piece named by a conflict's alternative stays alive until the conflict is gone.
 
 ### Rules that differ
 
-- **M.14** `link` gives `EPERM`. A file's link count is 1. (Decision 11.)
-- **M.15** `O_EXCL`, `RENAME_NOREPLACE` and every other "fails if it exists" check is decided on the node making the
-  change only; two sides may each succeed, and the merge then follows M.7.
+- **M.14** `link` gives `EPERM`. A file's link count is 1; a directory's follows T.1. (Decision 11.)
+- **M.15** `O_EXCL`, `RENAME_NOREPLACE`, `RENAME_EXCHANGE` and every other "fails if it exists" check is decided
+  on the node making the change only; two sides may each succeed, and the merge then follows M.7.
 - **M.16** Locks exclude only among clients of one node.
 - **M.17** Quota is enforced on each side of a split. After a merge the total may be over; further writes then give
   `EDQUOT` until it is under.
