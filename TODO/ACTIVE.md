@@ -5,8 +5,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 ## Resume here
 
 In progress: step 3 (resumed on Tom's word, 2026-12-07; Tir ML keeps 2 cores per node, so Ath's jobs run at -j2).
-The hook interfaces are proposed in `TODO/2026-12-07-hooks.md` and sent to Macha; building them waits on its answer,
-while the rest of step 3 goes ahead. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
+The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`); next, libath's interface, the data
+layer and the FUSE adapter over fakes, with the hooks. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
 
 Next, in order (each step ends in a gate):
 
@@ -33,7 +33,6 @@ Next, in order (each step ends in a gate):
 | Provider head and claim clock for a domain per filesystem | Dagda | its 0.8.0 and wrap/2; Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
-| The hook interfaces (`TODO/2026-12-07-hooks.md`) | Macha | its review of the proposal |
 | macFUSE's low-level API gaps per operation | Ath | step 3 |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
