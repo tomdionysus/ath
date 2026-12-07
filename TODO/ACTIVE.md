@@ -4,12 +4,11 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: step 2, the operation tables (resumed on Tom's word, 2026-12-07). Step 1 is done and pushed to `develop` (`github.com/tomdionysus/ath`); Macha's map is answered.
+In progress: step 3. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`); the operation
+tables are in `docs/operations.md`.
 
 Next, in order (each step ends in a gate):
 
-2. **The operation tables**: drafted in `docs/operations.md` (both engines), with decisions 16 to 19. Left: Macha's
-   review of Part 3 (its map, `docs/ath-map.md`, is now on Macha's `develop`).
 3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
    a fake, a `crypto::Hash` fake and a piece-cutter fake. The hook interfaces go to Macha before they are built.
    Gate: a mount on one node passes the operation table on the fake.
@@ -39,7 +38,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 19 on 2026-12-07.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 22 on 2026-12-07.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -81,3 +80,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 19 on 2026-12-07.
     are closed. Reason: no program writes believing it holds a lock someone else now has.
 19. The merged engine enforces quota on each side of a split; after a merge the total may be over, and writes then
     give `EDQUOT` until it is under. Reason: nothing acknowledged is lost, and no node runs out while others have room.
+20. In the merged engine, two directory moves that would form a cycle are settled by the later move standing and
+    the other kept as a conflict. Reason: Macha today leaves both directories duplicated, which it counts a defect.
+21. The merged engine orders clashes by commit time (the committing node's bounded clock, node id breaking ties),
+    not mtime. Reason: a client can set mtime, and node clocks drift.
+22. The merged engine's write returns once in the local spool and is made durable by group commit within a bound;
+    only `fsync` and `O_SYNC` promise durability, and `fsync` also covers creates and renames. Reason: POSIX's and
+    Macha's semantics, with no per-write wait; Macha's `fsync` gaps are closed.
