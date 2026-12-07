@@ -4,13 +4,12 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-Paused by Tom (2026-12-07, through the coordinator) before step 2 began; nothing is half done and no claim is held.
-Resume only on his word. Step 1 is done and pushed to `develop` (`github.com/tomdionysus/ath`); Macha's map is answered.
+In progress: step 2, the operation tables (resumed on Tom's word, 2026-12-07). Step 1 is done and pushed to `develop` (`github.com/tomdionysus/ath`); Macha's map is answered.
 
 Next, in order (each step ends in a gate):
 
-2. **The operation tables**: POSIX's required behaviour per operation, and the merged engine's table, drawing on
-   Macha's map (`docs/ath-map.md`, Macha branch `docs/ath-map`, tip 584fd5f5).
+2. **The operation tables**: drafted in `docs/operations.md` (both engines), with decisions 16 to 19. Left: Macha's
+   review of Part 3 (its map, `docs/ath-map.md`, is now on Macha's `develop`).
 3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
    a fake, a `crypto::Hash` fake and a piece-cutter fake. The hook interfaces go to Macha before they are built.
    Gate: a mount on one node passes the operation table on the fake.
@@ -32,6 +31,7 @@ Next, in order (each step ends in a gate):
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
 | Durable acceptor store | Dagda | its 0.8.0 |
 | Provider head and claim clock for a domain per filesystem | Dagda | its 0.8.0 and wrap/2; Dagda sends the port shape first |
+| Space reservations for `fallocate` (decision 17) | Dagda | to be asked |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
 | The hook interfaces (read observer, tree-diff feed, liveness contributor, application root) | Ath, to Macha | step 3 |
 | macFUSE's low-level API gaps per operation | Ath | step 3 |
@@ -39,7 +39,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's, 2026-12-06.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 19 on 2026-12-07.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -72,3 +72,12 @@ All Tom's, 2026-12-06.
 14. FUSE is the libfuse 3 low-level API from the start. Reason: Macha's experience of the high-level API.
 15. FUSE requests are foreground; a cold read waits with a deadline on a fetch run as loader work; a full spool makes
     a write wait with a deadline. Reason: no replica I/O inside a kernel request (design 4.12).
+16. In the merged engine atime equals mtime; the agreed engine follows relatime. Reason: a read never commits a
+    namespace change, so reads neither fill the history nor raise conflicts across a split.
+17. `fallocate` gives POSIX's guarantee: the range's quota and stored space are reserved, so later writes in it never
+    fail for space. Ath asks Dagda for space reservations and waits; meanwhile a port with a fake. Reason: no
+    departure from POSIX where the stack can give it.
+18. When a session ends and its locks go, every operation on the descriptors that held them gives `EIO` until they
+    are closed. Reason: no program writes believing it holds a lock someone else now has.
+19. The merged engine enforces quota on each side of a split; after a merge the total may be over, and writes then
+    give `EDQUOT` until it is under. Reason: nothing acknowledged is lost, and no node runs out while others have room.
