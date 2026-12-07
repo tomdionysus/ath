@@ -4,7 +4,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: nothing. Step 1 is done and pushed to `develop` (`github.com/tomdionysus/ath`); Macha's map is answered.
+Paused by Tom (2026-12-07, through the coordinator) before step 2 began; nothing is half done and no claim is held.
+Resume only on his word. Step 1 is done and pushed to `develop` (`github.com/tomdionysus/ath`); Macha's map is answered.
 
 Next, in order (each step ends in a gate):
 
