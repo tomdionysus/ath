@@ -5,8 +5,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 ## Resume here
 
 Paused by Tom (2026-12-07, through the coordinator) before step 3 began; nothing is half done and no claim is
-held. Resume only on his word. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`); the operation
-tables are in `docs/operations.md`.
+held. Resume only on his word. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`); the
+operation tables are in `docs/operations.md`. On resuming, step 3 starts by sending Macha the hook interfaces.
 
 Next, in order (each step ends in a gate):
 
