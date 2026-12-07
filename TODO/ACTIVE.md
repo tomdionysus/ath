@@ -5,7 +5,9 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 ## Resume here
 
 **Paused by the maintainer's order (relayed by the coordinator, 2026-12-07):** every project gets up to date on
-Dannan and Dagda first. Ath does only the Dagda 0.8.1 repin (against unpacked debs until 0.8.1 is on apt), fixes
+Dannan and Dagda first, the crypto work above all (restated by the coordinator, same day). Ath's order of work:
+the Dagda 0.8.1 repin, then Dannan 0.15.0, then each of Dagda's post-quantum releases as it lands, each one gated.
+Ath does only the Dagda 0.8.1 repin now (against unpacked debs until 0.8.1 is on apt), fixes
 only what it breaks, and gates it. Step 3c and every other item below waits. 3c-1's draft is on
 `feature/3c-1` (42f49da): `check` passes; the release build and tests have not run.
 
