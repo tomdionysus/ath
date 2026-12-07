@@ -1,0 +1,218 @@
+# Ath operation tables
+
+This is the required behaviour of every filesystem operation Ath serves, through FUSE and through libath. Tests are
+written from these rules, not from what the code does: each rule has an identifier, and a test cites the identifiers
+it proves. A rule changes only by changing this document first.
+
+Part 1 holds what both engines share. Part 2 is the agreed engine, which is POSIX (IEEE Std 1003.1-2024, with Linux's
+choices where POSIX leaves one open). Part 3 is the merged engine: it gives Part 2 except where Part 3 says otherwise.
+
+## Part 1: common rules
+
+### Limits
+
+Fixed in the filesystem record at creation; these are the defaults.
+
+| Limit | Value | Error past it |
+| --- | --- | --- |
+| Name length (`NAME_MAX`) | 255 bytes | `ENAMETOOLONG` |
+| Symbolic link target | 4,095 bytes | `ENAMETOOLONG` |
+| File size | 2^63 - 1 bytes | `EFBIG` |
+| Extended attribute name | 255 bytes | `ERANGE` |
+| Extended attribute value | 65,536 bytes | `E2BIG` |
+| Link count (`LINK_MAX`) | 65,000 | `EMLINK` |
+
+### Rules for every operation
+
+- **C.1** A name is any byte string without `/` or NUL, of 1 to `NAME_MAX` bytes, other than `.` and `..`. Names
+  compare as bytes. On a filesystem created with macOS canonical-name matching, names compare after canonical
+  composition and are listed decomposed.
+- **C.2** Inode numbers are 64-bit, unique in the filesystem, never reused, and the same on every node and across
+  remounts. A file keeps its number through rename.
+- **C.3** Times have nanosecond resolution. A change sets the times it touches from the clock of the node making it.
+- **C.4** Mode-bit and ACL checks are made by the mount against the caller's credentials, as the kernel gives them.
+  The capability's limits (filesystem, subtree, read-only, quota) are enforced on a store node and hold whatever
+  the client claims. A change outside the capability fails with `EACCES`; any write under a read-only capability
+  fails with `EROFS`; a write past the quota fails with `EDQUOT`.
+- **C.5** A request that is interrupted before its change commits fails with `EINTR` and changes nothing. A request
+  whose change has committed reports success, even if it was interrupted.
+- **C.6** A request reaching an inode the filesystem no longer has (removed and released elsewhere) fails with
+  `ESTALE`.
+- **C.7** When the cluster cannot be reached, a request waits and retries until the cluster returns or it is
+  interrupted (C.5). A mount set to fail at the deadline fails it with `EIO`. (Decision 8.)
+- **C.8** When the dispatch pool for a request's class is full, the request fails at once with `EAGAIN`; nothing
+  queues without bound.
+- **C.9** No operation does replica I/O on the kernel's thread. A request needing remote bytes waits, with a
+  deadline, on a fetch run as loader work.
+- **C.10** Operations FUSE offers that Ath does not (`ioctl`, `poll`, `bmap`, `retrieve_reply`) fail with `ENOSYS`.
+
+## Part 2: the agreed engine (POSIX)
+
+### Consistency and durability
+
+- **A.1** Every acknowledged operation is linearizable: once a request has been answered, every request that begins
+  afterwards on any client or node sees its effect. This holds with delegations and caches on.
+- **A.2** Operations on one file are seen by all clients in one order. A read that begins after a write has returned
+  sees that write's bytes.
+- **A.3** A `write` of up to the mount's maximum write size is seen whole or not at all by any read.
+- **A.4** `fsync` returns only when the file's data is on a majority of its replication set and its metadata is
+  committed by durable acceptors. `fdatasync` may leave out the times, but not the size.
+- **A.5** Every metadata change is committed when it is acknowledged, so `fsyncdir` has nothing left to do and
+  returns once earlier changes to the directory are durable.
+- **A.6** A failure writing back buffered data is reported by the next `fsync` on that file, or by `close` if there
+  is no `fsync`, once for each open file description.
+- **A.7** On a minority side of a split, a filesystem in "refuse" mode refuses every write, and every read a
+  delegation no longer covers, by C.7. In "stale reads" mode it serves reads from what it holds and marks them as
+  possibly old in libath's Status; writes are refused.
+
+### Names and lookup
+
+| Id | Operation | Rule |
+| --- | --- | --- |
+| N.1 | lookup | Returns the entry's attributes and raises its lookup count by one. A missing name gives `ENOENT`. |
+| N.2 | lookup | A parent that is not a directory gives `ENOTDIR`; a parent without search permission gives `EACCES`. |
+| N.3 | forget | Lowers the lookup count; it has no reply. An inode with no lookups, opens or names left is released. |
+| N.4 | readlink | Returns the target as stored, byte for byte. A non-link gives `EINVAL`. |
+
+### Attributes
+
+| Id | Operation | Rule |
+| --- | --- | --- |
+| T.1 | getattr | `st_nlink` is the number of names (for a directory, 2 plus its subdirectories). `st_blocks` counts 512-byte units of stored data, so a sparse file shows fewer. |
+| T.2 | setattr, mode | Only the owner or a privileged caller may change the mode (`EPERM`). An unprivileged caller who is not in the file's group loses `S_ISGID`. ctime is set. |
+| T.3 | setattr, owner | Only a privileged caller may change the owner (`EPERM`). The owner may change the group to one it is in. A change of owner or group by an unprivileged caller clears `S_ISUID`, and `S_ISGID` on a group-executable file. ctime is set. |
+| T.4 | setattr, size | A shorter size drops the bytes past it; a longer size adds a hole that reads as zeros. If the size changes, mtime and ctime are set. A directory gives `EISDIR`; past the size limit gives `EFBIG`. |
+| T.5 | setattr, times | atime and mtime are set independently as given, `UTIME_NOW` and `UTIME_OMIT` included; ctime is set to now. Setting both to now needs ownership or write permission; anything else needs ownership (`EPERM`). |
+| T.6 | (any read) | atime follows `relatime`: a read updates it only when it is not later than mtime or ctime, or is more than 24 hours old. |
+
+### Creating and removing
+
+| Id | Operation | Rule |
+| --- | --- | --- |
+| K.1 | create, mknod, mkdir, symlink, link | An existing name gives `EEXIST`, decided atomically with the creation. The parent's mtime and ctime are set. |
+| K.2 | create, mknod, mkdir, symlink | The new inode's owner is the caller's; its group is the caller's, or the parent's when the parent has `S_ISGID`, and a new directory then inherits `S_ISGID`. All three times are now. |
+| K.3 | create, mknod, mkdir | A parent with a default ACL gives its ACL to the new inode, and the umask is not applied; otherwise the umask is. |
+| K.4 | mknod | Regular files, FIFOs, sockets and character and block devices, with their device numbers kept. |
+| K.5 | mkdir | The new directory has link count 2; the parent's rises by one, and past `LINK_MAX` gives `EMLINK`. |
+| K.6 | symlink | The mode is 0777; the size is the target's length. |
+| K.7 | link | A directory gives `EPERM`. The link count rises by one, and past `LINK_MAX` gives `EMLINK`. The file's ctime is set. |
+| K.8 | unlink | A directory gives `EISDIR`. In a sticky directory only the file's owner, the directory's owner or a privileged caller may remove it (`EPERM`). The link count falls by one and the file's ctime is set. |
+| K.9 | unlink, rename | A file whose last name goes while it is open keeps working, reads, writes and attributes included, through every open file description, and its space is freed when the last of them closes, or when the session holding it ends. |
+| K.10 | rmdir | A directory with entries gives `ENOTEMPTY`; the root gives `EBUSY`. The parent's link count falls by one. |
+
+### Rename
+
+| Id | Rule |
+| --- | --- |
+| R.1 | Rename is atomic: while it runs, the new name always names either the old file or the new one, never nothing, on every client. |
+| R.2 | When both names already name the same inode, rename succeeds and changes nothing. |
+| R.3 | A directory onto an empty directory replaces it; onto a non-empty one gives `ENOTEMPTY`; onto a non-directory gives `ENOTDIR`. A non-directory onto a directory gives `EISDIR`. |
+| R.4 | Moving a directory into itself or below itself gives `EINVAL`, and this holds against concurrent renames anywhere in the cluster. |
+| R.5 | The moved inode's ctime and both parents' mtime and ctime are set. A directory moved to a new parent moves one link count with it. |
+| R.6 | `RENAME_NOREPLACE`: an existing new name gives `EEXIST`, decided atomically. |
+| R.7 | `RENAME_EXCHANGE`: both names must exist (`ENOENT`) and are swapped atomically. |
+| R.8 | `RENAME_WHITEOUT` gives `EINVAL`. |
+| R.9 | The sticky-directory rule of K.8 applies to the name moved and to any name replaced. |
+
+### Open files and data
+
+| Id | Operation | Rule |
+| --- | --- | --- |
+| D.1 | open, create | `O_TRUNC` on a writable open truncates as T.4. `O_CREAT` with `O_EXCL` creates atomically or gives `EEXIST`. Opening a directory for writing gives `EISDIR`. |
+| D.2 | write | With `O_APPEND` every write goes at the end of the file, atomically with respect to every other appender on every client. |
+| D.3 | write | With `O_SYNC` a write returns only when it meets A.4; with `O_DSYNC`, when it meets `fdatasync`. |
+| D.4 | read | A read returns fewer bytes than asked only at end of file. Holes read as zeros. |
+| D.5 | write | A write past the end extends the file, leaving any gap as a hole. mtime and ctime are set. A write by an unprivileged caller clears `S_ISUID` and `S_ISGID`. |
+| D.6 | write | A full quota gives `EDQUOT` and a full cluster `ENOSPC`, at write or at the write-back that A.6 reports. Past the size limit gives `EFBIG`. |
+| D.7 | flush | Called at each close; reports errors under A.6. It does not by itself make data durable. |
+| D.8 | release | Has no error to report. The last release of an unlinked file frees it (K.9). |
+| D.9 | fallocate | Mode 0 extends the size unless `FALLOC_FL_KEEP_SIZE` is set, and reserves both quota and stored space for the range, so later writes in it never give `EDQUOT` or `ENOSPC`. `FALLOC_FL_PUNCH_HOLE` (with `KEEP_SIZE`) and `FALLOC_FL_ZERO_RANGE` leave the range reading as zeros. Every other mode gives `EOPNOTSUPP`. |
+| D.10 | lseek | `SEEK_DATA` and `SEEK_HOLE` report holes at least wherever no piece is stored; the end of the file is a hole. An offset at or past the end gives `ENXIO`. |
+| D.11 | copy_file_range | Within one filesystem, the destination range reads as the source range did. Pieces are shared rather than copied where they can be. Overlapping ranges in one file give `EINVAL`. Another filesystem gives `EXDEV`, and the kernel falls back to copying. |
+| D.12 | (shared mmap) | A shared writable mapping's changes reach the file through the kernel's write-back, under A.6, and `msync` gives A.4. |
+
+### Directories
+
+| Id | Rule |
+| --- | --- |
+| L.1 | A listing returns `.` and `..` and every entry present for the whole listing, exactly once each; an entry added or removed while it runs may appear or not. |
+| L.2 | A listing's offsets stay valid for seeking back to them across shard splits, for as long as the directory is open. |
+| L.3 | Every entry carries its type. `readdirplus` carries its attributes and raises its lookup count, except for `.` and `..`. |
+
+### Extended attributes and ACLs
+
+| Id | Rule |
+| --- | --- |
+| X.1 | The `user.`, `trusted.` and `security.` namespaces and the POSIX ACL names are kept. `trusted.` needs a privileged caller. Another namespace gives `EOPNOTSUPP`. |
+| X.2 | `user.` attributes exist only on regular files and directories; elsewhere they give `EPERM`. |
+| X.3 | `XATTR_CREATE` on an existing name gives `EEXIST`; `XATTR_REPLACE` on a missing one gives `ENODATA`; a missing name read gives `ENODATA`. |
+| X.4 | A size of 0 asks for the length needed; a buffer too small gives `ERANGE`. |
+| X.5 | A change sets ctime. |
+| X.6 | Access to an inode with an ACL follows the ACL. `chmod` updates the ACL's mask entry, not its group entry. |
+
+### Locks
+
+| Id | Rule |
+| --- | --- |
+| P.1 | `fcntl` record locks, open-file-description locks and `flock` exclude across every client of the filesystem. |
+| P.2 | A record lock belongs to its process: any close of the file by that process releases its record locks on the file. An open-file-description lock, and an `flock`, is released when the last descriptor of its open file description closes. |
+| P.3 | Locks over ranges merge and split as POSIX says. `F_GETLK` reports one conflicting lock, or `F_UNLCK`. |
+| P.4 | A conflicting non-blocking request gives `EAGAIN` (`EWOULDBLOCK` for `flock`). A blocking request waits until granted or interrupted (`EINTR`). |
+| P.5 | A lock goes when its holder's session ends. After that, every operation on the descriptors that held it gives `EIO`, until they are closed. |
+| P.6 | Deadlock detection (`EDEADLK`) is not provided. |
+
+### Filesystem
+
+| Id | Rule |
+| --- | --- |
+| F.1 | `statfs` reports the capability's quota where it has one, else the cluster's capacity, approximately. `f_namemax` is `NAME_MAX`. |
+
+## Part 3: the merged engine
+
+The merged engine is Macha's model (decision 5). It gives Part 2, with these rules in place of A.1 to A.7, K.7, T.6,
+P.1 and P.5, and these additions.
+
+### Consistency and durability
+
+- **M.1** A change is committed and acknowledged on the node that makes it, without asking any other node, on every
+  side of a split.
+- **M.2** Every node sees its own acknowledged changes at once (read-your-writes). Another node sees them once their
+  head has reached it and been merged; nothing bounds when that is.
+- **M.3** Convergence: any two nodes that hold the same heads hold the same namespace, whatever order the heads
+  arrived in. The merge is deterministic and reads only the two heads.
+- **M.4** A write is acknowledged once it is in the node's local spool and journal. `fsync` returns once the range is
+  durable on the node's disk and published: its pieces stored in Dagda and the change committed in the namespace.
+  `flush` asks for publication and does not wait for it. The last release of a writable handle waits for local
+  durability.
+- **M.5** A full spool makes a write wait, by C.7, until there is room; it never gives `ENOSPC` for want of spool.
+- **M.6** After a crash, everything acknowledged and not yet published is replayed from the spool and journal and
+  published, without an operator.
+
+### What a merge does
+
+- **M.7** Two sides changing the same name to different content: the later change is installed and the other is kept
+  as a conflict record. One pair of alternatives is one conflict, however many heads carry it.
+- **M.8** A change on one side yields to a change on the other that has already seen it; only changes that have not
+  seen each other conflict.
+- **M.9** A rename is followed by the file's identity, so a file renamed on one side and changed on the other ends
+  under its new name with its new content.
+- **M.10** A directory removed on one side while an entry was added beneath it on the other comes back, holding that
+  entry.
+- **M.11** A file whose name clashes with a directory holding entries gives way to the directory and is kept as the
+  conflict's alternative.
+- **M.12** A conflict stays until it is resolved through libath or `ath`, or its subject is rewritten. Resolving it
+  is a change, so a head that has not seen the resolution cannot bring it back.
+- **M.13** A piece named by a conflict's alternative stays alive until the conflict is gone.
+
+### Rules that differ
+
+- **M.14** `link` gives `EPERM`. A file's link count is 1. (Decision 11.)
+- **M.15** `O_EXCL`, `RENAME_NOREPLACE` and every other "fails if it exists" check is decided on the node making the
+  change only; two sides may each succeed, and the merge then follows M.7.
+- **M.16** Locks exclude only among clients of one node.
+- **M.17** Quota is enforced on each side of a split. After a merge the total may be over; further writes then give
+  `EDQUOT` until it is under.
+- **M.18** Inode numbers follow C.2, derived from the file's identity in the namespace.
+- **M.19** atime always equals mtime; a read never commits a change, and T.6 does not apply.
+- **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
+  request.
