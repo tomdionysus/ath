@@ -6,11 +6,15 @@
 #
 
 add_executable(ath_tests
+  adapters_sha256_hash_test.cpp
+  data_extent_map_test.cpp
+  data_fakes_test.cpp
+  fuzz_smoke_test.cpp
   ioc_check_test.cpp
   tools_athd_test.cpp
   version_test.cpp
 )
-# The fuzz targets, smoked by the suite once there are any.
+# The fuzz targets, smoked by the suite (fuzz_smoke_test.cpp).
 foreach(format ${ATH_FUZZ_TARGETS})
   target_sources(ath_tests PRIVATE ../fuzz/${format}_fuzz.cpp)
 endforeach()
