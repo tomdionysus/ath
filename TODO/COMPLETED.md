@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## Linking the stack as packages (2026-12-07)
+
+- CMake finds Dannan (0.14) and Dagda (0.7.1, exact) with `find_package`; FetchContent and the `boost` step are gone.
+- `tools/ci.sh` takes `ATH_PREFIX_PATH`, and the sanitizer prefixes for asan, tsan and fuzz.
+- The GitHub workflows install `dannan-boost1.92-dev`, `libdannan-dev` 0.14.1 and `libdagda-dev` 0.7.1 from the
+  tomcully.com repository; the ASan and TSan jobs wait for sanitized packages.
+- Gate: `release` 7 of 7 on a build node, against the packages unpacked to a private prefix.
+
 ## Step 2: the operation tables (2026-12-07)
 
 - `docs/operations.md`: the common rules, POSIX's table for the agreed engine and the merged engine's own (M.1 to

@@ -5,8 +5,11 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 ## Resume here
 
 In progress: step 3 (resumed on Tom's word, 2026-12-07; Tir ML keeps 2 cores per node, so Ath's jobs run at -j2).
-The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`); next, libath's interface, the data
-layer and the FUSE adapter over fakes, with the hooks. Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
+The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Ath now links Dannan and Dagda as packages
+(decision 23); the release gate passed 7 of 7 against them. Next, in order: revise the hooks note and design 4.x for
+decision 24 (stage pins become Dagda claims) and ask Dagda whether claims suit pre-commit pins; ask Dannan and Dagda
+for sanitized packages; then libath's interface, the data layer and the FUSE adapter over fakes, with the hooks.
+Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
 
 Next, in order (each step ends in a gate):
 
@@ -29,7 +32,9 @@ Next, in order (each step ends in a gate):
 | Item | Owner | Waits on |
 | --- | --- | --- |
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
-| Durable acceptor store | Dagda | its 0.8.0 |
+| Durable acceptor store | Dagda | packaged in its 0.8.0; Ath moves its pin after step 3's gate |
+| Sanitized (ASan, TSan) -dev packages; until then Ath's asan, tsan and fuzz steps and CI jobs cannot run | Dannan, Dagda | Ath to ask |
+| Whether a Dagda claim can hold a piece written before the commit that names it (decision 24) | Dagda | Ath to ask |
 | Provider head and claim clock for a domain per filesystem | Dagda | its 0.8.0 and wrap/2; Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
@@ -38,7 +43,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 22 on 2026-12-07.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -87,3 +92,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 22 on 2026-12-07.
 22. The merged engine's write returns once in the local spool and is made durable by group commit within a bound;
     only `fsync` and `O_SYNC` promise durability, and `fsync` also covers creates and renames. Reason: POSIX's and
     Macha's semantics, with no per-write wait; Macha's `fsync` gaps are closed.
+23. Dannan, Dagda and the stack's Boost are linked as packages from the tomcully.com apt repository (pinned, found
+    with `find_package`), or a sibling's install prefix while a pin is ahead of apt; never their sources (no
+    FetchContent, vendoring or submodules). The sanitizer steps link sanitized packages, which the owners ship.
+    Reason: the maintainer's rule for every project; one build of each library.
+24. Dagda runs the only collector. Ath supplies references (as the domain's reachability provider) and never frees
+    anything; a piece written before the commit that names it is held by a Dagda claim, not a record of Ath's.
+    Reason: Tom's rule, relayed by Dagda: no client of Dagda runs its own collector.
