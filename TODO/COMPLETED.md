@@ -2,6 +2,11 @@
 
 The record, newest first, with the gate counts.
 
+## Step 2, part: Macha's map answered (2026-12-06)
+
+- Macha's map of its filesystem (`docs/ath-map.md`) read; its eleven questions answered; the rulings it raised
+  recorded as decisions 9 to 13 and 15. No gate: documents only.
+
 ## Step 1: the skeleton (2026-12-06)
 
 - The standard C++20 stack skeleton, from tir-ml's: CMake with Dannan 0.14.0 and Dagda 0.7.1 fetched at their tags,
