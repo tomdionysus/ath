@@ -42,9 +42,11 @@ cmake --build build
 build/ath_tests
 ```
 
-The sanitizer and fuzz steps link Dannan's and Dagda's instrumented packages (`ATH_ASAN_PREFIX`, `ATH_TSAN_PREFIX`).
-`tools/ci.sh` runs each CI step
-(`check`, `release`, `clang`, `asan`, `tsan`, `coverage`, `fuzz`) as CI runs it.
+The sanitizer and fuzz steps link Dannan's and Dagda's instrumented builds: the `libdannan-asan-dev`,
+`libdagda-asan-dev`, `libdannan-tsan-dev` and `libdagda-tsan-dev` packages, under `/opt/dannan/asan`,
+`/opt/dagda/asan`, `/opt/dannan/tsan` and `/opt/dagda/tsan` (or a source build of the pinned tag installed there
+with the project's own sanitizer option); `ATH_ASAN_PREFIX` and `ATH_TSAN_PREFIX` override the prefixes.
+`tools/ci.sh` runs each CI step (`check`, `release`, `clang`, `asan`, `tsan`, `coverage`, `fuzz`) as CI runs it.
 
 - Tests come from the operation tables, the format specifications, the invariants and the laws, never from the
   current behaviour. A test is never deleted; a count that drops is a finding.
