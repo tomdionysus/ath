@@ -14,6 +14,7 @@
 add_library(ath STATIC
   adapters/sha256_hash.cpp
   data/extent_map.cpp
+  meta/namespace.cpp
   version.cpp
 )
 target_include_directories(ath
