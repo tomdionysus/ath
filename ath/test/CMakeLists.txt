@@ -9,6 +9,8 @@ add_executable(ath_tests
   adapters_sha256_hash_test.cpp
   data_extent_map_test.cpp
   data_fakes_test.cpp
+  fs_filesystem_test.cpp
+  fs_write_buffer_test.cpp
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
   meta_fakes_test.cpp

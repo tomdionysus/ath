@@ -60,6 +60,10 @@ const char* error_name(Error error) noexcept {
       return "read_only";
     case Error::again:
       return "again";
+    case Error::too_many_files:
+      return "too_many_files";
+    case Error::bad_handle:
+      return "bad_handle";
   }
   return "unknown";
 }
