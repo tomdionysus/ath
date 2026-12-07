@@ -33,8 +33,8 @@ out=${ATH_CI_OUT:-$top/build-ci}
 jobs=${ATH_CI_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 step=${1:-}
 prefix=${ATH_PREFIX_PATH:-}
-asan_prefix=${ATH_ASAN_PREFIX:-/opt/dannan/asan}
-tsan_prefix=${ATH_TSAN_PREFIX:-/opt/dannan/tsan}
+asan_prefix=${ATH_ASAN_PREFIX:-/opt/dannan/asan;/opt/dagda/asan}
+tsan_prefix=${ATH_TSAN_PREFIX:-/opt/dannan/tsan;/opt/dagda/tsan}
 
 # Warnings are errors in every build but the sanitizers': instrumented, g++ warns inside libstdc++
 # and Asio, not in Ath. The release and clang steps hold the warning gate.
@@ -50,10 +50,12 @@ configure() {
 # links an uninstrumented library checks only Ath.
 instrumented() {
   for name in libdannan libdagda; do
-    library=$(find "$prefix" -name "$name.so.*" -type f | head -n 1)
+    library=$(echo "$prefix" | tr ';' '\n' | while read -r dir; do
+      [ -d "$dir" ] && find "$dir" -name "$name.so.*" -type f
+    done | head -n 1)
     [ -n "$library" ] || { echo "no $name under $prefix"; return 1; }
     count=$(nm -D --undefined-only "$library" | grep -c "$1" || true)
-    echo "$library: $count $2 symbols"
+    echo "$library: $count $1 symbols"
     [ "$count" -gt 0 ]
   done
 }

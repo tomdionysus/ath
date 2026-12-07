@@ -6,9 +6,9 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 In progress: step 3 (resumed on Tom's word, 2026-12-07; Tir ML keeps 2 cores per node, so Ath's jobs run at -j2).
 The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Ath now links Dannan and Dagda as packages
-(decision 23); the release gate passed 7 of 7 against them. Next, in order: revise the hooks note and design 4.x for
-decision 24 (stage pins become Dagda claims) and ask Dagda whether claims suit pre-commit pins; ask Dannan and Dagda
-for sanitized packages; then libath's interface, the data layer and the FUSE adapter over fakes, with the hooks.
+(decision 23); the release gate passed 7 of 7 against them. The hooks note and design 4.10 follow decision 24; Dagda will propose
+a staged hold for pre-commit pieces. Next: libath's interface, the data layer and the FUSE adapter over fakes, with
+the hooks (stage pins behind a port with a fake until Dagda's hold lands).
 Steps 1 and 2 are done and pushed to `develop` (`github.com/tomdionysus/ath`).
 
 Next, in order (each step ends in a gate):
@@ -33,8 +33,8 @@ Next, in order (each step ends in a gate):
 | --- | --- | --- |
 | Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0; Ath pins 0.14.0 until then |
 | Durable acceptor store | Dagda | packaged in its 0.8.0; Ath moves its pin after step 3's gate |
-| Sanitized (ASan, TSan) -dev packages; until then Ath's asan, tsan and fuzz steps and CI jobs cannot run | Dannan, Dagda | Ath to ask |
-| Whether a Dagda claim can hold a piece written before the commit that names it (decision 24) | Dagda | Ath to ask |
+| Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's after its 0.15.0; Dagda's from its 0.9.0 |
+| A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its study; it sends one shape to Ath, Aonbharr and Ilmarinen to agree |
 | Provider head and claim clock for a domain per filesystem | Dagda | its 0.8.0 and wrap/2; Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
