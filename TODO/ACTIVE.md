@@ -4,7 +4,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-In progress: step 3, in slices, each gated (`check`, `release`) on a node at -j2 and pushed to `develop`:
+In progress: step 3, in slices, each gated (`check`, `release`) on a claimed node (-j no more than the cores claimed)
+and pushed to `develop`:
 
 - 3a, the data layer: done (`TODO/COMPLETED.md`).
 - 3b, the metadata port and its fake: next. 3c, libath's inode-level async interface with the hooks (stage pins behind a
@@ -12,6 +13,11 @@ In progress: step 3, in slices, each gated (`check`, `release`) on a node at -j2
 
 The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
 (`github.com/tomdionysus/ath`).
+
+The coordinator relayed the maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda,
+Manannan, so Dannan 0.15.0 leads; a minor or patch release is tagged once its full gate passes, a major bump stays
+Tom's; arm64 only, no hosted CI. Ath's `CLAUDE.md` still says tags wait for Tom's word: ask him before Ath's first
+tag.
 
 Next, in order (each step ends in a gate):
 
@@ -41,6 +47,7 @@ Next, in order (each step ends in a gate):
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its P0 and the Ilmarinen mission; Dagda sends G1's draft |
 | macFUSE's low-level API gaps per operation | Ath | step 3 |
+| The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions
