@@ -1,8 +1,6 @@
 # Ath - The Distributed Filesystem
 
-[![CI](https://github.com/tomdionysus/ath/actions/workflows/ci.yml/badge.svg)](https://github.com/tomdionysus/ath/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/tag/tomdionysus/ath?sort=semver&label=release)](https://github.com/tomdionysus/ath/tags)
-[![codecov](https://codecov.io/gh/tomdionysus/ath/graph/badge.svg)](https://codecov.io/gh/tomdionysus/ath)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 Ath is a distributed, general purpose POSIX filesystem. It is a C++20 library, libath, which a
