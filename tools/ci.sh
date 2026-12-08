@@ -5,8 +5,8 @@
 # Copyright (C) 2026 Tom Cully <mail@tomcully.com>
 # Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
 #
-# One CI step on Debian 13, as the nodes have it, in GitHub's runner, a local container or a build
-# node; .github/workflows/ci.yml runs each as its own job.
+# One CI step on Debian 13, on a build node (arm64) or a local container. There is no hosted CI:
+# every gate runs on the build nodes.
 #
 #   tools/ci.sh boost      the stack's Boost, by the pinned Dannan's own step (every build needs it)
 #   tools/ci.sh check      the header block on every source, and clang-format (committed or not)
