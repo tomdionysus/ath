@@ -4,11 +4,12 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-**Resumed by Tom (2026-12-08, decision 27): the goal is a shared FUSE filesystem on three nodes, by the merged
-engine first.** The audit of Dannan, Dagda and Macha is done (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it
-at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, in order: 4a, 3d, 4b below.
+**The goal (Tom, 2026-12-08, decisions 27 and 31): a working athd on the merged engine, a FUSE mount shared by three
+nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dannan, Dagda and Macha is done
+(`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
+(decision 28). The work, in order: 4a, 3d, 4b below.
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 132 of 132, at 4a-1).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
   TLS policy changes no code (see Open items). The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
@@ -52,6 +53,8 @@ Next, in order (each step ends in a gate):
      `check_convergence` across splits and heals, Macha's multi-node convergence cases (43), and on three build
      nodes a write on one mount read from the other two.
    - Then Macha's suite against libath and the measured comparison with Macha.
+Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (the agreed engine).
+
 5. **The agreed engine's single-register operations** on Dannan 0.14.0, the rest behind a port whose fake commits
    several registers atomically; reads strict. Gate: the table on a simulated cluster with Dannan's
    linearizability checker.
@@ -81,7 +84,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 28 on 2026-12-08.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -164,3 +167,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 28 on 2026-12-08
     decision): a listing index keyed by (parent, ino) beside the name index, so a readdir cookie is the inode plus 2
     and a listing resumes past it whatever is unlinked meanwhile (L.1 to L.3); and a conflict is its own entry under
     the alternative's inode, kind and dot, holding the alternative whole so its pieces stay referenced (M.13).
+31. The first deliverable is a working athd on the merged engine: 4a, 3d and 4b, ending in a FUSE mount shared by
+    three nodes. The agreed (POSIX) engine and what only it needs (steps 5, 7 and 9) are deferred until that daemon
+    works; nothing on the path waits for them (Tom, 2026-12-08).
