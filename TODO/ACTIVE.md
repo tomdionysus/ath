@@ -4,25 +4,19 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-**Paused by the maintainer's order (relayed by the coordinator, 2026-12-07):** every project gets up to date on
-Dannan and Dagda first, the crypto work above all (restated by the coordinator, same day). Ath's order of work:
-the Dagda 0.8.1 repin, then Dannan 0.15.0, then each of Dagda's post-quantum releases as it lands, each one gated.
-The Dagda repin is done: 0.8.2 (which replaced 0.8.1), gated 71 of 71, accepted by the coordinator, and on apt. Ath stops
-until the coordinator says Dannan 0.15.0 and Dagda 0.9.0 are both staged, then moves to them together. The text that follows
-is the order as first given: Ath did only the Dagda 0.8.1 repin (against unpacked debs until 0.8.1 is on apt), fixes
-only what it breaks, and gates it. Step 3c and every other item below waits. 3c-1's draft is on
-`feature/3c-1` (42f49da): `check` passes; the release build and tests have not run.
+**Paused (the maintainer's order, 2026-12-08): stop until the coordinator says to resume.** No claim or wait is
+held; everything is pushed.
 
-Before the pause: step 3, in slices, each gated (`check`, `release`) on a claimed node (-j no more than the cores claimed)
-and pushed to `develop`:
-
-- 3a, the data layer, and 3b, the metadata port and its fake: done (`TODO/COMPLETED.md`).
-- 3c, libath's inode-level async interface, in two slices: 3c-1 (ports for stage pins and the cutter with fakes,
-  the write buffer, `fs::Filesystem`: open, read-your-writes, flush to commit, fsync, release, truncate, stop), then
-  3c-2 (the read observer, hint, idle_for, extents). The tree-diff, liveness and app-root hooks wait for step 4.
-  3c-1 is written (ports, write buffer, `fs::Filesystem`, fakes, `fs_write_buffer_test`, `fs_filesystem_test`)
-  and being gated on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
-  per operation.
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
+- On resume, the update work comes first (the maintainer's order, 2026-12-07): Dannan 0.15.0 together with Dagda
+  0.9.0 once the coordinator says both are staged; then each of Dagda's post-quantum releases, each gated. Fix only
+  what each breaks. Ath has no listener yet, so Dannan 0.15.0's TLS policy changes no code (see Open items).
+- Then step 3c, paused: 3c-1 (stage-pin and cutter ports with fakes, the write buffer, `fs::Filesystem`, and
+  `fs_write_buffer_test` and `fs_filesystem_test`) is drafted on `feature/3c-1` (42f49da), ungated: `check` passes;
+  the release build and its tests have not run. Rebase it on `develop`, gate it, merge. Then 3c-2 (the read
+  observer, hint, idle_for, extents; the tree-diff, liveness and app-root hooks wait for step 4) and 3d (the FUSE
+  adapter, with macFUSE's gaps per operation). 3a and 3b are done (`TODO/COMPLETED.md`).
+- No question to Tom is open. Tags follow decision 25; there is no hosted CI (decision 26).
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
@@ -30,10 +24,8 @@ below are where each stands.
 The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
 (`github.com/tomdionysus/ath`).
 
-The coordinator relayed the maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda,
-Manannan, so Dannan 0.15.0 leads; a minor or patch release is tagged once its full gate passes, a major bump stays
-Tom's; arm64 only, no hosted CI. Tom ruled for Ath (2026-12-08): the cluster rule governs its
-tags, and its hosted workflows are removed (decisions 25 and 26).
+The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
+patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only, no hosted CI.
 
 Next, in order (each step ends in a gate):
 
