@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## Step 3c-1: libath's file layer (2026-12-08)
+
+- `fs::StagePins` and `fs::Cutter` ports with fakes; `fs::WriteBuffer`; `fs::Filesystem` (open handles bounded,
+  buffered writes read back before a flush, flush rounds that cut, store, stage, commit and unstage each piece,
+  a failed flush keeping its bytes); `meta::Error` gains `too_many_files` and `bad_handle`.
+- The gate found a defect: a flush pinned an empty object id, because the stage call passed the id by reference
+  while its callback took the piece by move (argument order is unspecified; GCC moved first). Fixed by copying the
+  id; `AFlushCommitsEveryBufferedByte` caught it.
+- Gate: `check` passed and `release` 105 of 105 (71 before; `fs_write_buffer_test` 9, `fs_filesystem_test` 25) on a
+  build node, against Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Dagda repinned to 0.8.2 (2026-12-08)
 
 - The maintainer's update order. Dagda 0.8.2 (tag 9b6a42c, on Dannan 0.14.x, contract 8) replaces 0.8.1, which was
