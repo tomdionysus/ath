@@ -238,9 +238,9 @@ void Filesystem::open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadl
           if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
           if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
           if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
-          const auto rest = left(due);
-          if (!rest) return answer(executor, std::move(done), expired<Handle>());
-          _metadata.hold(ino, _session, *rest, _strand,
+          const auto to_hold = left(due);
+          if (!to_hold) return answer(executor, std::move(done), expired<Handle>());
+          _metadata.hold(ino, _session, *to_hold, _strand,
                          [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor),
                           done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
                            if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
@@ -519,15 +519,17 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
   _pieces.put(piece.bytes, dannan::sched::WorkClass::foreground, *rest, _strand, [this, round, ref = std::move(ref)](Outcome<data::Bytes> put) mutable {
     if (!put.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(put.fault, "storing a piece: " + put.message));
     ref.object = std::move(put.value);
-    const auto rest = left(round->due);
-    if (!rest) return end_round(round, expired<Nothing>());
-    _pins.stage(_session, ref.object, *rest, _strand, [this, round, ref = std::move(ref)](Outcome<Nothing> staged) mutable {
+    const auto to_stage = left(round->due);
+    if (!to_stage) return end_round(round, expired<Nothing>());
+    // A copy: the callback below takes `ref`, and argument order is unspecified.
+    const data::Bytes to_hold_object = ref.object;
+    _pins.stage(_session, to_hold_object, *to_stage, _strand, [this, round, ref = std::move(ref)](Outcome<Nothing> staged) mutable {
       if (!staged.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(staged.fault, "staging a piece: " + staged.message));
-      const auto rest = left(round->due);
-      if (!rest) return end_round(round, expired<Nothing>());
+      const auto to_commit = left(round->due);
+      if (!to_commit) return end_round(round, expired<Nothing>());
       const uint64_t offset = round->pieces[round->at].offset;
       const uint64_t size = ref.size;
-      _metadata.write(round->ino, offset, ref, 0, size, round->writer, *rest, _strand,
+      _metadata.write(round->ino, offset, ref, 0, size, round->writer, *to_commit, _strand,
                       [this, round, object = ref.object, offset, size](Outcome<Reply<meta::Attr>> committed) mutable {
                         if (!committed.ok() || !committed.value.ok()) return end_round(round, carry<Nothing>(committed));
                         Inode& inode = _inodes[round->ino];
@@ -535,8 +537,8 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
                         inode.flushing.drop(offset, size);
                         _dirty -= before - inode.flushing.bytes();
                         // Committed: the hold has done its work. A failed unstage leaves it to the session's end.
-                        const auto rest = left(round->due);
-                        _pins.unstage(_session, object, rest.value_or(Deadline{1}), _strand, [this](Outcome<Nothing> unstaged) {
+                        const auto to_unstage = left(round->due);
+                        _pins.unstage(_session, object, to_unstage.value_or(Deadline{1}), _strand, [this](Outcome<Nothing> unstaged) {
                           if (!unstaged.ok()) _log.warn("unstaging a committed piece: " + unstaged.message);
                         });
                         ++round->at;
