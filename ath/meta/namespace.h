@@ -9,7 +9,7 @@
 
 // A filesystem's namespace held whole in memory, with the operation rules of docs/operations.md
 // decided on it: the rules an engine owes behind the metadata port (ath/meta/ports.h), as plain
-// code. Each member is one atomic step: it checks every rule first and changes nothing when it
+// code, the rules on one inode being ath/meta/rules.h's. Each member is one atomic step: it checks every rule first and changes nothing when it
 // refuses. The metadata port's fake answers from it, and the merged engine applies its commits to
 // one.
 //
@@ -24,6 +24,7 @@
 
 #include "ath/data/extent_map.h"
 #include "ath/meta/ports.h"
+#include "ath/meta/rules.h"
 #include "dannan/contract/time_source.h"
 
 namespace ath::meta {
@@ -100,14 +101,8 @@ class Namespace {
   Attr attr_of(const Node& node) const;
   // A directory that exists: stale when the inode is gone, not_directory when it is not one.
   Error directory(Ino ino) const;
-  // The sticky-directory rule (K.8, R.9): whether `caller` may take `victim`'s name out of `dir`.
-  static bool may_remove(const Node& dir, const Node& victim, const Caller& caller);
-  // Mode-bit write permission, for T.5's "now" times only.
-  static bool may_write(const Attr& attr, const Caller& caller);
   // Whether `dir` is `ancestor` or lies below it.
   bool within(Ino ancestor, Ino dir) const;
-  // The extended attribute namespaces (X.1, X.2).
-  static Error xattr_allowed(const Node& node, const std::string& name, const Caller& caller);
   void add_entry(Node& dir, const std::string& name, Ino ino);
   void drop_entry(Node& dir, const std::string& name);
   // Frees an inode with no names and no holds.
@@ -117,8 +112,5 @@ class Namespace {
   std::map<Ino, Node> _nodes;
   Ino _next_ino = root_ino + 1;
 };
-
-// C.1: ok, name_too_long past name_max, invalid when empty, ".", "..", or holding '/' or NUL.
-Error check_name(const std::string& name) noexcept;
 
 }  // namespace ath::meta

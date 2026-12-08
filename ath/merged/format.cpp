@@ -158,6 +158,8 @@ void write_fields(Writer& out, const FileRecord& record) {
   out.u64(record.rdev);
   out.i64(record.mtime);
   out.i64(record.ctime);
+  out.u32(record.subdirs);
+  out.u64(record.entries);
   out.u64(record.parent);
   out.string(record.name);
   write_stamp(out, record.name_stamp);
@@ -180,6 +182,8 @@ FileRecord read_fields(Reader& in) {
   record.rdev = in.u64();
   record.mtime = in.i64();
   record.ctime = in.i64();
+  record.subdirs = in.u32();
+  record.entries = in.u64();
   record.parent = in.u64();
   record.name = in.string(meta::name_max);
   record.name_stamp = read_stamp(in);
@@ -524,6 +528,12 @@ std::optional<std::string> record_fault(const FileRecord& record) {
     if (record.target.empty() || record.target.size() > meta::symlink_max) return "a symbolic link's target out of its bounds";
   } else if (!record.target.empty()) {
     return "a target on a file that is not a symbolic link";
+  }
+  if (record.type == meta::Type::directory) {
+    if (record.subdirs > record.entries) return "more subdirectories than entries";
+    if (record.subdirs > meta::link_max - 2) return "more subdirectories than links";
+  } else if (record.subdirs != 0 || record.entries != 0) {
+    return "entry counts on a file that is not a directory";
   }
   if (record.type != meta::Type::regular && (record.extents.size() != 0 || record.extents.extent_count() != 0)) return "contents on a file that is not regular";
   if (record.xattrs.size() > xattr_count_max) return "too many extended attributes";

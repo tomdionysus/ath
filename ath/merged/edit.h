@@ -1,0 +1,133 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// One change to the merged engine's namespace (design 4.11, docs/operations.md Part 3), decided
+// on a head's tree: the operation rules of the metadata port, applied to the stored form of
+// ath/merged/format.h. An Edit reads the tree it is given and keeps what it changes beside it, as
+// the tree's change set, which its own reads see first; the engine applies that set as the commit.
+// Each operation checks every rule first and changes nothing when it refuses, so a refused one
+// leaves the set as it was. The rules on one inode are ath/meta/rules.h's, shared with the
+// in-memory namespace.
+//
+// What the merged engine decides differently from the agreed one (Part 3):
+//   - a file has one name: link is refused with not_permitted and a file's nlink is 1 (M.14);
+//   - atime is mtime (M.19);
+//   - "fails if it exists" is decided on the tree this node has (M.15);
+//   - a held file whose name went is the engine's, kept in memory (K.9): removed() hands it over.
+//
+// The stamps (decision 21) say what a merge compares. A record's name stamp moves when it is made
+// or moved. Its content stamp moves when it is made and when the file itself changes: mode, owner,
+// times set by setattr, extended attributes, content. A directory's mtime, ctime and counts, which
+// move when its entries change, are derived: they leave its stamps alone, and a merge takes the
+// later times and recounts.
+//
+// Plain code: no I/O beyond the tree's node store, which it only reads; no clock, the time being
+// the stamp's. A tree node it cannot read throws, as the tree does. Not thread-safe: one change on
+// one thread.
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/merged/format.h"
+#include "ath/meta/ports.h"
+
+namespace ath::merged {
+
+class Edit {
+ public:
+  // An edit of the tree under `root` (none before founding), read through `store`. `stamp` is the
+  // change's; its time is the times the change sets. A file made takes the next counter after
+  // `counter` under `prefix`.
+  Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, uint64_t counter);
+
+  // The root's owner and permission bits, at founding.
+  struct Root {
+    uint32_t uid = 0;
+    uint32_t gid = 0;
+    uint32_t mode = 0755;
+  };
+  // Makes the root directory: exists when there is one.
+  meta::Reply<meta::Attr> found(const Root& root);
+
+  meta::Reply<meta::Attr> getattr(meta::Ino ino) const;
+  meta::Reply<meta::Attr> lookup(meta::Ino parent, const std::string& name) const;
+  // A listing's cookie is the entry's inode number and 2, so it survives any change to the
+  // directory but the entry's own removal (L.1 to L.3).
+  meta::Reply<meta::DirPage> readdir(meta::Ino dir, uint64_t after, size_t max) const;
+  meta::Reply<std::string> readlink(meta::Ino ino) const;
+
+  // read_only on a node with no prefix (prefix 0): it numbers no file.
+  meta::Reply<meta::Attr> make(meta::Ino parent, const std::string& name, const meta::NewNode& node, const meta::Caller& caller);
+  meta::Reply<meta::Attr> link(meta::Ino ino, meta::Ino parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> unlink(meta::Ino parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> rmdir(meta::Ino parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> rename(meta::Ino parent, const std::string& name, meta::Ino new_parent, const std::string& new_name, meta::RenameFlag flag,
+                       const meta::Caller& caller);
+  meta::Reply<meta::Attr> setattr(meta::Ino ino, const meta::SetAttr& set, const meta::Caller& caller);
+
+  meta::Reply<Bytes> getxattr(meta::Ino ino, const std::string& name, const meta::Caller& caller) const;
+  meta::Reply<std::vector<std::string>> listxattr(meta::Ino ino, const meta::Caller& caller) const;
+  meta::Reply<> setxattr(meta::Ino ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller);
+  meta::Reply<> removexattr(meta::Ino ino, const std::string& name, const meta::Caller& caller);
+
+  meta::Reply<data::ExtentMap> extents(meta::Ino ino) const;
+  // The piece's object id must be the store's (object_id_size bytes).
+  meta::Reply<meta::Attr> write(meta::Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
+                                const meta::Caller& caller);
+  meta::Reply<meta::Attr> punch(meta::Ino ino, uint64_t offset, uint64_t length, const meta::Caller& caller);
+
+  // Every file record and its stored bytes. Walks every record: its cost follows the filesystem.
+  meta::StatFs statfs() const;
+
+  // The tree's change set: a value to upsert, nothing to erase.
+  const Tree::Changes& changes() const noexcept { return _changes; }
+  // The highest counter used under the prefix.
+  uint64_t counter() const noexcept { return _counter; }
+  // The records whose name went, as they were last: the engine keeps those still held (K.9).
+  const std::vector<FileRecord>& removed() const noexcept { return _removed; }
+  // The pieces the change's writes point at, each once: what the commit claims.
+  const std::vector<Bytes>& introduced() const noexcept { return _introduced; }
+
+  // A record's attributes: nlink (T.1) and size from its counts and content, atime its mtime.
+  static meta::Attr attr_of(const FileRecord& record);
+
+ private:
+  // Reads, the change set first.
+  std::optional<Item> item(const std::string& key, bool with_children) const;
+  std::optional<FileRecord> record(meta::Ino ino) const;
+  std::optional<meta::Ino> named(meta::Ino parent, const std::string& name) const;
+  // Every key under `prefix` now present.
+  std::vector<std::string> keys_with_prefix(const std::string& prefix) const;
+  // A directory that exists: stale when the inode is gone, not_directory when it is not one.
+  meta::Error directory(meta::Ino ino) const;
+  // Whether `dir` is `ancestor` or lies below it.
+  bool within(meta::Ino ancestor, meta::Ino dir) const;
+
+  void put(const std::string& key, Item value);
+  void erase(const std::string& key);
+  void put_record(const FileRecord& record);
+  // Moves a directory's counts by the deltas given and sets its mtime and ctime.
+  void touch_directory(meta::Ino dir, int64_t entries, int64_t subdirs);
+  // Takes a file out of the tree: its record, name, listing and conflicts.
+  void remove_file(const FileRecord& record);
+
+  const Tree& _tree;
+  const std::optional<ObjectId> _root;
+  const dagda::heads::TreeNodeStore& _store;
+  const Stamp _stamp;
+  const uint16_t _prefix;
+  uint64_t _counter;
+  Tree::Changes _changes;
+  std::vector<FileRecord> _removed;
+  std::vector<Bytes> _introduced;
+};
+
+}  // namespace ath::merged

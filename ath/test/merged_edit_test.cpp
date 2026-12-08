@@ -1,0 +1,669 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The merged engine's change (ath/merged/edit.h, ath/merged/mutation.h), against
+// docs/operations.md and decisions 21, 29 and 30:
+// - K.1 to K.10, R.1 to R.9, T.1 to T.5, X.1 to X.5, D.5, D.9, L.1 to L.3 as the merged engine
+//   decides them: a file has one name, link gives not_permitted and a file's nlink is 1 (M.14);
+//   atime is mtime (M.19); a directory's nlink is 2 and its subdirectories, its size its entries;
+// - a refused operation changes nothing;
+// - a file is numbered by the node's prefix and the next counter; a node without a prefix makes no
+//   file (decision 29);
+// - a listing's cookie is the inode number and 2, so it survives changes to the directory (L.1);
+// - the name stamp moves on make and rename, the content stamp on make and on the file's own
+//   changes, and a directory's entries leave its stamps alone (decision 21);
+// - a removed file leaves no name, listing or conflict, and is handed over whole (K.9);
+// - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
+//   the pieces its writes lay.
+
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "ath/merged/edit.h"
+#include "ath/merged/mutation.h"
+
+namespace ath::merged {
+namespace {
+
+using dagda::heads::MemoryTreeNodeStore;
+using meta::Attr;
+using meta::Caller;
+using meta::Error;
+using meta::NewNode;
+using meta::RenameFlag;
+using meta::root_ino;
+using meta::Type;
+
+NodeId node(uint8_t tag) {
+  NodeId out;
+  out.bytes.fill(tag);
+  return out;
+}
+
+Stamp stamp(int64_t time, uint8_t author, uint64_t sequence) {
+  Stamp out;
+  out.time = time;
+  out.node = node(author);
+  out.dot.author = node(static_cast<uint8_t>(author + 100));
+  out.dot.sequence = sequence;
+  return out;
+}
+
+data::PieceRef piece(uint8_t tag, uint64_t size) {
+  data::PieceRef out;
+  out.name = Bytes(data::piece_name_size, tag);
+  out.object = Bytes(object_id_size, tag);
+  out.size = size;
+  return out;
+}
+
+meta::SetAttr set_mode(uint32_t mode) {
+  meta::SetAttr out;
+  out.mode = mode;
+  return out;
+}
+meta::SetAttr set_uid(uint32_t uid) {
+  meta::SetAttr out;
+  out.uid = uid;
+  return out;
+}
+meta::SetAttr set_gid(uint32_t gid) {
+  meta::SetAttr out;
+  out.gid = gid;
+  return out;
+}
+meta::SetAttr set_size(uint64_t size) {
+  meta::SetAttr out;
+  out.size = size;
+  return out;
+}
+
+NewNode regular(uint32_t mode = 0644) { return NewNode{Type::regular, mode, 0, {}}; }
+NewNode directory(uint32_t mode = 0755) { return NewNode{Type::directory, mode, 0, {}}; }
+
+const Caller owner{501, 20, {}};
+const Caller stranger{502, 30, {}};
+const Caller superuser{0, 0, {}};
+
+class MergedEditTest : public ::testing::Test {
+ protected:
+  MergedEditTest() {
+    Edit first = edit();
+    EXPECT_TRUE(first.found(Edit::Root{0, 0, 0777}).ok());
+    keep(first);
+  }
+
+  // A change on the tree as it stands, by node 1 with prefix 1 unless said.
+  Edit edit(uint16_t prefix = 1) {
+    ++_time;
+    ++_sequence;
+    return Edit(tree, root, store, stamp(_time, 1, _sequence), prefix, counter);
+  }
+
+  // Commits a change: its set on the tree, its counter kept.
+  void keep(const Edit& change) {
+    if (!change.changes().empty()) root = tree.update(root ? *root : tree.build({}, store), store, change.changes());
+    counter = change.counter();
+    for (const auto& gone : change.removed()) removed.push_back(gone);
+  }
+
+  template <class Operation>
+  auto run(Operation operation) {
+    Edit change = edit();
+    auto reply = operation(change);
+    keep(change);
+    return reply;
+  }
+
+  Attr make(Ino parent, const std::string& name, const NewNode& made, const Caller& caller = owner) {
+    const auto reply = run([&](Edit& e) { return e.make(parent, name, made, caller); });
+    EXPECT_TRUE(reply.ok()) << meta::error_name(reply.error);
+    return reply.value;
+  }
+
+  Attr attr(Ino ino) {
+    const auto reply = edit().getattr(ino);
+    EXPECT_TRUE(reply.ok()) << meta::error_name(reply.error);
+    return reply.value;
+  }
+
+  FileRecord record(Ino ino) {
+    const auto found = tree.lookup(*root, file_key(ino), store);
+    EXPECT_TRUE(found.has_value());
+    return found ? std::get<FileRecord>(*found) : FileRecord{};
+  }
+
+  bool has(const std::string& key) { return tree.lookup(*root, key, store, false).has_value(); }
+
+  std::vector<std::string> names(Ino dir) {
+    std::vector<std::string> out;
+    uint64_t after = 0;
+    for (;;) {
+      const auto page = edit().readdir(dir, after, 2);
+      EXPECT_TRUE(page.ok());
+      for (const auto& entry : page.value.entries) {
+        out.push_back(entry.name);
+        after = entry.cookie;
+      }
+      if (page.value.end) return out;
+    }
+  }
+
+  const Values values;
+  const Tree tree{values, tree_form()};
+  MemoryTreeNodeStore store;
+  std::optional<ObjectId> root;
+  uint64_t counter = 0;
+  std::vector<FileRecord> removed;
+
+ private:
+  int64_t _time = 1000;
+  uint64_t _sequence = 0;
+};
+
+TEST_F(MergedEditTest, FoundingMakesTheRootOnce) {
+  const Attr r = attr(root_ino);
+  EXPECT_EQ(r.type, Type::directory);
+  EXPECT_EQ(r.mode, 0777u);
+  EXPECT_EQ(r.nlink, 2u);
+  EXPECT_EQ(r.size, 0u);
+  EXPECT_EQ(edit().found(Edit::Root{}).error, Error::exists);
+}
+
+TEST_F(MergedEditTest, MakeNumbersByPrefixAndCounter) {
+  const Attr a = make(root_ino, "a", regular());
+  const Attr b = make(root_ino, "b", regular());
+  EXPECT_EQ(a.ino, make_ino(1, 1));
+  EXPECT_EQ(b.ino, make_ino(1, 2));
+  EXPECT_EQ(counter, 2u);
+  EXPECT_EQ(edit(7).make(root_ino, "c", regular(), owner).value.ino, make_ino(7, 3));
+  // Decision 29: prefix 0 is no node's.
+  EXPECT_EQ(edit(0).make(root_ino, "c", regular(), owner).error, Error::read_only);
+}
+
+TEST_F(MergedEditTest, MakeGivesTheAttributesOfK2) {
+  const Attr f = make(root_ino, "f", regular(04755), owner);
+  EXPECT_EQ(f.type, Type::regular);
+  EXPECT_EQ(f.mode, 04755u);
+  EXPECT_EQ(f.uid, 501u);
+  EXPECT_EQ(f.gid, 20u);
+  EXPECT_EQ(f.nlink, 1u);
+  EXPECT_EQ(f.atime, f.mtime);
+  EXPECT_EQ(f.mtime, f.ctime);
+  // A set-group-ID directory gives its group, and a new directory its S_ISGID.
+  // mkdir takes S_ISGID from its parent only: it is set here by a chmod.
+  const Attr g = make(root_ino, "g", directory(02775), superuser);
+  EXPECT_EQ(g.mode, 0775u);
+  run([&](Edit& e) { return e.setattr(g.ino, set_gid(77), superuser); });
+  run([&](Edit& e) { return e.setattr(g.ino, set_mode(02775), superuser); });
+  const Attr inner = make(g.ino, "inner", directory(0755), owner);
+  EXPECT_EQ(inner.gid, 77u);
+  EXPECT_EQ(inner.mode & meta::mode_sgid, meta::mode_sgid);
+  const Attr s = make(root_ino, "s", NewNode{Type::symlink, 0600, 0, "target"});
+  EXPECT_EQ(s.mode, 0777u);
+  EXPECT_EQ(s.size, 6u);
+  EXPECT_EQ(edit().readlink(s.ino).value, "target");
+  EXPECT_EQ(edit().readlink(f.ino).error, Error::invalid);
+  const Attr dev = make(root_ino, "dev", NewNode{Type::char_device, 0600, 0x0102, {}});
+  EXPECT_EQ(dev.rdev, 0x0102u);
+}
+
+TEST_F(MergedEditTest, MakeRefusesAndChangesNothing) {
+  const Attr f = make(root_ino, "f", regular());
+  const auto refused = [&](Error expected, auto operation) {
+    Edit change = edit();
+    EXPECT_EQ(operation(change).error, expected);
+    EXPECT_TRUE(change.changes().empty());
+    EXPECT_EQ(change.counter(), counter);
+  };
+  refused(Error::exists, [&](Edit& e) { return e.make(root_ino, "f", regular(), owner); });
+  refused(Error::not_directory, [&](Edit& e) { return e.make(f.ino, "x", regular(), owner); });
+  refused(Error::stale, [&](Edit& e) { return e.make(make_ino(1, 99), "x", regular(), owner); });
+  refused(Error::invalid, [&](Edit& e) { return e.make(root_ino, "..", regular(), owner); });
+  refused(Error::invalid, [&](Edit& e) { return e.make(root_ino, "a/b", regular(), owner); });
+  refused(Error::name_too_long, [&](Edit& e) { return e.make(root_ino, std::string(meta::name_max + 1, 'n'), regular(), owner); });
+  refused(Error::no_entry, [&](Edit& e) { return e.make(root_ino, "s", NewNode{Type::symlink, 0, 0, ""}, owner); });
+  refused(Error::name_too_long, [&](Edit& e) { return e.make(root_ino, "s", NewNode{Type::symlink, 0, 0, std::string(meta::symlink_max + 1, 't')}, owner); });
+}
+
+TEST_F(MergedEditTest, ADirectoryCountsItsEntries) {
+  make(root_ino, "d1", directory());
+  make(root_ino, "d2", directory());
+  make(root_ino, "f", regular());
+  const Attr r = attr(root_ino);
+  // T.1: 2 and its subdirectories; its size, its entries.
+  EXPECT_EQ(r.nlink, 4u);
+  EXPECT_EQ(r.size, 3u);
+  EXPECT_EQ(record(root_ino).subdirs, 2u);
+  EXPECT_EQ(record(root_ino).entries, 3u);
+}
+
+TEST_F(MergedEditTest, LookupFindsByName) {
+  const Attr f = make(root_ino, "f", regular());
+  EXPECT_EQ(edit().lookup(root_ino, "f").value, f);
+  EXPECT_EQ(edit().lookup(root_ino, "g").error, Error::no_entry);
+  EXPECT_EQ(edit().lookup(f.ino, "g").error, Error::not_directory);
+  EXPECT_EQ(edit().lookup(make_ino(1, 50), "g").error, Error::stale);
+  EXPECT_EQ(edit().getattr(make_ino(1, 50)).error, Error::stale);
+}
+
+TEST_F(MergedEditTest, LinkIsNotPermitted) {
+  const Attr f = make(root_ino, "f", regular());
+  // M.14: a file has one name.
+  EXPECT_EQ(edit().link(f.ino, root_ino, "g", owner).error, Error::not_permitted);
+  EXPECT_EQ(edit().link(make_ino(1, 50), root_ino, "g", owner).error, Error::stale);
+  EXPECT_EQ(edit().link(f.ino, f.ino, "g", owner).error, Error::not_directory);
+  EXPECT_EQ(attr(f.ino).nlink, 1u);
+}
+
+TEST_F(MergedEditTest, UnlinkTakesEverythingOfTheFile) {
+  const Attr f = make(root_ino, "f", regular());
+  // A conflict kept on the file goes with it.
+  Conflict conflict;
+  conflict.kind = Conflict::Kind::content;
+  conflict.installed = stamp(5, 2, 1);
+  conflict.alternative = record(f.ino);
+  conflict.alternative.content_stamp = stamp(4, 2, 9);
+  root = tree.update(*root, store, Tree::Changes{{conflict_key(conflict), Item{conflict}}});
+  ASSERT_TRUE(has(conflict_key(conflict)));
+
+  EXPECT_TRUE(run([&](Edit& e) { return e.unlink(root_ino, "f", owner); }).ok());
+  EXPECT_FALSE(has(file_key(f.ino)));
+  EXPECT_FALSE(has(name_key(root_ino, "f")));
+  EXPECT_FALSE(has(listing_key(root_ino, f.ino)));
+  EXPECT_FALSE(has(conflict_key(conflict)));
+  EXPECT_EQ(edit().getattr(f.ino).error, Error::stale);
+  EXPECT_EQ(attr(root_ino).size, 0u);
+  // K.9: handed over whole for the engine to keep while it is held.
+  ASSERT_EQ(removed.size(), 1u);
+  EXPECT_EQ(removed[0].ino, f.ino);
+  EXPECT_EQ(removed[0].name, "f");
+}
+
+TEST_F(MergedEditTest, UnlinkRefuses) {
+  const Attr d = make(root_ino, "d", directory());
+  EXPECT_EQ(edit().unlink(root_ino, "d", owner).error, Error::is_directory);
+  EXPECT_EQ(edit().unlink(root_ino, "none", owner).error, Error::no_entry);
+  EXPECT_EQ(edit().unlink(make_ino(1, 50), "x", owner).error, Error::stale);
+  // K.8: in a sticky directory, only the file's owner, the directory's or the superuser.
+  run([&](Edit& e) { return e.setattr(d.ino, set_mode(01777), superuser); });
+  make(d.ino, "mine", regular(), owner);
+  Edit change = edit();
+  EXPECT_EQ(change.unlink(d.ino, "mine", stranger).error, Error::not_permitted);
+  EXPECT_TRUE(change.changes().empty());
+  EXPECT_TRUE(edit().unlink(d.ino, "mine", owner).ok());
+}
+
+TEST_F(MergedEditTest, RmdirRemovesOnlyAnEmptyDirectory) {
+  const Attr d = make(root_ino, "d", directory());
+  make(d.ino, "f", regular());
+  EXPECT_EQ(edit().rmdir(root_ino, "d", owner).error, Error::not_empty);
+  run([&](Edit& e) { return e.unlink(d.ino, "f", owner); });
+  make(root_ino, "f", regular());
+  EXPECT_EQ(edit().rmdir(root_ino, "f", owner).error, Error::not_directory);
+  EXPECT_TRUE(run([&](Edit& e) { return e.rmdir(root_ino, "d", owner); }).ok());
+  EXPECT_EQ(attr(root_ino).nlink, 2u);
+  EXPECT_EQ(attr(root_ino).size, 1u);
+  EXPECT_FALSE(has(file_key(d.ino)));
+}
+
+TEST_F(MergedEditTest, RenameWithinADirectory) {
+  const Attr f = make(root_ino, "f", regular());
+  const Stamp made = record(f.ino).content_stamp;
+  EXPECT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", root_ino, "g", RenameFlag::none, owner); }).ok());
+  EXPECT_EQ(edit().lookup(root_ino, "g").value.ino, f.ino);
+  EXPECT_EQ(edit().lookup(root_ino, "f").error, Error::no_entry);
+  EXPECT_EQ(attr(root_ino).size, 1u);
+  const FileRecord moved = record(f.ino);
+  EXPECT_EQ(moved.name, "g");
+  // Decision 21: a rename moves the name stamp, not the content's.
+  EXPECT_EQ(moved.content_stamp, made);
+  EXPECT_GT(moved.name_stamp, made);
+  // L.1: the listing entry, and so the cookie, stays.
+  EXPECT_TRUE(has(listing_key(root_ino, f.ino)));
+}
+
+TEST_F(MergedEditTest, RenameAcrossDirectoriesMovesTheCounts) {
+  const Attr a = make(root_ino, "a", directory());
+  const Attr b = make(root_ino, "b", directory());
+  const Attr d = make(a.ino, "d", directory());
+  const Stamp a_stamp = record(a.ino).content_stamp;
+  EXPECT_TRUE(run([&](Edit& e) { return e.rename(a.ino, "d", b.ino, "d", RenameFlag::none, owner); }).ok());
+  EXPECT_EQ(attr(a.ino).nlink, 2u);
+  EXPECT_EQ(attr(b.ino).nlink, 3u);
+  EXPECT_EQ(attr(a.ino).size, 0u);
+  EXPECT_EQ(attr(b.ino).size, 1u);
+  EXPECT_EQ(record(d.ino).parent, b.ino);
+  EXPECT_FALSE(has(listing_key(a.ino, d.ino)));
+  EXPECT_TRUE(has(listing_key(b.ino, d.ino)));
+  // A directory's entries are derived: its stamps stay.
+  EXPECT_EQ(record(a.ino).content_stamp, a_stamp);
+  EXPECT_EQ(record(a.ino).name_stamp, a_stamp);
+  const auto parent = edit().readdir(d.ino, 1, 1);
+  EXPECT_EQ(parent.value.entries.at(0).attr.ino, b.ino);
+}
+
+TEST_F(MergedEditTest, RenameReplacesAndHandsTheOldOneOver) {
+  const Attr f = make(root_ino, "f", regular());
+  const Attr g = make(root_ino, "g", regular());
+  EXPECT_EQ(edit().rename(root_ino, "f", root_ino, "g", RenameFlag::noreplace, owner).error, Error::exists);
+  EXPECT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", root_ino, "g", RenameFlag::none, owner); }).ok());
+  EXPECT_EQ(edit().lookup(root_ino, "g").value.ino, f.ino);
+  EXPECT_FALSE(has(file_key(g.ino)));
+  EXPECT_FALSE(has(listing_key(root_ino, g.ino)));
+  EXPECT_EQ(attr(root_ino).size, 1u);
+  ASSERT_EQ(removed.size(), 1u);
+  EXPECT_EQ(removed[0].ino, g.ino);
+}
+
+TEST_F(MergedEditTest, RenameRefusesWhatR3ToR9Refuse) {
+  const Attr d = make(root_ino, "d", directory());
+  const Attr sub = make(d.ino, "sub", directory());
+  make(sub.ino, "f", regular());
+  make(root_ino, "f", regular());
+  make(root_ino, "e", directory());
+  const auto refused = [&](Error expected, Ino p, const std::string& n, Ino np, const std::string& nn, RenameFlag flag) {
+    Edit change = edit();
+    EXPECT_EQ(change.rename(p, n, np, nn, flag, owner).error, expected) << n << " to " << nn;
+    EXPECT_TRUE(change.changes().empty());
+  };
+  refused(Error::invalid, root_ino, "d", sub.ino, "d", RenameFlag::none);
+  refused(Error::invalid, root_ino, "d", d.ino, "x", RenameFlag::none);
+  refused(Error::not_directory, root_ino, "d", root_ino, "f", RenameFlag::none);
+  refused(Error::is_directory, root_ino, "f", root_ino, "e", RenameFlag::none);
+  refused(Error::not_empty, root_ino, "e", d.ino, "sub", RenameFlag::none);
+  refused(Error::no_entry, root_ino, "none", root_ino, "x", RenameFlag::none);
+  refused(Error::no_entry, root_ino, "f", root_ino, "x", RenameFlag::exchange);
+  refused(Error::invalid, root_ino, "f", root_ino, "x", RenameFlag::whiteout);
+  refused(Error::invalid, root_ino, "d", sub.ino, "f", RenameFlag::exchange);
+  // R.2: one file under both names; nothing to do.
+  Edit same = edit();
+  EXPECT_TRUE(same.rename(root_ino, "f", root_ino, "f", RenameFlag::none, owner).ok());
+  EXPECT_TRUE(same.changes().empty());
+}
+
+TEST_F(MergedEditTest, ExchangeSwapsTheNames) {
+  const Attr a = make(root_ino, "a", directory());
+  const Attr f = make(root_ino, "f", regular());
+  const Attr d = make(a.ino, "d", directory());
+  EXPECT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", a.ino, "d", RenameFlag::exchange, owner); }).ok());
+  EXPECT_EQ(edit().lookup(root_ino, "f").value.ino, d.ino);
+  EXPECT_EQ(edit().lookup(a.ino, "d").value.ino, f.ino);
+  EXPECT_EQ(record(d.ino).parent, root_ino);
+  EXPECT_EQ(record(f.ino).parent, a.ino);
+  // The directory moved up: the root gains a subdirectory, a loses one.
+  EXPECT_EQ(attr(root_ino).nlink, 4u);
+  EXPECT_EQ(attr(a.ino).nlink, 2u);
+  EXPECT_EQ(attr(root_ino).size, 2u);
+  EXPECT_EQ(attr(a.ino).size, 1u);
+  EXPECT_TRUE(has(listing_key(root_ino, d.ino)));
+  EXPECT_TRUE(has(listing_key(a.ino, f.ino)));
+  EXPECT_FALSE(has(listing_key(root_ino, f.ino)));
+}
+
+TEST_F(MergedEditTest, ReaddirPagesByCookie) {
+  std::vector<Ino> made;
+  for (const char* name : {"c", "a", "b", "d", "e"}) made.push_back(make(root_ino, name, regular()).ino);
+  // In inode order, after "." and "..", whatever the names.
+  EXPECT_EQ(names(root_ino), (std::vector<std::string>{".", "..", "c", "a", "b", "d", "e"}));
+  const auto page = edit().readdir(root_ino, 2, 2);
+  ASSERT_EQ(page.value.entries.size(), 2u);
+  EXPECT_EQ(page.value.entries[0].cookie, made[0] + 2);
+  EXPECT_FALSE(page.value.end);
+  // L.1: a cookie survives the removal of entries before it and the arrival of others.
+  const uint64_t cookie = page.value.entries[1].cookie;
+  run([&](Edit& e) { return e.unlink(root_ino, "c", owner); });
+  make(root_ino, "f", regular());
+  const auto next = edit().readdir(root_ino, cookie, 10);
+  std::vector<std::string> after;
+  for (const auto& entry : next.value.entries) after.push_back(entry.name);
+  EXPECT_EQ(after, (std::vector<std::string>{"b", "d", "e", "f"}));
+  EXPECT_TRUE(next.value.end);
+  EXPECT_EQ(edit().readdir(root_ino, 0, 0).error, Error::invalid);
+  EXPECT_EQ(edit().readdir(made[1], 0, 1).error, Error::not_directory);
+}
+
+TEST_F(MergedEditTest, AnEditReadsItsOwnChanges) {
+  make(root_ino, "a", regular());
+  make(root_ino, "b", regular());
+  Edit change = edit();
+  ASSERT_TRUE(change.make(root_ino, "c", regular(), owner).ok());
+  ASSERT_TRUE(change.unlink(root_ino, "a", owner).ok());
+  std::vector<std::string> listed;
+  const auto page = change.readdir(root_ino, 2, 10);
+  for (const auto& entry : page.value.entries) listed.push_back(entry.name);
+  EXPECT_EQ(listed, (std::vector<std::string>{"b", "c"}));
+  EXPECT_TRUE(page.value.end);
+  EXPECT_EQ(change.lookup(root_ino, "a").error, Error::no_entry);
+  EXPECT_EQ(change.getattr(root_ino).value.size, 2u);
+  EXPECT_EQ(change.statfs().inodes, 3u);
+}
+
+TEST_F(MergedEditTest, SetattrDecidesByT2ToT5) {
+  const Attr f = make(root_ino, "f", regular(0644), owner);
+  const Stamp name = record(f.ino).name_stamp;
+  EXPECT_EQ(edit().setattr(f.ino, set_mode(0600), stranger).error, Error::not_permitted);
+  EXPECT_EQ(edit().setattr(f.ino, set_uid(9), owner).error, Error::not_permitted);
+  const auto chmod = run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); });
+  EXPECT_EQ(chmod.value.mode, 0600u);
+  // The file's own change moves its content stamp, not its name stamp.
+  EXPECT_GT(record(f.ino).content_stamp, name);
+  EXPECT_EQ(record(f.ino).name_stamp, name);
+  meta::SetAttr times;
+  times.mtime = meta::TimeSet{meta::TimeSet::Kind::given, 42};
+  const auto touched = run([&](Edit& e) { return e.setattr(f.ino, times, owner); });
+  EXPECT_EQ(touched.value.mtime, 42);
+  // M.19.
+  EXPECT_EQ(touched.value.atime, 42);
+  const auto grown = run([&](Edit& e) { return e.setattr(f.ino, set_size(4096), owner); });
+  EXPECT_EQ(grown.value.size, 4096u);
+  EXPECT_EQ(grown.value.blocks, 0u);
+  const Attr d = make(root_ino, "d", directory());
+  EXPECT_EQ(edit().setattr(d.ino, set_size(0), owner).error, Error::is_directory);
+  // Nothing asked, nothing changed.
+  Edit nothing = edit();
+  EXPECT_TRUE(nothing.setattr(f.ino, meta::SetAttr{}, owner).ok());
+  EXPECT_TRUE(nothing.changes().empty());
+}
+
+TEST_F(MergedEditTest, ExtendedAttributesByX1ToX5) {
+  const Attr f = make(root_ino, "f", regular());
+  const Bytes value{1, 2, 3};
+  EXPECT_EQ(edit().setxattr(f.ino, "user.a", value, meta::XattrFlag::replace, owner).error, Error::no_data);
+  EXPECT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user.a", value, meta::XattrFlag::create, owner); }).ok());
+  EXPECT_EQ(edit().setxattr(f.ino, "user.a", value, meta::XattrFlag::create, owner).error, Error::exists);
+  EXPECT_EQ(edit().getxattr(f.ino, "user.a", owner).value, value);
+  EXPECT_EQ(edit().getxattr(f.ino, "user.b", owner).error, Error::no_data);
+  EXPECT_EQ(edit().setxattr(f.ino, "trusted.a", value, meta::XattrFlag::either, owner).error, Error::not_permitted);
+  EXPECT_EQ(edit().setxattr(f.ino, "other.a", value, meta::XattrFlag::either, owner).error, Error::not_supported);
+  EXPECT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "trusted.a", value, meta::XattrFlag::either, superuser); }).ok());
+  EXPECT_EQ(edit().listxattr(f.ino, owner).value, (std::vector<std::string>{"user.a"}));
+  EXPECT_EQ(edit().listxattr(f.ino, superuser).value, (std::vector<std::string>{"trusted.a", "user.a"}));
+  EXPECT_TRUE(run([&](Edit& e) { return e.removexattr(f.ino, "user.a", owner); }).ok());
+  EXPECT_EQ(edit().removexattr(f.ino, "user.a", owner).error, Error::no_data);
+  // The file's attribute block holds xattr_count_max.
+  for (size_t i = 1; i < xattr_count_max; ++i) {
+    ASSERT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user." + std::to_string(i), Bytes{1}, meta::XattrFlag::either, owner); }).ok());
+  }
+  EXPECT_EQ(edit().setxattr(f.ino, "user.full", Bytes{1}, meta::XattrFlag::either, owner).error, Error::no_space);
+  EXPECT_TRUE(edit().setxattr(f.ino, "user.1", Bytes{2}, meta::XattrFlag::either, owner).ok());
+}
+
+TEST_F(MergedEditTest, WriteLaysPiecesAndClaimsThem) {
+  const Attr f = make(root_ino, "f", regular(06755), owner);
+  Edit change = edit();
+  const auto written = change.write(f.ino, 0, piece(1, 1000), 0, 1000, owner);
+  ASSERT_TRUE(written.ok());
+  EXPECT_TRUE(change.write(f.ino, 4096, piece(1, 1000), 0, 10, owner).ok());
+  EXPECT_EQ(change.introduced(), (std::vector<Bytes>{piece(1, 1000).object}));
+  keep(change);
+  const Attr a = attr(f.ino);
+  EXPECT_EQ(a.size, 4106u);
+  // The bytes held, 1010, in 512-byte units.
+  EXPECT_EQ(a.blocks, 2u);
+  // D.5: an unprivileged write clears the set-ID bits.
+  EXPECT_EQ(a.mode, 0755u);
+  EXPECT_EQ(edit().extents(f.ino).value.size(), 4106u);
+  EXPECT_EQ(edit().statfs().bytes, 1010u);
+
+  data::PieceRef odd = piece(2, 10);
+  odd.object = Bytes(5, 2);
+  EXPECT_EQ(edit().write(f.ino, 0, odd, 0, 10, owner).error, Error::invalid);
+  EXPECT_EQ(edit().write(f.ino, 0, piece(2, 10), 5, 10, owner).error, Error::invalid);
+  EXPECT_EQ(edit().write(f.ino, 0, piece(2, 10), 0, 0, owner).error, Error::invalid);
+  EXPECT_EQ(edit().write(root_ino, 0, piece(2, 10), 0, 10, owner).error, Error::is_directory);
+
+  const auto punched = run([&](Edit& e) { return e.punch(f.ino, 0, 1000, owner); });
+  EXPECT_EQ(punched.value.size, 4106u);
+  EXPECT_EQ(punched.value.blocks, 1u);
+}
+
+TEST_F(MergedEditTest, StatfsCountsEveryFile) {
+  make(root_ino, "a", regular());
+  const Attr d = make(root_ino, "d", directory());
+  make(d.ino, "b", regular());
+  EXPECT_EQ(edit().statfs().inodes, 4u);
+}
+
+// ---- The mutation -------------------------------------------------------------
+
+class MergedMutationTest : public MergedEditTest {
+ protected:
+  // A founded head on the tree the fixture built, node 1 holding prefix 1.
+  dagda::heads::State parent() {
+    Head head;
+    head.floor = 1;
+    head.clock[node(9)] = 3;
+    head.root = root;
+    head.prefixes[node(1)] = 1;
+    head.prefixes[node(2)] = 2;
+    head.counters[1] = counter;
+    return std::make_shared<const Head>(head);
+  }
+
+  struct Attempt {
+    dagda::heads::Record record;
+    dagda::heads::HeadFields fields;
+    std::optional<dagda::heads::ExternalIdentity> identity;
+    dagda::heads::TreePause pause;
+  };
+
+  dagda::heads::MutationContext context(Attempt& attempt, const dagda::heads::State& state, uint8_t at) {
+    return dagda::heads::MutationContext{attempt.record, state, attempt.fields, Dot{node(200), 7}, attempt.identity,
+                                         store,          store, 5000,           attempt.pause,     node(at)};
+  }
+
+  const Codec codec{tree};
+};
+
+TEST_F(MergedMutationTest, ADeltaGivesTheHeadTheMutationMade) {
+  const auto state = parent();
+  Attr made;
+  EditMutation mutation(tree, state, [&](Edit& e) {
+    const auto reply = e.make(root_ino, "f", regular(), owner);
+    made = reply.value;
+    return reply.error;
+  });
+  Attempt attempt;
+  attempt.identity = dagda::heads::ExternalIdentity{node(50), 4};
+  const auto ctx = context(attempt, state, 1);
+  mutation.edit(ctx);
+  mutation.stamp(ctx);
+  mutation.advance_clock(ctx);
+  mutation.apply(ctx);
+  const auto made_state = mutation.state();
+  const Head& after = Codec::head_of(made_state);
+  EXPECT_EQ(made.ino, make_ino(1, 1));
+  EXPECT_EQ(after.counters.at(1), 1u);
+  EXPECT_EQ(after.clock.at(node(200)), 7u);
+  EXPECT_EQ(after.clock.at(node(50)), 4u);
+  EXPECT_EQ(after.clock.at(node(9)), 3u);
+  ASSERT_TRUE(after.root.has_value());
+  const auto found = tree.lookup(*after.root, file_key(made.ino), store);
+  ASSERT_TRUE(found.has_value());
+  const auto& file = std::get<FileRecord>(*found);
+  // The change's stamp: the attempt's time, node and dot.
+  EXPECT_EQ(file.name_stamp, (Stamp{5000, node(1), Dot{node(200), 7}}));
+  EXPECT_EQ(file.mtime, 5000);
+
+  const Bytes delta = mutation.delta();
+  codec.check_delta(delta);
+  const auto applied = codec.apply_delta(state, delta, &store);
+  EXPECT_EQ(Codec::head_of(applied), after);
+}
+
+TEST_F(MergedMutationTest, ARefusalEndsTheMutation) {
+  make(root_ino, "f", regular());
+  const auto state = parent();
+  EditMutation mutation(tree, state, [&](Edit& e) { return e.make(root_ino, "f", regular(), owner).error; });
+  Attempt attempt;
+  try {
+    mutation.edit(context(attempt, state, 1));
+    FAIL() << "not refused";
+  } catch (const Refused& refused) {
+    EXPECT_EQ(refused.error, Error::exists);
+  }
+}
+
+TEST_F(MergedMutationTest, ANodeNumbersUnderItsOwnPrefix) {
+  const auto state = parent();
+  Attr made;
+  EditMutation mutation(tree, state, [&](Edit& e) {
+    const auto reply = e.make(root_ino, "g", regular(), owner);
+    made = reply.value;
+    return reply.error;
+  });
+  Attempt attempt;
+  const auto ctx = context(attempt, state, 2);
+  mutation.edit(ctx);
+  mutation.advance_clock(ctx);
+  mutation.apply(ctx);
+  EXPECT_EQ(made.ino, make_ino(2, 1));
+  EXPECT_EQ(Codec::head_of(mutation.state()).counters.at(2), 1u);
+  EXPECT_EQ(Codec::head_of(mutation.state()).counters.at(1), counter);
+
+  // A node with no prefix makes no file.
+  EditMutation none(tree, state, [&](Edit& e) { return e.make(root_ino, "h", regular(), owner).error; });
+  Attempt other;
+  EXPECT_THROW(none.edit(context(other, state, 3)), Refused);
+}
+
+TEST_F(MergedMutationTest, AWriteClaimsItsPiece) {
+  const Attr f = make(root_ino, "f", regular());
+  const auto state = parent();
+  EditMutation mutation(tree, state, [&](Edit& e) { return e.write(f.ino, 0, piece(9, 100), 0, 100, owner).error; });
+  Attempt attempt;
+  const auto ctx = context(attempt, state, 1);
+  mutation.edit(ctx);
+  mutation.advance_clock(ctx);
+  mutation.apply(ctx);
+  const auto claims = mutation.introduced(ctx);
+  ASSERT_EQ(claims.data.size(), 1u);
+  EXPECT_EQ(Bytes(claims.data[0].bytes.begin(), claims.data[0].bytes.end()), piece(9, 100).object);
+  EXPECT_EQ(claims.brought, claims.data);
+}
+
+dagda::heads::State genesis_state() {
+  Head head;
+  head.floor = 0;
+  return std::make_shared<const Head>(head);
+}
+
+TEST_F(MergedMutationTest, GenesisTakesNoChange) {
+  const dagda::heads::State genesis = genesis_state();
+  EditMutation mutation(tree, genesis, [](Edit&) { return Error::none; });
+  Attempt attempt;
+  EXPECT_THROW(mutation.edit(context(attempt, genesis, 1)), std::logic_error);
+}
+
+}  // namespace
+}  // namespace ath::merged
