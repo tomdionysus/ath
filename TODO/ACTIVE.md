@@ -7,7 +7,10 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 **Paused by the maintainer's order (relayed by the coordinator, 2026-12-07):** every project gets up to date on
 Dannan and Dagda first, the crypto work above all (restated by the coordinator, same day). Ath's order of work:
 the Dagda 0.8.1 repin, then Dannan 0.15.0, then each of Dagda's post-quantum releases as it lands, each one gated.
-Ath does only the Dagda 0.8.1 repin now (against unpacked debs until 0.8.1 is on apt), fixes
+The Dagda repin is done: 0.8.2 (which replaced 0.8.1), gated 71 of 71 against its staged debs; the build nodes
+unpack them until the signed upload reaches apt, and the hosted workflows install it once it is there. Next, when
+each is tagged and staged: Dannan 0.15.0 with Dagda 0.9.0 (Dagda's word: they move together). The text that follows
+is the order as first given: Ath did only the Dagda 0.8.1 repin (against unpacked debs until 0.8.1 is on apt), fixes
 only what it breaks, and gates it. Step 3c and every other item below waits. 3c-1's draft is on
 `feature/3c-1` (42f49da): `check` passes; the release build and tests have not run.
 
@@ -21,10 +24,6 @@ and pushed to `develop`:
   3c-1 is written (ports, write buffer, `fs::Filesystem`, fakes, `fs_write_buffer_test`, `fs_filesystem_test`)
   and being gated on the current pins (Dannan 0.14.1, Dagda 0.7.1). 3d, the FUSE adapter, with macFUSE's gaps
   per operation.
-- The Dagda pin moves to 0.8.1 (the register-space collector), not 0.8.0: now the only work, against unpacked
-  debs until they are on apt. 0.8.1 is not yet tagged; Dagda sends the tag and the staged debs' path when they
-  exist. It is a patch on 0.8.0 on Dannan 0.14.1, adding only collector types, so Ath expects no code change:
-  the repin is `build/remote.sh`'s package list, CMake's pin, and the gate.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.

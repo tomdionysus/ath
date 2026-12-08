@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## Dagda repinned to 0.8.2 (2026-12-08)
+
+- The maintainer's update order. Dagda 0.8.2 (tag 9b6a42c, on Dannan 0.14.x, contract 8) replaces 0.8.1, which was
+  never packaged; it adds the register-space collector Dagda always runs. No Ath code changed.
+- `CMakeLists.txt` pins `dagda 0.8.2` exactly; the workflows install `libdagda-dev=0.8.2 libdagda0.8.2`. Until the
+  signed upload reaches apt, the build nodes unpack the staged debs into Ath's private prefix.
+- Gate: `check` passed and `release` 71 of 71 on a build node, against the staged 0.8.2 debs and Dannan 0.14.1.
+
 ## Step 3b: the metadata port and its fake (2026-12-07)
 
 - `ath/meta/ports.h`: the metadata port (design 4.4) at the level of inodes, answered in two layers: the Outcome's
