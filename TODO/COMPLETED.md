@@ -2,6 +2,22 @@
 
 The record, newest first, with the gate counts.
 
+## Step 4a-2: the merged engine's change and mutation (2026-12-08)
+
+- `ath/meta/rules.{h,cpp}`: the rules on one inode (permission, make's attributes with K.2's set-group-ID
+  inheritance, setattr's refusals and effects, a write's clearing of set-user-ID and set-group-ID) as plain
+  functions; `meta::Namespace` now decides by them.
+- FileRecord gains a directory's `subdirs` and `entries`, so T.1's nlink and a directory's size need no walk.
+- `merged::Edit`: every metadata operation over a head's tree, its change set an overlay its own reads see first; a
+  refusal changes nothing. A node with no prefix (prefix 0) makes nothing: `read_only` (decision 29). A file has
+  one name (M.14); atime is mtime (M.19); removed records are handed to the engine (K.9).
+- `merged::EditMutation`: a Dagda Heads mutation running one operation through an Edit: a refusal throws `Refused`,
+  the counter moves only when a file was made, the delta is exactly the head change, and written pieces are claimed.
+- The gate's three failures were the tests': mkdir takes S_ISGID from its parent only, so the test now sets it by
+  chmod; readdir of a non-directory was asked of an inode that was not the file; 1010 bytes are 2 blocks, not 3.
+- Gate: `check` passed and `release` 158 of 158 (132 before; `merged_edit_test` 26) on a build node, against
+  Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Step 4a-1: the merged engine's stored form (2026-12-08)
 
 - `ath/merged/format.h`: Stamp, FileRecord, the Item variant (record, name entry, listing entry, conflict), the

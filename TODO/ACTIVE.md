@@ -9,15 +9,13 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
 (decision 28). The work, in order: 4a, 3d, 4b below.
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 132 of 132, at 4a-1).
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 158 of 158, at 4a-2).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
   TLS policy changes no code (see Open items). The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
-- 3a, 3b, 3c-1 and 4a-1 (the stored form, `ath/merged/format.h`) are done (`TODO/COMPLETED.md`, 132 of 132).
-- **In progress: 4a**, in four parts, each gated and committed:
-  - 4a-2, Edit and Mutation: the operations over the tree, reusing `meta::check_name` and the rules; holds stay
-    node-local in memory.
-  - 4a-3, the merge: M.8 by clock coverage, content and name by stamp, indexes rebuilt from the settled records,
+- 3a, 3b, 3c-1, 4a-1 (the stored form) and 4a-2 (Edit and EditMutation) are done (`TODO/COMPLETED.md`, 158 of 158).
+- **In progress: 4a**, its remaining parts, each gated and committed:
+  - 4a-3, the merge (`ath/merged/merge.{h,cpp}`, a `dagda::heads::Merge`; the header is written): M.8 by clock coverage, content and name by stamp, indexes rebuilt from the settled records,
     clashes, removed parents, cycles, refusal on loss (M.11b).
   - 4a-4, the engine: `meta::Metadata` over the Space, blocking Space calls on a work executor; founding gives
     prefixes 1..N in NodeId order.

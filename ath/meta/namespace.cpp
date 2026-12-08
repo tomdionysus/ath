@@ -68,19 +68,10 @@ const char* error_name(Error error) noexcept {
   return "unknown";
 }
 
-Error check_name(const std::string& name) noexcept {
-  if (name.size() > name_max) return Error::name_too_long;
-  if (name.empty() || name == "." || name == "..") return Error::invalid;
-  if (name.find('/') != std::string::npos || name.find('\0') != std::string::npos) return Error::invalid;
-  return Error::none;
-}
-
 namespace {
 
 constexpr uint64_t dot_cookie = 1;
 constexpr uint64_t dotdot_cookie = 2;
-
-bool starts_with(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 }  // namespace
 
@@ -143,18 +134,6 @@ Error Namespace::directory(Ino ino) const {
   return Error::none;
 }
 
-bool Namespace::may_remove(const Node& dir, const Node& victim, const Caller& caller) {
-  if ((dir.attr.mode & mode_sticky) == 0) return true;
-  return caller.privileged() || caller.uid == victim.attr.uid || caller.uid == dir.attr.uid;
-}
-
-bool Namespace::may_write(const Attr& attr, const Caller& caller) {
-  if (caller.privileged()) return true;
-  if (caller.uid == attr.uid) return (attr.mode & 0200) != 0;
-  if (caller.in_group(attr.gid)) return (attr.mode & 0020) != 0;
-  return (attr.mode & 0002) != 0;
-}
-
 bool Namespace::within(Ino ancestor, Ino dir) const {
   // Parents form a tree rooted at the root, whose parent is itself; the walk is bounded by depth.
   Ino at = dir;
@@ -165,22 +144,6 @@ bool Namespace::within(Ino ancestor, Ino dir) const {
     if (node == nullptr) return false;
     at = node->parent;
   }
-}
-
-Error Namespace::xattr_allowed(const Node& node, const std::string& name, const Caller& caller) {
-  if (name.empty() || name.size() > xattr_name_max) return Error::range;
-  if (starts_with(name, "user.")) {
-    if (name.size() == 5) return Error::invalid;
-    if (node.attr.type != Type::regular && node.attr.type != Type::directory) return Error::not_permitted;
-    return Error::none;
-  }
-  if (starts_with(name, "trusted.")) {
-    if (name.size() == 8) return Error::invalid;
-    return caller.privileged() ? Error::none : Error::not_permitted;
-  }
-  if (starts_with(name, "security.")) return name.size() == 9 ? Error::invalid : Error::none;
-  if (name == "system.posix_acl_access" || name == "system.posix_acl_default") return Error::none;
-  return Error::not_supported;
 }
 
 void Namespace::add_entry(Node& dir, const std::string& name, Ino ino) {
@@ -251,28 +214,12 @@ Reply<Attr> Namespace::make(Ino parent, const std::string& name, const NewNode& 
   Node& dir = *find(parent);
   if (dir.links == 0) return refuse(Error::no_entry);
   if (dir.names.count(name) != 0) return refuse(Error::exists);
-  if (made.type == Type::symlink) {
-    if (made.target.empty()) return refuse(Error::no_entry);
-    if (made.target.size() > symlink_max) return refuse(Error::name_too_long);
-  }
+  if (const Error e = make_refusal(made); e != Error::none) return refuse(e);
   if (made.type == Type::directory && 2 + dir.subdirs + 1 > link_max) return refuse(Error::too_many_links);
 
-  Node node;
-  node.attr.ino = _next_ino++;
-  node.attr.type = made.type;
-  node.attr.mode = made.type == Type::symlink ? 0777 : (made.mode & mode_bits);
-  node.attr.uid = caller.uid;
-  node.attr.gid = caller.gid;
-  // K.2: a set-group-ID parent gives its group, and a new directory its S_ISGID.
-  if ((dir.attr.mode & mode_sgid) != 0) {
-    node.attr.gid = dir.attr.gid;
-    if (made.type == Type::directory) node.attr.mode |= mode_sgid;
-  } else if (made.type == Type::directory) {
-    node.attr.mode &= ~mode_sgid;
-  }
-  if (made.type == Type::char_device || made.type == Type::block_device) node.attr.rdev = made.rdev;
   const int64_t t = now();
-  node.attr.atime = node.attr.mtime = node.attr.ctime = t;
+  Node node;
+  node.attr = made_attr(dir.attr, made, caller, _next_ino++, t);
   node.links = 1;
   if (made.type == Type::directory) {
     node.parent = parent;
@@ -315,7 +262,7 @@ Reply<> Namespace::unlink(Ino parent, const std::string& name, const Caller& cal
   const Ino ino = it->second.ino;
   Node& node = *find(ino);
   if (node.attr.type == Type::directory) return refuse(Error::is_directory);
-  if (!may_remove(dir, node, caller)) return refuse(Error::not_permitted);
+  if (!may_remove(dir.attr, node.attr, caller)) return refuse(Error::not_permitted);
   const int64_t t = now();
   drop_entry(dir, name);
   --node.links;
@@ -335,7 +282,7 @@ Reply<> Namespace::rmdir(Ino parent, const std::string& name, const Caller& call
   Node& node = *find(ino);
   if (node.attr.type != Type::directory) return refuse(Error::not_directory);
   if (!node.names.empty()) return refuse(Error::not_empty);
-  if (!may_remove(dir, node, caller)) return refuse(Error::not_permitted);
+  if (!may_remove(dir.attr, node.attr, caller)) return refuse(Error::not_permitted);
   const int64_t t = now();
   drop_entry(dir, name);
   --dir.subdirs;
@@ -367,8 +314,8 @@ Reply<> Namespace::rename(Ino parent, const std::string& name, Ino new_parent, c
   if (flag == RenameFlag::noreplace && replacing) return refuse(Error::exists);
   // R.2: both names already name the one inode.
   if (replacing && dst == src) return Reply<>::success();
-  if (!may_remove(from, moved, caller)) return refuse(Error::not_permitted);
-  if (replacing && !may_remove(to, *find(dst), caller)) return refuse(Error::not_permitted);
+  if (!may_remove(from.attr, moved.attr, caller)) return refuse(Error::not_permitted);
+  if (replacing && !may_remove(to.attr, find(dst)->attr, caller)) return refuse(Error::not_permitted);
 
   const bool src_dir = moved.attr.type == Type::directory;
   const bool across = parent != new_parent;
@@ -443,54 +390,18 @@ Reply<> Namespace::rename(Ino parent, const std::string& name, Ino new_parent, c
 Reply<Attr> Namespace::setattr(Ino ino, const SetAttr& set, const Caller& caller) {
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
-  Attr& attr = node->attr;
-  const bool privileged = caller.privileged();
-  const bool owner = caller.uid == attr.uid;
-
   // Every check first: a refused setattr changes nothing.
-  if (set.mode && !owner && !privileged) return refuse(Error::not_permitted);
-  if (set.uid && *set.uid != attr.uid && !privileged) return refuse(Error::not_permitted);
-  if (set.gid && *set.gid != attr.gid && !privileged && !(owner && caller.in_group(*set.gid))) return refuse(Error::not_permitted);
-  if (set.size) {
-    if (attr.type == Type::directory) return refuse(Error::is_directory);
-    if (attr.type != Type::regular) return refuse(Error::invalid);
-    if (*set.size > data::max_file_size) return refuse(Error::file_too_big);
-  }
-  const bool times = set.atime.kind != TimeSet::Kind::omit || set.mtime.kind != TimeSet::Kind::omit;
-  if (times && !owner && !privileged) {
-    const bool given = set.atime.kind == TimeSet::Kind::given || set.mtime.kind == TimeSet::Kind::given;
-    if (given) return refuse(Error::not_permitted);
-    if (!may_write(attr, caller)) return refuse(Error::access);
-  }
-
-  const int64_t t = now();
-  const bool any = set.mode || set.uid || set.gid || set.size || times;
-  if (set.size && *set.size != node->extents.size()) {
-    node->extents.truncate(*set.size);
-    attr.mtime = t;
-  }
-  if (set.mode) {
-    attr.mode = *set.mode & mode_bits;
-    if (!privileged && !caller.in_group(attr.gid)) attr.mode &= ~mode_sgid;
-  }
-  if (set.uid || set.gid) {
-    if (set.uid) attr.uid = *set.uid;
-    if (set.gid) attr.gid = *set.gid;
-    if (!privileged && attr.type != Type::directory) {
-      attr.mode &= ~mode_suid;
-      if ((attr.mode & mode_group_exec) != 0) attr.mode &= ~mode_sgid;
-    }
-  }
-  if (set.atime.kind != TimeSet::Kind::omit) attr.atime = set.atime.kind == TimeSet::Kind::now ? t : set.atime.ns;
-  if (set.mtime.kind != TimeSet::Kind::omit) attr.mtime = set.mtime.kind == TimeSet::Kind::now ? t : set.mtime.ns;
-  if (any) attr.ctime = t;
+  if (const Error e = setattr_refusal(node->attr, set, caller); e != Error::none) return refuse(e);
+  const bool size_changed = set.size && *set.size != node->extents.size();
+  if (size_changed) node->extents.truncate(*set.size);
+  apply_setattr(node->attr, set, caller, size_changed, now());
   return Reply<Attr>::success(attr_of(*node));
 }
 
 Reply<Bytes> Namespace::getxattr(Ino ino, const std::string& name, const Caller& caller) const {
   const Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
-  if (const Error e = xattr_allowed(*node, name, caller); e != Error::none) return refuse(e == Error::not_permitted ? Error::no_data : e);
+  if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e == Error::not_permitted ? Error::no_data : e);
   const auto it = node->xattrs.find(name);
   if (it == node->xattrs.end()) return refuse(Error::no_data);
   return Reply<Bytes>::success(it->second);
@@ -501,7 +412,7 @@ Reply<std::vector<std::string>> Namespace::listxattr(Ino ino, const Caller& call
   if (node == nullptr) return refuse(Error::stale);
   std::vector<std::string> names;
   for (const auto& [name, value] : node->xattrs) {
-    if (xattr_allowed(*node, name, caller) == Error::none) names.push_back(name);
+    if (xattr_allowed(node->attr.type, name, caller) == Error::none) names.push_back(name);
   }
   return Reply<std::vector<std::string>>::success(std::move(names));
 }
@@ -509,11 +420,8 @@ Reply<std::vector<std::string>> Namespace::listxattr(Ino ino, const Caller& call
 Reply<> Namespace::setxattr(Ino ino, const std::string& name, const Bytes& value, XattrFlag flag, const Caller& caller) {
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
-  if (const Error e = xattr_allowed(*node, name, caller); e != Error::none) return refuse(e);
-  if (value.size() > xattr_value_max) return refuse(Error::too_big);
-  const bool present = node->xattrs.count(name) != 0;
-  if (flag == XattrFlag::create && present) return refuse(Error::exists);
-  if (flag == XattrFlag::replace && !present) return refuse(Error::no_data);
+  if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e);
+  if (const Error e = xattr_set_refusal(node->xattrs.count(name) != 0, value.size(), flag); e != Error::none) return refuse(e);
   node->xattrs[name] = value;
   node->attr.ctime = now();
   return Reply<>::success();
@@ -522,7 +430,7 @@ Reply<> Namespace::setxattr(Ino ino, const std::string& name, const Bytes& value
 Reply<> Namespace::removexattr(Ino ino, const std::string& name, const Caller& caller) {
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
-  if (const Error e = xattr_allowed(*node, name, caller); e != Error::none) return refuse(e);
+  if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e);
   if (node->xattrs.erase(name) == 0) return refuse(Error::no_data);
   node->attr.ctime = now();
   return Reply<>::success();
@@ -545,10 +453,7 @@ Reply<Attr> Namespace::write(Ino ino, uint64_t offset, const data::PieceRef& pie
   if (offset > data::max_file_size || length > data::max_file_size - offset) return refuse(Error::file_too_big);
   if (piece_offset > piece.size || length > piece.size - piece_offset) return refuse(Error::invalid);
   if (!node->extents.write(offset, piece, piece_offset, length)) return refuse(Error::again);
-  const int64_t t = now();
-  node->attr.mtime = node->attr.ctime = t;
-  // D.5: a write by an unprivileged caller clears the set-ID bits.
-  if (!caller.privileged()) node->attr.mode &= ~(mode_suid | mode_sgid);
+  apply_write(node->attr, caller, now());
   return Reply<Attr>::success(attr_of(*node));
 }
 

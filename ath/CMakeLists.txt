@@ -16,8 +16,11 @@ add_library(ath STATIC
   data/extent_map.cpp
   fs/filesystem.cpp
   fs/write_buffer.cpp
+  merged/edit.cpp
   merged/format.cpp
+  merged/mutation.cpp
   meta/namespace.cpp
+  meta/rules.cpp
   version.cpp
 )
 target_include_directories(ath

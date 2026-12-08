@@ -104,6 +104,11 @@ struct FileRecord {
   // atime is mtime (M.19).
   int64_t mtime = 0;
   int64_t ctime = 0;
+  // A directory's counts, derived from its entries and kept with it so its nlink (T.1: 2 and its
+  // subdirectories) and its size (its entries) need no walk: zero on any other file. An edit keeps
+  // them; a merge recounts them from what it changed.
+  uint32_t subdirs = 0;
+  uint64_t entries = 0;
 
   Ino parent = 0;
   std::string name;
