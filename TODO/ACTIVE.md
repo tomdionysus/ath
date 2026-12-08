@@ -11,9 +11,15 @@ at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, i
 - Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
-  TLS policy changes no code (see Open items). Check the nodes have OpenSSL 3.5 first.
-- 3a, 3b and 3c-1 are done (`TODO/COMPLETED.md`, 105 of 105). Next: 4a, the merged engine's namespace as a Dagda
-  Heads space, from Macha's tree, merge and namespace service.
+  TLS policy changes no code (see Open items). The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
+- 3a, 3b, 3c-1 and 4a-1 (the stored form, `ath/merged/format.h`) are done (`TODO/COMPLETED.md`, 132 of 132).
+- **In progress: 4a**, in four parts, each gated and committed:
+  - 4a-2, Edit and Mutation: the operations over the tree, reusing `meta::check_name` and the rules; holds stay
+    node-local in memory.
+  - 4a-3, the merge: M.8 by clock coverage, content and name by stamp, indexes rebuilt from the settled records,
+    clashes, removed parents, cycles, refusal on loss (M.11b).
+  - 4a-4, the engine: `meta::Metadata` over the Space, blocking Space calls on a work executor; founding gives
+    prefixes 1..N in NodeId order.
 - No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
   there is no hosted CI (decision 26).
 
@@ -154,4 +160,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 28 on 2026-12-08
     by (parent, name). The merge settles each file's content and name, then name clashes (M.7, M.11), removed
     parents (M.10) and cycles (M.11a). Reason: a rename changes one record and two index keys whatever lies beneath
     it, where a path key rewrites every descendant; the port is Ino-keyed; M.9 holds by construction. Macha's cases
-    are ported to this shape with their outcomes unchanged (Tom, 2026-12-08).
+    are ported to this shape with their outcomes unchanged (Tom, 2026-12-08). Within it (4a-1, not a new
+    decision): a listing index keyed by (parent, ino) beside the name index, so a readdir cookie is the inode plus 2
+    and a listing resumes past it whatever is unlinked meanwhile (L.1 to L.3); and a conflict is its own entry under
+    the alternative's inode, kind and dot, holding the alternative whole so its pieces stay referenced (M.13).

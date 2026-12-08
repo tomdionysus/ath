@@ -1,0 +1,281 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// The merged engine's stored form (design 4.11, decisions 28 to 30): a filesystem's namespace as
+// one tree under a Dagda head, and the head that names it.
+//
+// The tree is keyed by identity (decision 30). Each file is one record under its inode number,
+// holding its attributes, its parent and name with the stamp of the change that gave it them, and
+// its content with the stamp of the change that set it. Beside the records, two indexes a record
+// implies: a name entry under (parent, name) naming the file, for lookup, and a listing entry under
+// (parent, inode), for a directory listing whose cookies survive any change to the directory (L.1 to
+// L.3). A conflict (M.7, M.11, M.11a) is a record of its own under the subject's inode, holding the
+// alternative kept aside whole, so its pieces stay alive while it does (M.13).
+//
+//   'f' ino                  a file's record
+//   'n' parent name          the inode named
+//   'l' parent ino           nothing: the file is listed in the directory
+//   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
+//
+// Inode numbers are a node's 16-bit prefix above its own 48-bit counter (decision 29). The head
+// holds the prefixes, which only founding sets, and each prefix's counter.
+//
+// Plain code: no I/O, no clock. Every reader here is a parser of untrusted bytes (they come from
+// other nodes): bounded, refusing what it does not understand by throwing dannan::net::DecodeError,
+// with a fuzz target (ath/fuzz/merged_format_fuzz.cpp). The form is version 1, in its magics and
+// domains; another is refused. Thread-safe: the codecs hold nothing but their constants.
+
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "ath/data/extent_map.h"
+#include "ath/meta/ports.h"
+#include "dagda/heads/codec.h"
+#include "dagda/heads/record.h"
+#include "dagda/heads/sealed_file.h"
+#include "dagda/heads/tree.h"
+
+namespace ath::merged {
+
+using dagda::heads::Dot;
+using dagda::heads::Hash256;
+using dagda::heads::HeadClock;
+using dagda::heads::NodeId;
+using dagda::heads::ObjectId;
+using data::Bytes;
+using meta::Ino;
+
+// The form's version, in every magic and domain.
+inline constexpr uint8_t format_version = 1;
+// A piece's object id in the merged engine is Dagda's: this long.
+inline constexpr size_t object_id_size = 32;
+// Extended attributes one file holds, and their names and values in all: past either a set gives
+// no_space, as a local filesystem does when its attribute block is full.
+inline constexpr size_t xattr_count_max = 128;
+inline constexpr size_t xattr_bytes_max = 256 * 1024;
+// Decision 29: a prefix is 16 bits above a 48-bit counter. Prefix 0 is no node's.
+inline constexpr unsigned ino_counter_bits = 48;
+inline constexpr uint64_t ino_counter_max = (uint64_t{1} << ino_counter_bits) - 1;
+inline constexpr uint16_t prefix_max = 0xffff;
+// The application root carried in each commit (decision 12, M.11c): at most this long.
+inline constexpr size_t application_max = 64 * 1024;
+// Changes one delta carries, and authors one head's clock holds.
+inline constexpr size_t delta_changes_max = 65536;
+
+// The inode number of `counter` under `prefix`.
+constexpr Ino make_ino(uint16_t prefix, uint64_t counter) noexcept { return (uint64_t{prefix} << ino_counter_bits) | (counter & ino_counter_max); }
+constexpr uint16_t ino_prefix(Ino ino) noexcept { return static_cast<uint16_t>(ino >> ino_counter_bits); }
+
+// Who gave a record its name or content, and when: the commit time on the committing node's
+// bounded clock, the node, and the change's dot. Ordered as decision 21 orders changes: by time, the
+// node's id breaking ties, the dot last (two changes of one node at one time). A file's own times
+// play no part.
+struct Stamp {
+  int64_t time = 0;
+  NodeId node{};
+  Dot dot{};
+
+  auto operator<=>(const Stamp&) const = default;
+};
+
+// One file, keyed by its inode number. The root has parent 0 and no name.
+struct FileRecord {
+  Ino ino = 0;
+  meta::Type type = meta::Type::regular;
+  // Permission bits only (meta::mode_bits).
+  uint32_t mode = 0;
+  uint32_t uid = 0;
+  uint32_t gid = 0;
+  uint64_t rdev = 0;
+  // atime is mtime (M.19).
+  int64_t mtime = 0;
+  int64_t ctime = 0;
+
+  Ino parent = 0;
+  std::string name;
+  Stamp name_stamp;
+
+  Stamp content_stamp;
+  // A symbolic link's.
+  std::string target;
+  std::map<std::string, Bytes> xattrs;
+  // A regular file's; its size is the file's.
+  data::ExtentMap extents;
+  // Set when the record was read without its extents (a tree read without children): its extent
+  // map is empty and must not be written back.
+  bool partial = false;
+
+  bool operator==(const FileRecord&) const = default;
+};
+
+// The name entry's value: the file a (parent, name) names.
+struct NameLink {
+  Ino ino = 0;
+  bool operator==(const NameLink&) const = default;
+};
+
+// The listing entry's value: nothing, the key says it.
+struct Listed {
+  bool operator==(const Listed&) const = default;
+};
+
+// A change kept aside by a merge (M.7, M.11, M.11a), until it is resolved or its subject rewritten
+// (M.12).
+struct Conflict {
+  enum class Kind : uint8_t {
+    // M.7: two changes to one file's content; the alternative is the file as the other left it.
+    content = 1,
+    // M.7, M.11: two files for one name; the alternative is the file that gave way, whole.
+    name = 2,
+    // M.11a: two moves forming a cycle; the alternative is the directory as the undone move left it.
+    cycle = 3,
+  };
+  Kind kind = Kind::content;
+  // The stamp the alternative lost to, as installed when the conflict was made.
+  Stamp installed;
+  FileRecord alternative;
+
+  bool operator==(const Conflict&) const = default;
+};
+
+// What a tree entry holds; the key's first byte says which.
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict>;
+
+// The keys.
+std::string file_key(Ino ino);
+std::string name_key(Ino parent, const std::string& name);
+// Every name entry of a directory starts with this.
+std::string name_prefix(Ino parent);
+std::string listing_key(Ino parent, Ino ino);
+std::string listing_prefix(Ino parent);
+// A conflict's key: under the alternative's inode, by kind and the alternative's dot for that kind
+// (the content stamp's for content, the name stamp's otherwise), so one pair is one conflict
+// however many heads carry it (M.7).
+std::string conflict_key(const Conflict& conflict);
+std::string conflict_prefix(Ino ino);
+// The inode a listing entry's key names, the last eight bytes; nothing for another key.
+std::optional<Ino> listed_ino(std::string_view key);
+// The longest key: a name entry's.
+inline constexpr size_t key_max_bytes = 1 + 8 + meta::name_max;
+// Whether `key` is one of the four forms above, and `item` the value that form holds, agreeing
+// with what the key names. Every entry a reader takes from another node passes this.
+bool valid_key(std::string_view key);
+bool valid_entry(std::string_view key, const Item& item);
+// Why a file record cannot be stored (a bad name, a type's fields on another type, a bound
+// passed), or nothing when it can.
+std::optional<std::string> record_fault(const FileRecord& record);
+
+// The tree's value codec. Extents go in the record while there are few (the tree form's
+// child_inline_max), else in a child sequence of fixed 96-byte records: offset, piece name, object
+// id, length, piece offset, piece size. A record's extent map is read back through
+// data::ExtentMap::decode, so a tree can hold only a map write() could have made.
+class Values final : public dagda::heads::TreeValues<Item> {
+ public:
+  // `inline_max` is the tree form's child_inline_max: a record holds its extents itself at or below
+  // it, and a reader refuses a record that does not.
+  explicit Values(size_t inline_max = dagda::heads::TreeLimits{}.child_inline_max) : _inline_max(inline_max) {}
+
+  void encode(dannan::net::Writer& out, const Item& item, dagda::heads::TreeChildWriter& children) const override;
+  Item decode(dannan::net::Reader& in, const dagda::heads::TreeChildReader& children, bool with_children) const override;
+  dagda::heads::TreeReferences references(const Item& item, dagda::heads::TreeChildWriter& children) const override;
+  void skip(dannan::net::Reader& in) const override;
+  dagda::heads::TreeRecordShape shape(dannan::net::Reader& in) const override;
+  std::span<const uint8_t> child_boundary(std::span<const uint8_t> record) const override;
+  std::optional<ObjectId> child_data(std::span<const uint8_t> record) const override;
+
+ private:
+  const size_t _inline_max;
+};
+
+// An item as a delta carries it: whole, every extent in the record. A delta's reader takes up to
+// data::max_extents in a record.
+void write_flat_item(dannan::net::Writer& out, const Item& item);
+Item read_flat_item(dannan::net::Reader& in);
+
+using Tree = dagda::heads::Tree<Item>;
+
+// The tree's magics and domains.
+dagda::heads::TreeForm tree_form(dagda::heads::TreeLimits limits = {});
+
+// A head of the merged space.
+struct Head {
+  // Zero only on genesis.
+  uint32_t floor = 1;
+  HeadClock clock;
+  std::vector<Hash256> merge_parents;
+  std::optional<ObjectId> root;
+  // Decision 29: each node's prefix, set at founding and moved only by a policy commit.
+  std::map<NodeId, uint16_t> prefixes;
+  // The highest counter used under each prefix; a merge takes the larger.
+  std::map<uint16_t, uint64_t> counters;
+  // The application's root (decision 12), opaque here.
+  Bytes application;
+
+  bool operator==(const Head&) const = default;
+};
+
+// What a delta does to a head: the clock's entries that moved, the parents when they changed, the
+// counters that moved, the application root when it changed, and the tree's keys. Floor and
+// prefixes never change in a delta.
+struct HeadDelta {
+  HeadClock clock;
+  std::optional<std::vector<Hash256>> merge_parents;
+  std::map<uint16_t, uint64_t> counters;
+  std::optional<Bytes> application;
+  std::vector<std::string> erase;
+  std::map<std::string, Item> upsert;
+
+  bool operator==(const HeadDelta&) const = default;
+};
+
+// A whole head's payload. Genesis is its own constant.
+Bytes encode_head(const Head& head);
+Head decode_head(std::span<const uint8_t> payload);
+Bytes encode_delta(const HeadDelta& delta);
+HeadDelta decode_delta(std::span<const uint8_t> bytes);
+// The delta from `before` to `after` when their trees are one: nothing when the roots differ (only a
+// mutation knows the keys it changed), a floor or the prefixes changed, or a clock or counter went
+// back, none of which a delta can say.
+std::optional<HeadDelta> head_delta(const Head& before, const Head& after);
+
+// The payload of generation 1.
+std::span<const uint8_t> genesis_payload();
+// The magics of the merged space's files.
+dagda::heads::ReplicaMagics replica_magics();
+
+// The space's codec. Holds the tree it applies deltas with; `tree` outlives it.
+class Codec final : public dagda::heads::Codec {
+ public:
+  explicit Codec(const Tree& tree) : _tree(tree) {}
+
+  Bytes genesis() const override;
+  dagda::heads::State decode_full(std::span<const uint8_t> payload) const override;
+  Bytes encode_full(const dagda::heads::State& state) const override;
+  std::optional<Bytes> encode_delta(const dagda::heads::State& before, const dagda::heads::State& after) const override;
+  void check_delta(std::span<const uint8_t> delta) const override;
+  dagda::heads::State apply_delta(const dagda::heads::State& parent, std::span<const uint8_t> delta, dagda::heads::TreeNodeStore* tree) const override;
+  Bytes encode_after_delta(std::span<const uint8_t> delta, const dagda::heads::State& state) const override;
+  dagda::heads::HeadFields head_fields(const dagda::heads::State& state) const override;
+  uint64_t resident_bytes(const dagda::heads::State& state) const override;
+
+  static const Head& head_of(const dagda::heads::State& state) { return *static_cast<const Head*>(state.get()); }
+
+ private:
+  const Tree& _tree;
+};
+
+}  // namespace ath::merged

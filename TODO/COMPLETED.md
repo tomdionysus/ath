@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## Step 4a-1: the merged engine's stored form (2026-12-08)
+
+- `ath/merged/format.h`: Stamp, FileRecord, the Item variant (record, name entry, listing entry, conflict), the
+  four key forms of decision 30, the tree value codec (extents inline up to the form's bound, else a child sequence
+  of 96-byte records), Head with decision 29's prefixes in the policy field and per-prefix counters, HeadDelta, and
+  the Dagda Codec; replica magics of Ath's own.
+- A clock is refused unless in its written order, so every form taken reads back to its own bytes (Dagda's reader
+  accepts any order; Ath checks it by re-encoding, not by a second parser).
+- Fuzz target `merged_format` (head, delta, flat item, tree item; canonical re-encode, shape and skip against
+  decode), smoked by the suite.
+- Gate: `check` passed and `release` 132 of 132 (105 before; `merged_format_test` 27) on a build node, against
+  Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Step 3c-1: libath's file layer (2026-12-08)
 
 - `fs::StagePins` and `fs::Cutter` ports with fakes; `fs::WriteBuffer`; `fs::Filesystem` (open handles bounded,

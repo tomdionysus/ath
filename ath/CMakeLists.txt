@@ -16,6 +16,7 @@ add_library(ath STATIC
   data/extent_map.cpp
   fs/filesystem.cpp
   fs/write_buffer.cpp
+  merged/format.cpp
   meta/namespace.cpp
   version.cpp
 )

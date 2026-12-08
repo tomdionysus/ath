@@ -1,0 +1,562 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The merged engine's stored form (ath/merged/format.h), against its specification:
+// - decision 29: an inode number is a 16-bit prefix above a 48-bit counter; the head carries the
+//   prefixes as policy, which no ordinary commit moves, and each prefix's counter, which only rises;
+// - decision 30: one record per file under its inode number, a name index under (parent, name), a
+//   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
+// - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
+//   conflict names its alternative's;
+// - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
+//   and a delta applied to its parent gives the head it was made from.
+
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <stdexcept>
+
+#include "ath/merged/format.h"
+
+namespace ath::merged {
+namespace {
+
+using dagda::heads::MemoryTreeNodeStore;
+using dagda::heads::TreeChildReader;
+using dagda::heads::TreeChildWriter;
+using dannan::net::DecodeError;
+using dannan::net::Reader;
+using dannan::net::Writer;
+
+NodeId node(uint8_t tag) {
+  NodeId out;
+  out.bytes.fill(tag);
+  return out;
+}
+
+Stamp stamp(int64_t time, uint8_t author, uint64_t sequence) {
+  Stamp out;
+  out.time = time;
+  out.node = node(author);
+  out.dot.author = node(static_cast<uint8_t>(author + 100));
+  out.dot.sequence = sequence;
+  return out;
+}
+
+data::PieceRef piece(uint8_t tag, uint64_t size) {
+  data::PieceRef out;
+  out.name = Bytes(data::piece_name_size, tag);
+  out.object = Bytes(object_id_size, tag);
+  out.size = size;
+  return out;
+}
+
+FileRecord root() {
+  FileRecord out;
+  out.ino = meta::root_ino;
+  out.type = meta::Type::directory;
+  out.mode = 0755;
+  return out;
+}
+
+// A regular file under the root with `extents` extents, each from its own piece.
+FileRecord file(Ino ino, const std::string& name, size_t extents) {
+  FileRecord out;
+  out.ino = ino;
+  out.type = meta::Type::regular;
+  out.mode = 0644;
+  out.uid = 501;
+  out.gid = 20;
+  out.mtime = 1000;
+  out.ctime = 1001;
+  out.parent = meta::root_ino;
+  out.name = name;
+  out.name_stamp = stamp(10, 1, 1);
+  out.content_stamp = stamp(11, 1, 2);
+  out.xattrs["user.a"] = Bytes{1, 2, 3};
+  for (size_t i = 0; i < extents; ++i) EXPECT_TRUE(out.extents.write(i * 10, piece(static_cast<uint8_t>(i + 1), 10), 0, 10));
+  return out;
+}
+
+class MergedFormatTest : public ::testing::Test {
+ protected:
+  Item round_trip(const Item& item, bool with_children = true) {
+    TreeChildWriter writer(store, form, values);
+    Writer out;
+    values.encode(out, item, writer);
+    const Bytes bytes = out.take();
+    Reader in(bytes);
+    const TreeChildReader children(store, form);
+    auto back = values.decode(in, children, with_children);
+    in.finish();
+    return back;
+  }
+
+  dagda::heads::TreeReferences references(const Item& item) {
+    TreeChildWriter writer(store, form, values);
+    return values.references(item, writer);
+  }
+
+  const Values values;
+  const dagda::heads::TreeForm form = tree_form();
+  const Tree tree{values, form};
+  MemoryTreeNodeStore store;
+};
+
+TEST(MergedFormatInoTest, PrefixIsAboveTheCounter) {
+  const Ino ino = make_ino(3, 42);
+  EXPECT_EQ(ino, (uint64_t{3} << 48) | 42);
+  EXPECT_EQ(ino_prefix(ino), 3);
+  EXPECT_EQ(make_ino(prefix_max, ino_counter_max), ~uint64_t{0});
+}
+
+TEST(MergedFormatKeyTest, KeysHaveTheirForms) {
+  EXPECT_EQ(file_key(1), std::string("f\0\0\0\0\0\0\0\1", 9));
+  EXPECT_EQ(name_key(1, "a"), std::string("n\0\0\0\0\0\0\0\1a", 10));
+  EXPECT_EQ(listing_key(1, 2), std::string("l\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0\2", 17));
+  EXPECT_EQ(listed_ino(listing_key(1, make_ino(2, 5))), make_ino(2, 5));
+  EXPECT_FALSE(listed_ino(file_key(1)).has_value());
+  EXPECT_EQ(name_key(7, "x").rfind(name_prefix(7), 0), 0u);
+  EXPECT_EQ(listing_key(7, 9).rfind(listing_prefix(7), 0), 0u);
+}
+
+TEST(MergedFormatKeyTest, ListingOrdersByInode) {
+  // A listing resumes past an inode whatever was unlinked meanwhile (L.1 to L.3).
+  EXPECT_LT(listing_key(1, 2), listing_key(1, 300));
+  EXPECT_LT(listing_key(1, make_ino(9, 1)), listing_key(2, 1));
+}
+
+TEST(MergedFormatKeyTest, ConflictKeyIsTheAlternativesDotForItsKind) {
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(make_ino(1, 5), "a", 0)};
+  Conflict name = content;
+  name.kind = Conflict::Kind::name;
+  EXPECT_NE(conflict_key(content), conflict_key(name));
+  EXPECT_EQ(conflict_key(content).rfind(conflict_prefix(make_ino(1, 5)), 0), 0u);
+  // The stamp it lost to is not in the key: one pair is one conflict on every head (M.7).
+  Conflict again = content;
+  again.installed = stamp(99, 3, 7);
+  EXPECT_EQ(conflict_key(content), conflict_key(again));
+  Conflict other = content;
+  other.alternative.content_stamp = stamp(11, 1, 3);
+  EXPECT_NE(conflict_key(content), conflict_key(other));
+  EXPECT_TRUE(valid_entry(conflict_key(content), content));
+  EXPECT_FALSE(valid_entry(conflict_key(content), name));
+}
+
+TEST(MergedFormatKeyTest, AnEntryMustAgreeWithItsKey) {
+  const auto f = file(make_ino(1, 5), "a", 0);
+  EXPECT_TRUE(valid_entry(file_key(f.ino), f));
+  EXPECT_FALSE(valid_entry(file_key(f.ino + 1), f));
+  EXPECT_FALSE(valid_entry(file_key(f.ino), NameLink{f.ino}));
+  EXPECT_TRUE(valid_entry(name_key(1, "a"), NameLink{f.ino}));
+  EXPECT_FALSE(valid_entry(name_key(1, "a"), NameLink{0}));
+  EXPECT_FALSE(valid_entry(name_key(1, "."), NameLink{f.ino}));
+  EXPECT_FALSE(valid_entry(name_key(1, "a/b"), NameLink{f.ino}));
+  EXPECT_FALSE(valid_entry(name_prefix(1), NameLink{f.ino}));
+  EXPECT_TRUE(valid_entry(listing_key(1, f.ino), Listed{}));
+  EXPECT_FALSE(valid_entry(listing_key(1, 0), Listed{}));
+  EXPECT_FALSE(valid_key("z"));
+  EXPECT_FALSE(valid_key(""));
+}
+
+TEST(MergedFormatRecordTest, RecordFaults) {
+  EXPECT_FALSE(record_fault(root()).has_value());
+  EXPECT_FALSE(record_fault(file(make_ino(1, 1), "a", 2)).has_value());
+  auto r = root();
+  r.type = meta::Type::regular;
+  EXPECT_TRUE(record_fault(r).has_value());
+  r = root();
+  r.name = "x";
+  EXPECT_TRUE(record_fault(r).has_value());
+  auto f = file(make_ino(1, 1), "..", 0);
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 0);
+  f.parent = 0;
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 0);
+  f.target = "t";
+  EXPECT_TRUE(record_fault(f).has_value());
+  f.type = meta::Type::symlink;
+  EXPECT_FALSE(record_fault(f).has_value());
+  f.target = std::string(meta::symlink_max + 1, 't');
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 1);
+  f.type = meta::Type::directory;
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 0);
+  f.mode = 0100644;
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 0);
+  for (size_t i = 0; i <= xattr_count_max; ++i) f.xattrs["user." + std::to_string(i)] = Bytes{1};
+  EXPECT_TRUE(record_fault(f).has_value());
+  f = file(make_ino(1, 1), "a", 0);
+  f.xattrs["user.big"] = Bytes(meta::xattr_value_max + 1);
+  EXPECT_TRUE(record_fault(f).has_value());
+}
+
+TEST_F(MergedFormatTest, ItemsRoundTrip) {
+  EXPECT_EQ(round_trip(root()), Item(root()));
+  EXPECT_EQ(round_trip(NameLink{9}), Item(NameLink{9}));
+  EXPECT_EQ(round_trip(Listed{}), Item(Listed{}));
+  for (size_t extents : {size_t{0}, size_t{1}, size_t{8}, size_t{9}, size_t{300}}) {
+    const auto f = file(make_ino(1, extents + 2), "f", extents);
+    EXPECT_EQ(round_trip(f), Item(f)) << extents << " extents";
+  }
+  const Conflict conflict{Conflict::Kind::cycle, stamp(30, 4, 2), file(make_ino(2, 1), "d", 20)};
+  EXPECT_EQ(round_trip(conflict), Item(conflict));
+}
+
+TEST_F(MergedFormatTest, ASparseFileKeepsItsSize) {
+  auto f = file(make_ino(1, 1), "s", 0);
+  ASSERT_TRUE(f.extents.truncate(1 << 20));
+  ASSERT_TRUE(f.extents.write(4096, piece(1, 10), 0, 10));
+  EXPECT_EQ(round_trip(f), Item(f));
+}
+
+TEST_F(MergedFormatTest, AReadWithoutChildrenKeepsTheSizeAndIsPartial) {
+  const auto f = file(make_ino(1, 1), "big", 20);
+  const auto back = std::get<FileRecord>(round_trip(f, false));
+  EXPECT_TRUE(back.partial);
+  EXPECT_EQ(back.extents.size(), f.extents.size());
+  EXPECT_EQ(back.extents.extent_count(), 0u);
+  EXPECT_EQ(back.name, f.name);
+  EXPECT_EQ(back.xattrs, f.xattrs);
+  // Few extents live in the record: nothing is left out.
+  const auto small = file(make_ino(1, 2), "small", 3);
+  EXPECT_EQ(round_trip(small, false), Item(small));
+  // A partial record is never written back or counted.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, back, writer), std::logic_error);
+  EXPECT_THROW(references(back), std::logic_error);
+}
+
+TEST_F(MergedFormatTest, AnObjectIdThatIsNotDagdasIsRefused) {
+  auto f = file(make_ino(1, 1), "a", 0);
+  auto p = piece(1, 10);
+  p.object = Bytes{1, 2};
+  ASSERT_TRUE(f.extents.write(0, p, 0, 10));
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, f, writer), std::invalid_argument);
+}
+
+TEST_F(MergedFormatTest, ReferencesNameEveryExtentsObject) {
+  for (size_t extents : {size_t{0}, size_t{4}, size_t{40}}) {
+    const auto f = file(make_ino(1, 1), "a", extents);
+    const auto refs = references(f);
+    EXPECT_EQ(refs.items, extents);
+    ASSERT_EQ(refs.data.size(), extents);
+    for (size_t i = 0; i < extents; ++i) EXPECT_EQ(refs.data[i].bytes[0], i + 1);
+    // Shape sees in the leaf what references names, and the child root past the inline bound.
+    TreeChildWriter writer(store, form, values);
+    Writer out;
+    values.encode(out, f, writer);
+    const Bytes bytes = out.take();
+    Reader in(bytes);
+    const auto shape = values.shape(in);
+    in.finish();
+    EXPECT_EQ(shape.items, extents);
+    EXPECT_EQ(shape.child_root.has_value(), extents > form.limits.child_inline_max);
+    if (!shape.child_root) {
+      EXPECT_EQ(shape.data, refs.data);
+    }
+    Reader skipped(bytes);
+    values.skip(skipped);
+    EXPECT_EQ(skipped.remaining(), 0u);
+  }
+  // M.13: a conflict keeps its alternative's pieces alive.
+  const Conflict conflict{Conflict::Kind::content, stamp(1, 1, 1), file(make_ino(1, 1), "a", 3)};
+  EXPECT_EQ(references(conflict).items, 3u);
+  EXPECT_EQ(references(NameLink{4}).items, 0u);
+  EXPECT_EQ(references(Listed{}).items, 0u);
+}
+
+TEST_F(MergedFormatTest, ChildRecordsAreBoundedByTheirOffsetAndName) {
+  const Bytes record(96, 7);
+  EXPECT_EQ(values.child_boundary(record).size(), 40u);
+  const auto data = values.child_data(record);
+  ASSERT_TRUE(data.has_value());
+  EXPECT_EQ(data->bytes[0], 7);
+  EXPECT_THROW(values.child_boundary(Bytes(95)), DecodeError);
+}
+
+TEST_F(MergedFormatTest, ATreeHoldsTheEntries) {
+  const auto r = root();
+  const auto f = file(make_ino(1, 1), "a", 12);
+  Tree::Entries entries;
+  entries[file_key(r.ino)] = r;
+  entries[file_key(f.ino)] = f;
+  entries[name_key(r.ino, f.name)] = NameLink{f.ino};
+  entries[listing_key(r.ino, f.ino)] = Listed{};
+  const auto id = tree.build(entries, store);
+  EXPECT_EQ(tree.lookup(id, file_key(f.ino), store), std::optional<Item>(f));
+  EXPECT_EQ(tree.lookup(id, name_key(r.ino, "a"), store), std::optional<Item>(NameLink{f.ino}));
+  EXPECT_FALSE(tree.lookup(id, name_key(r.ino, "b"), store).has_value());
+}
+
+TEST_F(MergedFormatTest, UnknownItemsAndFormsAreRefused) {
+  const TreeChildReader children(store, form);
+  // Nothing, tags 0 and 5, and a name entry naming inode 0.
+  for (const Bytes& bytes : {Bytes{}, Bytes{0}, Bytes{5}, Bytes{2, 0, 0, 0, 0, 0, 0, 0, 0}}) {
+    Reader in(bytes);
+    EXPECT_THROW(values.decode(in, children, true), DecodeError);
+  }
+}
+
+TEST_F(MergedFormatTest, EveryCutOfAnItemIsRefused) {
+  const auto f = file(make_ino(1, 1), "a", 3);
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  values.encode(out, f, writer);
+  const Bytes whole = out.take();
+  const TreeChildReader children(store, form);
+  for (size_t cut = 0; cut < whole.size(); ++cut) {
+    const Bytes part(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(cut));
+    Reader in(part);
+    EXPECT_THROW(values.decode(in, children, true), DecodeError) << cut;
+  }
+}
+
+TEST_F(MergedFormatTest, AnInlineFormPastTheBoundIsRefused) {
+  // The same record written by a writer with a larger inline bound is not this form's.
+  const Values wide(64);
+  auto wide_form = tree_form();
+  wide_form.limits.child_inline_max = 64;
+  TreeChildWriter writer(store, wide_form, wide);
+  Writer out;
+  wide.encode(out, file(make_ino(1, 1), "a", 20), writer);
+  const Bytes bytes = out.take();
+  Reader in(bytes);
+  const TreeChildReader children(store, form);
+  EXPECT_THROW(values.decode(in, children, true), DecodeError);
+}
+
+Head sample_head() {
+  Head head;
+  head.floor = 3;
+  head.clock[node(1)] = 4;
+  head.clock[node(2)] = 1;
+  head.merge_parents.push_back(dagda::heads::Hash256{});
+  head.root = ObjectId{};
+  head.prefixes[node(1)] = 1;
+  head.prefixes[node(2)] = 2;
+  head.counters[1] = 10;
+  head.counters[2] = 3;
+  head.application = Bytes{9, 9};
+  return head;
+}
+
+TEST(MergedFormatHeadTest, HeadRoundTrips) {
+  const auto head = sample_head();
+  const auto bytes = encode_head(head);
+  EXPECT_EQ(decode_head(bytes), head);
+  EXPECT_EQ(encode_head(decode_head(bytes)), bytes);
+}
+
+TEST(MergedFormatHeadTest, GenesisIsFloorZeroAndHoldsNothing) {
+  const auto genesis = decode_head(genesis_payload());
+  EXPECT_EQ(genesis.floor, 0u);
+  EXPECT_TRUE(genesis.prefixes.empty());
+  EXPECT_FALSE(genesis.root.has_value());
+  const auto again = encode_head(genesis);
+  EXPECT_TRUE(std::equal(again.begin(), again.end(), genesis_payload().begin(), genesis_payload().end()));
+  Head bad = genesis;
+  bad.counters[1] = 1;
+  EXPECT_THROW(encode_head(bad), std::invalid_argument);
+  Bytes longer(genesis_payload().begin(), genesis_payload().end());
+  longer.push_back(0);
+  EXPECT_THROW(decode_head(longer), DecodeError);
+}
+
+TEST(MergedFormatHeadTest, NumberingFaultsAreRefused) {
+  auto head = sample_head();
+  head.prefixes[node(3)] = 1;
+  EXPECT_THROW(encode_head(head), std::invalid_argument);
+  head = sample_head();
+  head.prefixes[node(3)] = 0;
+  EXPECT_THROW(encode_head(head), std::invalid_argument);
+  head = sample_head();
+  head.counters[7] = 1;
+  EXPECT_THROW(encode_head(head), std::invalid_argument);
+  head = sample_head();
+  head.counters[1] = ino_counter_max + 1;
+  EXPECT_THROW(encode_head(head), std::invalid_argument);
+  head = sample_head();
+  head.application = Bytes(application_max + 1);
+  EXPECT_THROW(encode_head(head), std::invalid_argument);
+}
+
+TEST(MergedFormatHeadTest, ForeignAndCutHeadsAreRefused) {
+  auto bytes = encode_head(sample_head());
+  for (size_t cut = 0; cut < bytes.size(); ++cut) {
+    EXPECT_THROW(decode_head(std::span<const uint8_t>(bytes).first(cut)), DecodeError) << cut;
+  }
+  auto other = bytes;
+  other[7] = '2';
+  EXPECT_THROW(decode_head(other), DecodeError);
+  bytes.push_back(0);
+  EXPECT_THROW(decode_head(bytes), DecodeError);
+}
+
+TEST(MergedFormatHeadTest, AClockOutOfOrderIsRefused) {
+  Head head;
+  head.clock[node(1)] = 1;
+  head.clock[node(2)] = 1;
+  auto bytes = encode_head(head);
+  // The clock follows the magic and floor: a count, then sixteen bytes and a sequence each.
+  const size_t first = 8 + 4 + 4;
+  std::swap_ranges(bytes.begin() + first, bytes.begin() + first + 24, bytes.begin() + first + 24);
+  EXPECT_THROW(decode_head(bytes), DecodeError);
+}
+
+TEST(MergedFormatHeadTest, ThePrefixesArePolicy) {
+  const Values values;
+  const Tree tree(values, tree_form());
+  const Codec codec(tree);
+  auto head = sample_head();
+  const auto fields = codec.head_fields(std::make_shared<const Head>(head));
+  EXPECT_EQ(fields.floor, head.floor);
+  EXPECT_EQ(fields.clock, head.clock);
+  EXPECT_EQ(fields.root, head.root);
+  EXPECT_FALSE(fields.policy.empty());
+  head.counters[1] = 11;
+  EXPECT_EQ(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
+  head.prefixes[node(3)] = 3;
+  EXPECT_NE(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
+  EXPECT_TRUE(codec.head_fields(codec.decode_full(codec.genesis())).policy.empty());
+}
+
+TEST(MergedFormatHeadTest, ReplicaMagicsAreAthsAndDistinct) {
+  const auto magics = replica_magics();
+  const std::vector<dagda::heads::Magic> all{magics.checkpoint, magics.journal, magics.history, magics.heads, magics.author, magics.set_aside};
+  for (size_t i = 0; i < all.size(); ++i) {
+    EXPECT_EQ(all[i][0], 'A');
+    EXPECT_EQ(all[i][7], '1');
+    for (size_t j = i + 1; j < all.size(); ++j) EXPECT_NE(all[i], all[j]);
+  }
+}
+
+class MergedFormatDeltaTest : public MergedFormatTest {
+ protected:
+  MergedFormatDeltaTest() : codec(tree) {}
+  const Codec codec;
+};
+
+TEST_F(MergedFormatDeltaTest, ADeltaGivesTheHeadItWasMadeFrom) {
+  Head parent = sample_head();
+  parent.root.reset();
+  HeadDelta delta;
+  delta.clock[node(1)] = 5;
+  delta.clock[node(3)] = 1;
+  delta.counters[1] = 11;
+  delta.merge_parents = std::vector<dagda::heads::Hash256>{};
+  const auto r = root();
+  const auto f = file(make_ino(1, 11), "a", 10);
+  delta.upsert[file_key(r.ino)] = r;
+  delta.upsert[file_key(f.ino)] = f;
+  delta.upsert[name_key(r.ino, f.name)] = NameLink{f.ino};
+  delta.upsert[listing_key(r.ino, f.ino)] = Listed{};
+  const auto bytes = encode_delta(delta);
+  EXPECT_EQ(decode_delta(bytes), delta);
+  codec.check_delta(bytes);
+
+  const auto next = codec.apply_delta(std::make_shared<const Head>(parent), bytes, &store);
+  const auto& head = Codec::head_of(next);
+  EXPECT_EQ(head.clock.at(node(1)), 5u);
+  EXPECT_EQ(head.clock.at(node(2)), 1u);
+  EXPECT_EQ(head.clock.at(node(3)), 1u);
+  EXPECT_EQ(head.counters.at(1), 11u);
+  EXPECT_TRUE(head.merge_parents.empty());
+  EXPECT_EQ(head.prefixes, parent.prefixes);
+  ASSERT_TRUE(head.root.has_value());
+  // The tree holds every entry the delta carried.
+  for (const auto& [key, item] : delta.upsert) EXPECT_EQ(tree.lookup(*head.root, key, store), std::optional<Item>(item)) << key;
+  EXPECT_EQ(codec.encode_after_delta(bytes, next), encode_head(head));
+
+  // An erase on the child removes the key.
+  HeadDelta erase;
+  erase.erase.push_back(listing_key(r.ino, f.ino));
+  const auto after = codec.apply_delta(next, encode_delta(erase), &store);
+  EXPECT_FALSE(tree.lookup(*Codec::head_of(after).root, listing_key(r.ino, f.ino), store).has_value());
+}
+
+TEST_F(MergedFormatDeltaTest, HeadDeltaSaysOnlyWhatADeltaCan) {
+  const auto before = sample_head();
+  auto after = before;
+  after.clock[node(1)] = 9;
+  after.counters[2] = 4;
+  after.application = Bytes{1};
+  const auto delta = head_delta(before, after);
+  ASSERT_TRUE(delta.has_value());
+  EXPECT_EQ(delta->clock.size(), 1u);
+  EXPECT_EQ(delta->counters.size(), 1u);
+  EXPECT_FALSE(delta->merge_parents.has_value());
+  EXPECT_EQ(delta->application, Bytes{1});
+  const auto applied = codec.apply_delta(std::make_shared<const Head>(before), encode_delta(*delta), &store);
+  EXPECT_EQ(Codec::head_of(applied), after);
+  const auto through = codec.encode_delta(std::make_shared<const Head>(before), std::make_shared<const Head>(after));
+  ASSERT_TRUE(through.has_value());
+
+  auto moved = before;
+  moved.prefixes[node(9)] = 9;
+  EXPECT_FALSE(head_delta(before, moved).has_value());
+  moved = before;
+  moved.floor = 4;
+  EXPECT_FALSE(head_delta(before, moved).has_value());
+  moved = before;
+  moved.root = ObjectId{{1}};
+  EXPECT_FALSE(head_delta(before, moved).has_value());
+  moved = before;
+  moved.clock[node(1)] = 3;
+  EXPECT_FALSE(head_delta(before, moved).has_value());
+  moved = before;
+  moved.counters[1] = 9;
+  EXPECT_FALSE(head_delta(before, moved).has_value());
+  Head genesis;
+  genesis.floor = 0;
+  EXPECT_FALSE(head_delta(genesis, before).has_value());
+}
+
+TEST_F(MergedFormatDeltaTest, ADeltaThatCannotApplyIsRefused) {
+  const auto parent = std::make_shared<const Head>(sample_head());
+  HeadDelta back;
+  back.clock[node(1)] = 3;
+  EXPECT_THROW(codec.apply_delta(parent, encode_delta(back), &store), DecodeError);
+  HeadDelta lower;
+  lower.counters[1] = 9;
+  EXPECT_THROW(codec.apply_delta(parent, encode_delta(lower), &store), DecodeError);
+  HeadDelta unknown;
+  unknown.counters[7] = 1;
+  EXPECT_THROW(codec.apply_delta(parent, encode_delta(unknown), &store), DecodeError);
+  HeadDelta keys;
+  keys.upsert[listing_key(1, 5)] = Listed{};
+  EXPECT_THROW(codec.apply_delta(parent, encode_delta(keys), nullptr), DecodeError);
+  EXPECT_THROW(codec.apply_delta(codec.decode_full(codec.genesis()), encode_delta(keys), &store), DecodeError);
+}
+
+TEST_F(MergedFormatDeltaTest, ForeignAndCutDeltasAreRefused) {
+  HeadDelta delta;
+  delta.clock[node(1)] = 5;
+  delta.upsert[file_key(make_ino(1, 1))] = file(make_ino(1, 1), "a", 2);
+  delta.erase.push_back(file_key(make_ino(1, 2)));
+  const auto bytes = encode_delta(delta);
+  for (size_t cut = 0; cut < bytes.size(); ++cut) {
+    EXPECT_THROW(codec.check_delta(std::span<const uint8_t>(bytes).first(cut)), DecodeError) << cut;
+  }
+  auto longer = bytes;
+  longer.push_back(0);
+  EXPECT_THROW(codec.check_delta(longer), DecodeError);
+  EXPECT_THROW(codec.encode_after_delta(encode_head(sample_head()), codec.decode_full(codec.genesis())), DecodeError);
+  // An entry whose key and value disagree is never written.
+  HeadDelta wrong;
+  wrong.upsert[file_key(make_ino(1, 9))] = file(make_ino(1, 1), "a", 0);
+  EXPECT_THROW(encode_delta(wrong), std::invalid_argument);
+}
+
+}  // namespace
+}  // namespace ath::merged

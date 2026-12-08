@@ -1,0 +1,143 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The merged engine's stored form over untrusted bytes (another node's head, delta or tree node):
+// the first byte picks the reader (a head, a delta, an item as a delta carries it, an item as the
+// tree holds it). A reader refuses only by DecodeError, and a form it takes is canonical: writing
+// what it read gives back the same bytes. A tree item's shape and skip step over exactly what its
+// decode reads, and name the extents decode found.
+
+#include <algorithm>
+#include <stdexcept>
+#include <vector>
+
+#include "ath/merged/format.h"
+#include "dannan/fuzz/fuzz.h"
+
+namespace ath::fuzz {
+namespace {
+
+using dannan::net::DecodeError;
+using dannan::net::Reader;
+using dannan::net::Writer;
+using data::Bytes;
+using merged::Item;
+
+enum : uint8_t { pick_head, pick_delta, pick_flat, pick_tree, picks };
+
+void same(std::span<const uint8_t> a, std::span<const uint8_t> b) {
+  if (!std::equal(a.begin(), a.end(), b.begin(), b.end())) throw std::logic_error("a taken form is not canonical");
+}
+
+void tree_item(std::span<const uint8_t> input) {
+  const merged::Values values;
+  const auto form = merged::tree_form();
+  dagda::heads::MemoryTreeNodeStore store;
+  const dagda::heads::TreeChildReader children(store, form);
+  Reader in(input);
+  const Item item = values.decode(in, children, true);
+  in.finish();
+  Reader shaped(input);
+  const auto shape = values.shape(shaped);
+  shaped.finish();
+  Reader skipped(input);
+  values.skip(skipped);
+  skipped.finish();
+  dagda::heads::TreeChildWriter writer(store, form, values);
+  Writer out;
+  values.encode(out, item, writer);
+  same(out.data(), input);
+  const auto references = values.references(item, writer);
+  if (references.items != shape.items) throw std::logic_error("shape and decode disagree on the extents");
+  if (!shape.child_root && references.data != shape.data) throw std::logic_error("shape and decode disagree on the objects");
+}
+
+void decode_and_check(std::span<const uint8_t> input) {
+  if (input.empty()) return;
+  const auto body = input.subspan(1);
+  try {
+    switch (input[0] % picks) {
+      case pick_head:
+        same(merged::encode_head(merged::decode_head(body)), body);
+        break;
+      case pick_delta:
+        same(merged::encode_delta(merged::decode_delta(body)), body);
+        break;
+      case pick_flat: {
+        Reader in(body);
+        const Item item = merged::read_flat_item(in);
+        in.finish();
+        Writer out;
+        merged::write_flat_item(out, item);
+        same(out.data(), body);
+        break;
+      }
+      default:
+        tree_item(body);
+        break;
+    }
+  } catch (const DecodeError&) {
+  }
+}
+
+Bytes with_pick(uint8_t pick, const Bytes& body) {
+  Bytes out{pick};
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+merged::FileRecord sample_file() {
+  merged::FileRecord file;
+  file.ino = merged::make_ino(1, 7);
+  file.type = meta::Type::regular;
+  file.mode = 0644;
+  file.parent = meta::root_ino;
+  file.name = "a";
+  file.name_stamp.time = 5;
+  file.name_stamp.dot.sequence = 1;
+  file.content_stamp = file.name_stamp;
+  file.xattrs["user.k"] = Bytes{1, 2};
+  data::PieceRef piece;
+  piece.name = Bytes(data::piece_name_size, 3);
+  piece.object = Bytes(merged::object_id_size, 4);
+  piece.size = 100;
+  file.extents.write(0, piece, 0, 100);
+  return file;
+}
+
+const dannan::fuzz::Registration merged_format("merged_format", decode_and_check, [] {
+  std::vector<Bytes> out;
+  merged::Head head;
+  head.prefixes[dagda::heads::NodeId{}] = 1;
+  head.counters[1] = 9;
+  head.clock[dagda::heads::NodeId{}] = 3;
+  out.push_back(with_pick(pick_head, merged::encode_head(head)));
+  const auto genesis = merged::genesis_payload();
+  out.push_back(with_pick(pick_head, Bytes(genesis.begin(), genesis.end())));
+  merged::HeadDelta delta;
+  delta.counters[1] = 10;
+  const auto file = sample_file();
+  delta.upsert[merged::file_key(file.ino)] = file;
+  delta.upsert[merged::name_key(file.parent, file.name)] = merged::NameLink{file.ino};
+  delta.upsert[merged::listing_key(file.parent, file.ino)] = merged::Listed{};
+  delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
+  out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
+  Writer flat;
+  merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file});
+  out.push_back(with_pick(pick_flat, flat.take()));
+  const merged::Values values;
+  const auto form = merged::tree_form();
+  dagda::heads::MemoryTreeNodeStore store;
+  dagda::heads::TreeChildWriter writer(store, form, values);
+  Writer tree;
+  values.encode(tree, file, writer);
+  out.push_back(with_pick(pick_tree, tree.take()));
+  return out;
+});
+
+}  // namespace
+}  // namespace ath::fuzz
