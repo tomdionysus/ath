@@ -18,6 +18,7 @@ add_library(ath STATIC
   fs/write_buffer.cpp
   merged/edit.cpp
   merged/format.cpp
+  merged/merge.cpp
   merged/mutation.cpp
   meta/namespace.cpp
   meta/rules.cpp
