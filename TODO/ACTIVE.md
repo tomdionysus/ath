@@ -14,7 +14,8 @@ at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, i
   TLS policy changes no code (see Open items). Check the nodes have OpenSSL 3.5 first.
 - 3a, 3b and 3c-1 are done (`TODO/COMPLETED.md`, 105 of 105). Next: 4a, the merged engine's namespace as a Dagda
   Heads space, from Macha's tree, merge and namespace service.
-- No question to Tom is open. Tags follow decision 25; there is no hosted CI (decision 26).
+- No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
+  there is no hosted CI (decision 26).
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
@@ -142,3 +143,15 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 28 on 2026-12-08
     replica (sealed head and history files, its routes and repair). Reason: the stack's rules (persisted state lives
     in Dagda; no code twice), and Dagda's Heads is already the port of Macha's replica, with push on every head move.
     The design's 4.11 says as much; recorded from the audit (2026-12-08).
+29. The merged engine's inode number is a 16-bit node prefix above that node's own 48-bit counter. The head records
+    each node's prefix and counter; founding nodes take prefixes 1 to N in NodeId order at founding, and a node
+    joining later takes the next prefix once, through Dannan's agreement, before it creates anything. A merge joins
+    the counters by max. Reason: C.2 and M.18 need numbers unique on every side of a split with no coordination,
+    and neither Dannan nor Dagda gives a node a small number; a hash of the identity can collide, and a collision
+    cannot be renumbered (Tom, 2026-12-08).
+30. The merged engine's tree is keyed by identity, not by path: one record per file keyed by its inode number,
+    holding its attributes, its parent and name with the name's dot, and its content dot, beside a name index keyed
+    by (parent, name). The merge settles each file's content and name, then name clashes (M.7, M.11), removed
+    parents (M.10) and cycles (M.11a). Reason: a rename changes one record and two index keys whatever lies beneath
+    it, where a path key rewrites every descendant; the port is Ino-keyed; M.9 holds by construction. Macha's cases
+    are ported to this shape with their outcomes unchanged (Tom, 2026-12-08).
