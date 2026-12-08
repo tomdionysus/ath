@@ -5,8 +5,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 ## Resume here
 
 **Resumed by Tom (2026-12-08, decision 27): the goal is a shared FUSE filesystem on three nodes, by the merged
-engine first.** In progress: an audit of Dannan, Dagda and Macha for what that goal now needs; the plan is reordered
-from its findings. The move to Dannan 0.15.0 and Dagda 0.9.0 still happens when both are staged.
+engine first.** The audit of Dannan, Dagda and Macha is done (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it
+at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, in order: 3c-1, 4a, 3d, 4b below.
 
 - Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
@@ -15,8 +15,6 @@ from its findings. The move to Dannan 0.15.0 and Dagda 0.9.0 still happens when 
 - 3c-1 (stage-pin and cutter ports with fakes, the write buffer, `fs::Filesystem`, `fs_write_buffer_test` and
   `fs_filesystem_test`) is drafted on `feature/3c-1` (42f49da), ungated: `check` passes, the release build and its
   tests have not run. Rebase it on `develop`, gate it, merge. 3a and 3b are done (`TODO/COMPLETED.md`).
-- After the audit, the order is expected to be: 3c-1, 3d (the FUSE adapter, macFUSE's gaps per operation), then the
-  merged engine (step 4) and athd as a three-node cluster on three founding nodes; confirmed or changed by the audit.
 - No question to Tom is open. Tags follow decision 25; there is no hosted CI (decision 26).
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
@@ -26,14 +24,28 @@ The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 
 (`github.com/tomdionysus/ath`).
 
 The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
-patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only, no hosted CI.
+patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only, no hosted CI. Membership is
+Dannan's and Dagda's (2026-12-08): Ath keeps none of its own and follows Dannan's placement; a node cannot join a
+running cluster before Dannan's placement with transfer (0.17.0 at the earliest), so a cluster has founding nodes.
 
 Next, in order (each step ends in a gate):
 
 3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
-   a fake, a `crypto::Hash` fake and a piece-cutter fake. The hook interfaces go to Macha before they are built.
-   Gate: a mount on one node passes the operation table on the fake.
-4. **The merged engine**, from the map. Gate: Macha's suite against libath, and the measured comparison with Macha.
+   a fake, a `crypto::Hash` fake and a piece-cutter fake. 3a, 3b done; 3c-1 drafted (gate and merge it); 3c-2 (the
+   read observer, hint, idle_for, extents) follows 4b. Gate: a mount on one node passes the operation table on the
+   fake.
+4. **The merged engine and a three-node mount.**
+   - 4a, the engine: the namespace as Ath's own Dagda Heads space (`SpaceSpec`: Ath's tree codec, the merge with
+     decisions 20 and 21, `Mutation::introduced` naming the pieces a commit claims), behind the metadata port, from
+     Macha's tree, merge and namespace service as `macha/docs/ath-map.md` lands them in (a). Gate: Macha's tree,
+     entries, service and merge cases (72) and the operation table's Part 3, on Dagda in-process.
+   - 3d, the FUSE adapter (low-level API, macFUSE's gaps per operation, the errno map with ENFILE and EBADF), over
+     the fake, then the engine; adoption of a moved head by tree diff, invalidating the kernel's entries.
+   - 4b, athd as a node: `run_node_program` owns the Dannan node; `dagda::Node` on the same Context; three founding
+     nodes; the root builds every clock (ready for 0.15.0's Suite argument). Gate: Dannan's simulation harness with
+     `check_convergence` across splits and heals, Macha's multi-node convergence cases (43), and on three build
+     nodes a write on one mount read from the other two.
+   - Then Macha's suite against libath and the measured comparison with Macha.
 5. **The agreed engine's single-register operations** on Dannan 0.14.0, the rest behind a port whose fake commits
    several registers atomically; reads strict. Gate: the table on a simulated cluster with Dannan's
    linearizability checker.
@@ -48,20 +60,22 @@ Next, in order (each step ends in a gate):
 
 | Item | Owner | Waits on |
 | --- | --- | --- |
-| Atomic commit, several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` | Dannan | its 0.15.0 (step 3, the TLS policy, is on feature/crypto-ports, untagged); Ath pins 0.14.1 until then. Ath has no listener yet, so the repin changes no code; step 6's listener sets `listen::TlsTuning::groups` and `signature_algorithms` from `suite.tls`, accepts nothing classical without a named `crypto::Relaxation` in `tuning.classical` (each use WARNs per connection), and registers `tls.relaxations.<name>.refuse` with `supervise::add_relaxation_setting` |
+| Several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` (0.15.0); atomic commit (`transact`, moved to 0.16.0) | Dannan | its 0.15.0 and 0.16.0 (step 3, the TLS policy, is on feature/crypto-ports, untagged); Ath pins 0.14.1 until then. Ath has no listener yet, so the repin changes no code; step 6's listener sets `listen::TlsTuning::groups` and `signature_algorithms` from `suite.tls`, accepts nothing classical without a named `crypto::Relaxation` in `tuning.classical` (each use WARNs per connection), and registers `tls.relaxations.<name>.refuse` with `supervise::add_relaxation_setting` |
 | Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0, the first minor after the v20 cut (confirmed); Ath moves its pin after step 3's gate |
 | Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's in its 0.16.0; Dagda's with its first release on Dannan 0.16.0, same names and prefixes (Dagda sends the names when on apt). Dannan's OpenSSL floor is now 3.5 (breaking, from crypto-ports): the nodes must have it before Ath moves to that Dannan |
 | A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); the shape goes to Ath, Aonbharr, Ilmarinen, then the maintainer; likely keyed by a Dagda lease the session holds. Ath's StagePins signature is in Dagda's plan; Ath builds against `fs::StagePins` with a fake |
 | Provider head and claim clock for a domain per filesystem | Dagda | its plan's item 8, after 0.9.0, the v20 cut and node retirement (not in 0.8.0); Dagda sends the port shape first |
 | Space reservations for `fallocate` (decision 17) | Dagda | queued after its 0.9.0 work; shape to Tom, then Ath. Ath's terms: bound to the file, survives restarts, all or nothing across the full set |
 | Extent cutting in G1 (large objects) | Dagda | its plan's item 7 (Aonbharr's asks, after 0.11.0), the design to the maintainer first; Ath cuts through a port with a fake meanwhile |
-| macFUSE's low-level API gaps per operation | Ath | step 3 |
+| Heads converge up to about 120 s late after a split heals | Dagda | its 0.8.3 (`feature/heal-convergence`), alone; Ath moves to it when staged, before 4b's gate |
+| One domain per node (`domain_v1`), so a domain per filesystem (decision 7) waits; until then Ath registers no provider and Dagda frees nothing Ath writes (a leak, never a loss) | Dagda | its catalogue and item 8 |
+| macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 27 on 2026-12-08.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 28 on 2026-12-08.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -125,3 +139,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 27 on 2026-12-08
     (Macha's model, in the stack dialect, with the low-level FUSE API), after an audit of Dannan, Dagda and Macha for
     what is now necessary. Reason: Macha already runs that model on Dagda, so it needs nothing unbuilt (Tom,
     2026-12-08).
+28. The merged engine's namespace is a Dagda Heads space of Ath's own (its codec and merge), not a rebuild of Macha's
+    replica (sealed head and history files, its routes and repair). Reason: the stack's rules (persisted state lives
+    in Dagda; no code twice), and Dagda's Heads is already the port of Macha's replica, with push on every head move.
+    The design's 4.11 says as much; recorded from the audit (2026-12-08).
