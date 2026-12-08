@@ -14,6 +14,8 @@
 add_library(ath STATIC
   adapters/sha256_hash.cpp
   data/extent_map.cpp
+  fs/filesystem.cpp
+  fs/write_buffer.cpp
   meta/namespace.cpp
   version.cpp
 )

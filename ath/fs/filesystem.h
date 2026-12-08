@@ -1,0 +1,206 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// libath's filesystem (design 4.9, 4.12): one session's view of one filesystem, at the level of
+// inodes and open files, over the metadata port and the data layer's ports. The FUSE adapter and a
+// program linking libath both take this path.
+//
+// Namespace operations go to the metadata engine as they are. File data is the session's own work:
+// a write is buffered per inode and answered at once (decision 22); a read lays the buffered bytes,
+// those of a flush under way and then those newer, over what the file holds (read-your-writes); a
+// flush cuts each buffered range into pieces, names each by its hash, stores it, stages it
+// (StagePins), lays it over the file with the engine's write (the commit), and unstages it. What a
+// flush could not commit goes back beneath newer writes and the flush answers why. fsync is a flush:
+// the engine's write is committed when answered (A.5), so it covers every acknowledged write.
+//
+// The bound (decision 15): the session buffers at most Limits::dirty_bytes. A write that would pass
+// it flushes every buffered file first, and waits for that within its deadline.
+//
+// Deadlines: an operation's deadline runs from its call, on the injected TimeSource; each port call
+// is given what is left of it, so the answer comes by the deadline without a timer of Filesystem's
+// own. An answer is posted to the executor the caller passed, never made inline.
+//
+// Thread safety: every member may be called from any thread. All state lives on the strand given,
+// which serialises it; no lock is held. stop() flushes every file, ends the session's holds and
+// refuses later calls; the owner destroys a Filesystem only after stop() has answered and the
+// strand's executor has stopped running.
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/data/extent_map.h"
+#include "ath/data/ports.h"
+#include "ath/fs/ports.h"
+#include "ath/fs/write_buffer.h"
+#include "ath/meta/ports.h"
+#include "dannan/contract/completion.h"
+#include "dannan/contract/time_source.h"
+#include "dannan/status/log.h"
+
+namespace ath::fs {
+
+using Handle = uint64_t;
+
+// The ports a Filesystem works through, owned by the root.
+struct Ports {
+  meta::Metadata& metadata;
+  data::PieceStore& pieces;
+  const data::Hash& hash;
+  const Cutter& cutter;
+  StagePins& pins;
+};
+
+struct Limits {
+  // Bytes the session buffers before a write must wait for a flush. At least io_max.
+  uint64_t dirty_bytes = uint64_t{64} << 20;
+  // Files open at once (ENFILE past it).
+  size_t handles = 4096;
+  // The most bytes one read or write moves.
+  uint64_t io_max = uint64_t{1} << 20;
+};
+
+// How a file is opened.
+struct OpenFlags {
+  bool read = true;
+  bool write = false;
+  bool append = false;
+  bool truncate = false;
+};
+
+class Filesystem {
+ public:
+  using Deadline = dannan::contract::Deadline;
+  using Executor = dannan::contract::Executor;
+  using Nothing = dannan::contract::Nothing;
+  template <typename T>
+  using Answer = meta::Answer<T>;
+
+  Filesystem(Ports ports, const dannan::contract::TimeSource& time, Executor strand, meta::SessionId session, Limits limits, dannan::status::ScopedLogger log);
+  Filesystem(const Filesystem&) = delete;
+  Filesystem& operator=(const Filesystem&) = delete;
+
+  // The namespace, as the engine decides it (ath/meta/ports.h). getattr gives a size that counts
+  // what this session has buffered.
+  void getattr(meta::Ino ino, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done);
+  void readlink(meta::Ino ino, Deadline deadline, Executor executor, Answer<std::string> done);
+  void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, Deadline deadline,
+              Executor executor, Answer<Nothing> done);
+  void getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done);
+  void listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done);
+  void setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
+                Answer<Nothing> done);
+  void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void statfs(Deadline deadline, Executor executor, Answer<meta::StatFs> done);
+
+  // T.2 to T.5. A size flushes the file first, then drops what is buffered past it, then commits
+  // (D.7, D.8).
+  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  // fallocate's punch (D.9): flushes the file, drops what is buffered in the range, then commits.
+  void punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+
+  // Opens a regular file (is_directory for a directory, invalid for any other type), holding its
+  // inode for the session (K.9) until release(); with truncate, then sets its size to 0.
+  void open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done);
+  // Up to `length` bytes (at most io_max) from `offset`, fewer at the end of the file; holes read as
+  // zeros (D.2, D.3).
+  void read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done);
+  // Buffers `bytes` (at most io_max) at `offset`, or at the end with append (D.4); answers the bytes
+  // taken. bad_handle unless open for writing; file_too_big past the largest size.
+  void write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done);
+  // Commits what the file has buffered (close's flush, fsync, fdatasync: D.11, D.12).
+  void flush(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
+  // Flushes, then lets the file go; the hold goes even when the flush fails, which then answers.
+  void release(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
+
+  // Flushes every file, ends the session's holds, and refuses every later call (cancelled).
+  void stop(Deadline deadline, Executor executor, Answer<Nothing> done);
+
+  // Bytes buffered and not yet committed, for a test or a health report. On the strand only.
+  uint64_t dirty_bytes() const noexcept { return _dirty; }
+
+ private:
+  using Due = dannan::contract::TimePoint;
+
+  struct Open {
+    meta::Ino ino = 0;
+    OpenFlags flags;
+    meta::Caller caller;
+  };
+
+  // One flush round's work, kept across its asynchronous steps.
+  struct Round;
+
+  struct Inode {
+    // Written and not yet taken by a flush.
+    WriteBuffer dirty;
+    // Taken by the flush under way and not yet committed.
+    WriteBuffer flushing;
+    // Whose writes the next commit carries.
+    meta::Caller writer;
+    bool busy = false;
+    // Answered when the flush under way ends.
+    std::vector<std::pair<Due, Answer<Nothing>>> round;
+    // Answered when the flush after it ends: they asked after it took its bytes.
+    std::vector<std::pair<Due, Answer<Nothing>>> next;
+    size_t handles = 0;
+    // The flush under way, while busy.
+    std::shared_ptr<Round> current;
+  };
+
+  template <typename T>
+  void answer(const Executor& executor, Answer<T> done, dannan::contract::Outcome<meta::Reply<T>> value);
+  // What is left of `due`, or none when it has passed.
+  std::optional<Deadline> left(Due due) const noexcept;
+  Due due_in(Deadline deadline) const noexcept;
+
+  void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
+  void start_round(meta::Ino ino);
+  void step_round(const std::shared_ptr<Round>& round);
+  void end_round(const std::shared_ptr<Round>& round, dannan::contract::Outcome<meta::Reply<Nothing>> result);
+  void forget_if_idle(meta::Ino ino);
+  // Flushes every buffered file; `done` gets the first failure, or success.
+  void flush_all(Due due, Answer<Nothing> done);
+  void write_when_room(Handle handle, uint64_t offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
+  void place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done);
+  void read_planned(const data::ExtentMap& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
+                    Executor executor, Answer<data::Bytes> done);
+  void size_change(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
+
+  meta::Metadata& _metadata;
+  data::PieceStore& _pieces;
+  const data::Hash& _hash;
+  const Cutter& _cutter;
+  StagePins& _pins;
+  const dannan::contract::TimeSource& _time;
+  const Executor _strand;
+  const meta::SessionId _session;
+  const Limits _limits;
+  const dannan::status::ScopedLogger _log;
+
+  // All on the strand.
+  std::map<Handle, Open> _open;
+  std::map<meta::Ino, Inode> _inodes;
+  Handle _next_handle = 1;
+  uint64_t _dirty = 0;
+  // Read by the forwarding calls on any thread.
+  std::atomic<bool> _stopped{false};
+};
+
+}  // namespace ath::fs
