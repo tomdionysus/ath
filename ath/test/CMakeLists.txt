@@ -13,6 +13,7 @@ add_executable(ath_tests
   fs_write_buffer_test.cpp
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
+  merged_format_test.cpp
   meta_fakes_test.cpp
   meta_namespace_test.cpp
   tools_athd_test.cpp

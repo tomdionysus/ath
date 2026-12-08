@@ -1,0 +1,917 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#include "ath/merged/format.h"
+
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+namespace ath::merged {
+
+using dagda::heads::State;
+using dagda::heads::TreeChildReader;
+using dagda::heads::TreeChildWriter;
+using dagda::heads::TreeRecordShape;
+using dagda::heads::TreeReferences;
+using dannan::net::DecodeError;
+using dannan::net::Reader;
+using dannan::net::Writer;
+
+namespace {
+
+using Magic8 = std::array<uint8_t, 8>;
+
+constexpr Magic8 magic(const char (&text)[9]) {
+  Magic8 out{};
+  for (size_t i = 0; i < 8; ++i) out[i] = static_cast<uint8_t>(text[i]);
+  return out;
+}
+
+constexpr Magic8 head_magic = magic("ATHMHED1");
+constexpr Magic8 delta_magic = magic("ATHMDLT1");
+constexpr Magic8 genesis_magic = magic("ATHMGEN1");
+
+// An item's leading byte.
+constexpr uint8_t tag_file = 1;
+constexpr uint8_t tag_name = 2;
+constexpr uint8_t tag_listed = 3;
+constexpr uint8_t tag_conflict = 4;
+
+// How a record holds its extents in the tree.
+constexpr uint8_t extents_none = 0;
+constexpr uint8_t extents_inline = 1;
+constexpr uint8_t extents_child = 2;
+
+// One extent as a child sequence or a record holds it: offset, piece name, object id, length,
+// piece offset, piece size. The boundary is the offset and piece name; the DATA, the object id.
+constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8;
+constexpr size_t boundary_bytes = 8 + data::piece_name_size;
+constexpr size_t object_at = boundary_bytes;
+
+constexpr char key_file = 'f';
+constexpr char key_name = 'n';
+constexpr char key_listing = 'l';
+constexpr char key_conflict = 'x';
+constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
+
+void put_be64(std::string& out, uint64_t value) {
+  for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>(static_cast<uint8_t>(value >> shift)));
+}
+
+uint64_t get_be64(std::string_view in, size_t at) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < 8; ++i) value = (value << 8) | static_cast<uint8_t>(in[at + i]);
+  return value;
+}
+
+bool valid_name(std::string_view name) {
+  if (name.empty() || name.size() > meta::name_max) return false;
+  if (name == "." || name == "..") return false;
+  return name.find('/') == std::string_view::npos && name.find('\0') == std::string_view::npos;
+}
+
+bool known_type(meta::Type type) { return type >= meta::Type::regular && type <= meta::Type::block_device; }
+
+void write_stamp(Writer& out, const Stamp& stamp) {
+  out.i64(stamp.time);
+  out.fixed(stamp.node.bytes);
+  out.fixed(stamp.dot.author.bytes);
+  out.u64(stamp.dot.sequence);
+}
+
+Stamp read_stamp(Reader& in) {
+  Stamp stamp;
+  stamp.time = in.i64();
+  stamp.node.bytes = in.fixed<16>();
+  stamp.dot.author.bytes = in.fixed<16>();
+  stamp.dot.sequence = in.u64();
+  return stamp;
+}
+
+// The extents as fixed records. Throws std::invalid_argument for an object id that is not Dagda's.
+Bytes extent_records(const data::ExtentMap& map) {
+  Writer out;
+  for (const auto& extent : map.extents()) {
+    if (extent.piece.name.size() != data::piece_name_size) throw std::invalid_argument("merged format: a piece name is not a digest");
+    if (extent.piece.object.size() != object_id_size) throw std::invalid_argument("merged format: a piece's object id is not Dagda's");
+    out.u64(extent.offset);
+    out.raw(extent.piece.name);
+    out.raw(extent.piece.object);
+    out.u64(extent.length);
+    out.u64(extent.piece_offset);
+    out.u64(extent.piece.size);
+  }
+  return out.take();
+}
+
+// The map `count` records over `size` make, checked as ExtentMap's own stored form is.
+data::ExtentMap rebuild(uint64_t size, std::span<const uint8_t> records, uint64_t count) {
+  if (records.size() != count * extent_record_bytes) throw DecodeError("merged format: extent records are not their count");
+  Writer stored;
+  stored.u16(data::extent_map_version);
+  stored.u64(size);
+  stored.u32(static_cast<uint32_t>(count));
+  Reader in(records);
+  for (uint64_t i = 0; i < count; ++i) {
+    const uint64_t offset = in.u64();
+    const auto name = in.view(data::piece_name_size);
+    const auto object = in.view(object_id_size);
+    const uint64_t length = in.u64();
+    const uint64_t piece_offset = in.u64();
+    const uint64_t piece_size = in.u64();
+    stored.u64(offset);
+    stored.u64(length);
+    stored.u64(piece_offset);
+    stored.raw(name);
+    stored.bytes(object);
+    stored.u64(piece_size);
+  }
+  auto decoded = data::ExtentMap::decode(stored.data());
+  if (!decoded.ok()) throw DecodeError("merged format: " + decoded.message);
+  return std::move(decoded.value);
+}
+
+// A map holding a size and no extents: a hole, or a record read without its children.
+data::ExtentMap size_only(uint64_t size) {
+  data::ExtentMap map;
+  if (!map.truncate(size)) throw DecodeError("merged format: a size past the largest file");
+  return map;
+}
+
+// Everything of a record but its extents.
+void write_fields(Writer& out, const FileRecord& record) {
+  if (const auto fault = record_fault(record)) throw std::invalid_argument("merged format: " + *fault);
+  if (record.partial) throw std::logic_error("merged format: a record read without its extents is written back");
+  out.u64(record.ino);
+  out.u8(static_cast<uint8_t>(record.type));
+  out.u32(record.mode);
+  out.u32(record.uid);
+  out.u32(record.gid);
+  out.u64(record.rdev);
+  out.i64(record.mtime);
+  out.i64(record.ctime);
+  out.u64(record.parent);
+  out.string(record.name);
+  write_stamp(out, record.name_stamp);
+  write_stamp(out, record.content_stamp);
+  out.string(record.target);
+  out.u32(static_cast<uint32_t>(record.xattrs.size()));
+  for (const auto& [name, value] : record.xattrs) {
+    out.string(name);
+    out.bytes(value);
+  }
+}
+
+FileRecord read_fields(Reader& in) {
+  FileRecord record;
+  record.ino = in.u64();
+  record.type = static_cast<meta::Type>(in.u8());
+  record.mode = in.u32();
+  record.uid = in.u32();
+  record.gid = in.u32();
+  record.rdev = in.u64();
+  record.mtime = in.i64();
+  record.ctime = in.i64();
+  record.parent = in.u64();
+  record.name = in.string(meta::name_max);
+  record.name_stamp = read_stamp(in);
+  record.content_stamp = read_stamp(in);
+  record.target = in.string(meta::symlink_max);
+  const uint32_t count = in.u32();
+  if (count > xattr_count_max) throw DecodeError("merged format: too many extended attributes");
+  size_t bytes = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    auto name = in.string(meta::xattr_name_max);
+    auto value = in.bytes(meta::xattr_value_max);
+    bytes += name.size() + value.size();
+    if (bytes > xattr_bytes_max) throw DecodeError("merged format: extended attributes past their bound");
+    if (!record.xattrs.empty() && !(record.xattrs.rbegin()->first < name)) throw DecodeError("merged format: extended attributes out of order");
+    record.xattrs.emplace(std::move(name), std::move(value));
+  }
+  return record;
+}
+
+// A record's extents as a reader finds them, before any child is fetched.
+struct ExtentsSection {
+  uint64_t size = 0;
+  uint64_t count = 0;
+  std::span<const uint8_t> records;
+  std::optional<ObjectId> root;
+};
+
+ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
+  ExtentsSection section;
+  section.size = in.u64();
+  if (section.size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
+  switch (in.u8()) {
+    case extents_none:
+      break;
+    case extents_inline:
+      section.count = in.u32();
+      if (section.count == 0 || section.count > inline_max) throw DecodeError("merged format: an inline extent count out of its form");
+      section.records = in.view(section.count * extent_record_bytes);
+      break;
+    case extents_child:
+      section.count = in.u64();
+      if (section.count <= inline_max || section.count > data::max_extents) throw DecodeError("merged format: a child extent count out of its form");
+      section.root = ObjectId{in.fixed<32>()};
+      break;
+    default:
+      throw DecodeError("merged format: an extent form not known");
+  }
+  return section;
+}
+
+void write_tree_extents(Writer& out, const FileRecord& record, TreeChildWriter& children) {
+  const auto records = extent_records(record.extents);
+  const size_t count = record.extents.extent_count();
+  out.u64(record.extents.size());
+  if (count == 0) {
+    out.u8(extents_none);
+  } else if (count <= children.inline_max()) {
+    out.u8(extents_inline);
+    out.u32(static_cast<uint32_t>(count));
+    out.raw(records);
+  } else {
+    out.u8(extents_child);
+    out.u64(count);
+    out.fixed(children.build(records).bytes);
+  }
+}
+
+// A record's whole value in the tree: fields, then extents.
+FileRecord read_tree_record(Reader& in, const TreeChildReader& children, bool with_children, size_t inline_max) {
+  auto record = read_fields(in);
+  const auto section = read_tree_extents(in, inline_max);
+  if (section.root) {
+    if (with_children) {
+      Bytes records;
+      children.read(*section.root, records, section.count);
+      record.extents = rebuild(section.size, records, section.count);
+    } else {
+      record.extents = size_only(section.size);
+      record.partial = true;
+    }
+  } else {
+    record.extents = section.count == 0 ? size_only(section.size) : rebuild(section.size, section.records, section.count);
+  }
+  if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
+  return record;
+}
+
+void write_flat_record(Writer& out, const FileRecord& record) {
+  write_fields(out, record);
+  out.u64(record.extents.size());
+  out.u32(static_cast<uint32_t>(record.extents.extent_count()));
+  out.raw(extent_records(record.extents));
+}
+
+FileRecord read_flat_record(Reader& in) {
+  auto record = read_fields(in);
+  const uint64_t size = in.u64();
+  if (size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
+  const uint32_t count = in.u32();
+  if (count > data::max_extents) throw DecodeError("merged format: more extents than a map holds");
+  const auto records = in.view(count * extent_record_bytes);
+  record.extents = count == 0 ? size_only(size) : rebuild(size, records, count);
+  if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
+  return record;
+}
+
+Conflict::Kind read_conflict_kind(Reader& in) {
+  const uint8_t kind = in.u8();
+  if (kind < static_cast<uint8_t>(Conflict::Kind::content) || kind > static_cast<uint8_t>(Conflict::Kind::cycle))
+    throw DecodeError("merged format: a conflict kind not known");
+  return static_cast<Conflict::Kind>(kind);
+}
+
+// The records an item holds: a file's, a conflict's alternative; none for an index entry.
+const FileRecord* record_of(const Item& item) {
+  if (const auto* file = std::get_if<FileRecord>(&item)) return file;
+  if (const auto* conflict = std::get_if<Conflict>(&item)) return &conflict->alternative;
+  return nullptr;
+}
+
+TreeReferences record_references(const FileRecord& record, TreeChildWriter& children) {
+  if (record.partial) throw std::logic_error("merged format: a record read without its extents is counted");
+  TreeReferences out;
+  const auto records = extent_records(record.extents);
+  out.items = record.extents.extent_count();
+  for (const auto& extent : record.extents.extents()) {
+    ObjectId id;
+    std::copy(extent.piece.object.begin(), extent.piece.object.end(), id.bytes.begin());
+    out.data.push_back(id);
+  }
+  if (out.items > children.inline_max()) (void)children.build(records);
+  return out;
+}
+
+void shape_record(Reader& in, TreeRecordShape& out, size_t inline_max) {
+  (void)read_fields(in);
+  const auto section = read_tree_extents(in, inline_max);
+  out.items = section.count;
+  out.child_root = section.root;
+  for (uint64_t i = 0; i < section.count && !section.root; ++i) {
+    ObjectId id;
+    const auto object = section.records.subspan(i * extent_record_bytes + object_at, object_id_size);
+    std::copy(object.begin(), object.end(), id.bytes.begin());
+    out.data.push_back(id);
+  }
+}
+
+void write_prefixes(Writer& out, const std::map<NodeId, uint16_t>& prefixes) {
+  out.u32(static_cast<uint32_t>(prefixes.size()));
+  for (const auto& [node, prefix] : prefixes) {
+    out.fixed(node.bytes);
+    out.u16(prefix);
+  }
+}
+
+std::map<NodeId, uint16_t> read_prefixes(Reader& in) {
+  const uint32_t count = in.u32();
+  if (count > prefix_max) throw DecodeError("merged format: more prefixes than there are");
+  std::map<NodeId, uint16_t> prefixes;
+  for (uint32_t i = 0; i < count; ++i) {
+    NodeId node;
+    node.bytes = in.fixed<16>();
+    const uint16_t prefix = in.u16();
+    if (!prefixes.empty() && !(prefixes.rbegin()->first < node)) throw DecodeError("merged format: prefixes out of order");
+    prefixes.emplace(node, prefix);
+  }
+  return prefixes;
+}
+
+void write_counters(Writer& out, const std::map<uint16_t, uint64_t>& counters) {
+  out.u32(static_cast<uint32_t>(counters.size()));
+  for (const auto& [prefix, counter] : counters) {
+    out.u16(prefix);
+    out.u64(counter);
+  }
+}
+
+std::map<uint16_t, uint64_t> read_counters(Reader& in) {
+  const uint32_t count = in.u32();
+  if (count > prefix_max) throw DecodeError("merged format: more counters than there are prefixes");
+  std::map<uint16_t, uint64_t> counters;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint16_t prefix = in.u16();
+    const uint64_t counter = in.u64();
+    if (!counters.empty() && !(counters.rbegin()->first < prefix)) throw DecodeError("merged format: counters out of order");
+    counters.emplace(prefix, counter);
+  }
+  return counters;
+}
+
+// Why the prefixes and counters cannot stand together, or nothing.
+std::optional<std::string> numbering_fault(const std::map<NodeId, uint16_t>& prefixes, const std::map<uint16_t, uint64_t>& counters) {
+  std::vector<uint16_t> used;
+  for (const auto& [node, prefix] : prefixes) {
+    if (prefix == 0) return "prefix 0 given to a node";
+    used.push_back(prefix);
+  }
+  std::sort(used.begin(), used.end());
+  if (std::adjacent_find(used.begin(), used.end()) != used.end()) return "one prefix given to two nodes";
+  for (const auto& [prefix, counter] : counters) {
+    if (!std::binary_search(used.begin(), used.end(), prefix)) return "a counter for a prefix no node has";
+    if (counter > ino_counter_max) return "a counter past its 48 bits";
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> head_fault(const Head& head) {
+  if (head.floor == 0) {
+    const bool empty =
+        head.clock.empty() && head.merge_parents.empty() && !head.root && head.prefixes.empty() && head.counters.empty() && head.application.empty();
+    return empty ? std::nullopt : std::optional<std::string>("genesis holds nothing");
+  }
+  if (head.application.size() > application_max) return "an application root past its bound";
+  return numbering_fault(head.prefixes, head.counters);
+}
+
+// Dagda's clock, refused unless in its written order, so a head reads back to its own bytes. `all`
+// is what `in` reads from.
+HeadClock read_clock(Reader& in, std::span<const uint8_t> all) {
+  const size_t start = all.size() - in.remaining();
+  auto clock = dagda::heads::decode_clock(in);
+  const size_t end = all.size() - in.remaining();
+  Writer again;
+  dagda::heads::encode_clock(again, clock);
+  const auto read = all.subspan(start, end - start);
+  if (!std::equal(again.data().begin(), again.data().end(), read.begin(), read.end())) throw DecodeError("merged format: a clock out of order");
+  return clock;
+}
+
+bool magic_is(std::span<const uint8_t> bytes, const Magic8& expected) {
+  return bytes.size() >= 8 && std::equal(expected.begin(), expected.end(), bytes.begin());
+}
+
+const Head& head_cast(const State& state) {
+  if (!state) throw std::logic_error("merged format: no state");
+  return *static_cast<const Head*>(state.get());
+}
+
+}  // namespace
+
+// ---- Keys -------------------------------------------------------------------
+
+std::string file_key(Ino ino) {
+  std::string key(1, key_file);
+  put_be64(key, ino);
+  return key;
+}
+
+std::string name_prefix(Ino parent) {
+  std::string key(1, key_name);
+  put_be64(key, parent);
+  return key;
+}
+
+std::string name_key(Ino parent, const std::string& name) { return name_prefix(parent) + name; }
+
+std::string listing_prefix(Ino parent) {
+  std::string key(1, key_listing);
+  put_be64(key, parent);
+  return key;
+}
+
+std::string listing_key(Ino parent, Ino ino) {
+  auto key = listing_prefix(parent);
+  put_be64(key, ino);
+  return key;
+}
+
+std::string conflict_prefix(Ino ino) {
+  std::string key(1, key_conflict);
+  put_be64(key, ino);
+  return key;
+}
+
+std::string conflict_key(const Conflict& conflict) {
+  const auto& stamp = conflict.kind == Conflict::Kind::content ? conflict.alternative.content_stamp : conflict.alternative.name_stamp;
+  auto key = conflict_prefix(conflict.alternative.ino);
+  key.push_back(static_cast<char>(conflict.kind));
+  key.append(reinterpret_cast<const char*>(stamp.dot.author.bytes.data()), stamp.dot.author.bytes.size());
+  put_be64(key, stamp.dot.sequence);
+  return key;
+}
+
+std::optional<Ino> listed_ino(std::string_view key) {
+  if (key.size() != 17 || key[0] != key_listing) return std::nullopt;
+  return get_be64(key, 9);
+}
+
+bool valid_key(std::string_view key) {
+  if (key.empty()) return false;
+  switch (key[0]) {
+    case key_file:
+      return key.size() == 9 && get_be64(key, 1) != 0;
+    case key_name:
+      return key.size() > 9 && valid_name(key.substr(9));
+    case key_listing:
+      return key.size() == 17 && get_be64(key, 9) != 0;
+    case key_conflict: {
+      if (key.size() != conflict_key_bytes) return false;
+      const auto kind = static_cast<uint8_t>(key[9]);
+      return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle);
+    }
+    default:
+      return false;
+  }
+}
+
+bool valid_entry(std::string_view key, const Item& item) {
+  if (!valid_key(key)) return false;
+  switch (key[0]) {
+    case key_file: {
+      const auto* record = std::get_if<FileRecord>(&item);
+      return record != nullptr && record->ino == get_be64(key, 1);
+    }
+    case key_name: {
+      const auto* link = std::get_if<NameLink>(&item);
+      return link != nullptr && link->ino != 0;
+    }
+    case key_listing:
+      return std::holds_alternative<Listed>(item);
+    case key_conflict: {
+      const auto* conflict = std::get_if<Conflict>(&item);
+      return conflict != nullptr && conflict_key(*conflict) == key;
+    }
+    default:
+      return false;
+  }
+}
+
+std::optional<std::string> record_fault(const FileRecord& record) {
+  if (record.ino == 0) return "inode 0";
+  if (!known_type(record.type)) return "a file type not known";
+  if ((record.mode & ~meta::mode_bits) != 0) return "a mode carrying more than permission bits";
+  if (record.ino == meta::root_ino) {
+    if (record.type != meta::Type::directory) return "a root that is not a directory";
+    if (record.parent != 0 || !record.name.empty()) return "a root with a parent or a name";
+  } else {
+    if (record.parent == 0 || record.parent == record.ino) return "a file without a parent";
+    if (!valid_name(record.name)) return "a name that is not one";
+  }
+  if (record.type == meta::Type::symlink) {
+    if (record.target.empty() || record.target.size() > meta::symlink_max) return "a symbolic link's target out of its bounds";
+  } else if (!record.target.empty()) {
+    return "a target on a file that is not a symbolic link";
+  }
+  if (record.type != meta::Type::regular && (record.extents.size() != 0 || record.extents.extent_count() != 0)) return "contents on a file that is not regular";
+  if (record.xattrs.size() > xattr_count_max) return "too many extended attributes";
+  size_t bytes = 0;
+  for (const auto& [name, value] : record.xattrs) {
+    if (name.empty() || name.size() > meta::xattr_name_max || value.size() > meta::xattr_value_max) return "an extended attribute out of its bounds";
+    bytes += name.size() + value.size();
+  }
+  if (bytes > xattr_bytes_max) return "extended attributes past their bound";
+  return std::nullopt;
+}
+
+// ---- Values -----------------------------------------------------------------
+
+void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) const {
+  if (const auto* file = std::get_if<FileRecord>(&item)) {
+    out.u8(tag_file);
+    write_fields(out, *file);
+    write_tree_extents(out, *file, children);
+  } else if (const auto* link = std::get_if<NameLink>(&item)) {
+    if (link->ino == 0) throw std::invalid_argument("merged format: a name naming inode 0");
+    out.u8(tag_name);
+    out.u64(link->ino);
+  } else if (std::holds_alternative<Listed>(item)) {
+    out.u8(tag_listed);
+  } else {
+    const auto& conflict = std::get<Conflict>(item);
+    out.u8(tag_conflict);
+    out.u8(static_cast<uint8_t>(conflict.kind));
+    write_stamp(out, conflict.installed);
+    write_fields(out, conflict.alternative);
+    write_tree_extents(out, conflict.alternative, children);
+  }
+}
+
+Item Values::decode(Reader& in, const TreeChildReader& children, bool with_children) const {
+  switch (in.u8()) {
+    case tag_file:
+      return read_tree_record(in, children, with_children, _inline_max);
+    case tag_name: {
+      NameLink link{in.u64()};
+      if (link.ino == 0) throw DecodeError("merged format: a name naming inode 0");
+      return link;
+    }
+    case tag_listed:
+      return Listed{};
+    case tag_conflict: {
+      Conflict conflict;
+      conflict.kind = read_conflict_kind(in);
+      conflict.installed = read_stamp(in);
+      conflict.alternative = read_tree_record(in, children, with_children, _inline_max);
+      return conflict;
+    }
+    default:
+      throw DecodeError("merged format: an item kind not known");
+  }
+}
+
+TreeReferences Values::references(const Item& item, TreeChildWriter& children) const {
+  if (const auto* record = record_of(item)) return record_references(*record, children);
+  return {};
+}
+
+void Values::skip(Reader& in) const { (void)shape(in); }
+
+TreeRecordShape Values::shape(Reader& in) const {
+  TreeRecordShape out;
+  switch (in.u8()) {
+    case tag_file:
+      shape_record(in, out, _inline_max);
+      break;
+    case tag_name:
+      (void)in.u64();
+      break;
+    case tag_listed:
+      break;
+    case tag_conflict:
+      (void)read_conflict_kind(in);
+      (void)read_stamp(in);
+      shape_record(in, out, _inline_max);
+      break;
+    default:
+      throw DecodeError("merged format: an item kind not known");
+  }
+  return out;
+}
+
+std::span<const uint8_t> Values::child_boundary(std::span<const uint8_t> record) const {
+  if (record.size() != extent_record_bytes) throw DecodeError("merged format: an extent record of the wrong length");
+  return record.first(boundary_bytes);
+}
+
+std::optional<ObjectId> Values::child_data(std::span<const uint8_t> record) const {
+  if (record.size() != extent_record_bytes) throw DecodeError("merged format: an extent record of the wrong length");
+  ObjectId id;
+  const auto object = record.subspan(object_at, object_id_size);
+  std::copy(object.begin(), object.end(), id.bytes.begin());
+  return id;
+}
+
+void write_flat_item(Writer& out, const Item& item) {
+  if (const auto* file = std::get_if<FileRecord>(&item)) {
+    out.u8(tag_file);
+    write_flat_record(out, *file);
+  } else if (const auto* link = std::get_if<NameLink>(&item)) {
+    if (link->ino == 0) throw std::invalid_argument("merged format: a name naming inode 0");
+    out.u8(tag_name);
+    out.u64(link->ino);
+  } else if (std::holds_alternative<Listed>(item)) {
+    out.u8(tag_listed);
+  } else {
+    const auto& conflict = std::get<Conflict>(item);
+    out.u8(tag_conflict);
+    out.u8(static_cast<uint8_t>(conflict.kind));
+    write_stamp(out, conflict.installed);
+    write_flat_record(out, conflict.alternative);
+  }
+}
+
+Item read_flat_item(Reader& in) {
+  switch (in.u8()) {
+    case tag_file:
+      return read_flat_record(in);
+    case tag_name: {
+      NameLink link{in.u64()};
+      if (link.ino == 0) throw DecodeError("merged format: a name naming inode 0");
+      return link;
+    }
+    case tag_listed:
+      return Listed{};
+    case tag_conflict: {
+      Conflict conflict;
+      conflict.kind = read_conflict_kind(in);
+      conflict.installed = read_stamp(in);
+      conflict.alternative = read_flat_record(in);
+      return conflict;
+    }
+    default:
+      throw DecodeError("merged format: an item kind not known");
+  }
+}
+
+dagda::heads::TreeForm tree_form(dagda::heads::TreeLimits limits) {
+  dagda::heads::TreeForm form;
+  form.leaf_magic = {'A', 'M', 'L', '1'};
+  form.branch_magic = {'A', 'M', 'B', '1'};
+  form.child_leaf_magic = {'A', 'M', 'X', '1'};
+  form.child_branch_magic = {'A', 'M', 'Y', '1'};
+  form.entry_domain = "ath/merged/tree/entry/v1";
+  form.branch_domain = "ath/merged/tree/branch/v1";
+  form.child_domain = "ath/merged/tree/child/v1";
+  form.child_branch_domain = "ath/merged/tree/child-branch/v1";
+  form.child_record_bytes = extent_record_bytes;
+  form.limits = limits;
+  return form;
+}
+
+// ---- The head ---------------------------------------------------------------
+
+Bytes encode_head(const Head& head) {
+  if (const auto fault = head_fault(head)) throw std::invalid_argument("merged format: " + *fault);
+  if (head.floor == 0) return Bytes(genesis_magic.begin(), genesis_magic.end());
+  Writer out;
+  out.fixed(head_magic);
+  out.u32(head.floor);
+  dagda::heads::encode_clock(out, head.clock);
+  dagda::heads::encode_merge_parents(out, head.merge_parents);
+  out.u8(head.root ? 1 : 0);
+  if (head.root) out.fixed(head.root->bytes);
+  write_prefixes(out, head.prefixes);
+  write_counters(out, head.counters);
+  out.bytes(head.application);
+  return out.take();
+}
+
+Head decode_head(std::span<const uint8_t> payload) {
+  if (magic_is(payload, genesis_magic)) {
+    if (payload.size() != genesis_magic.size()) throw DecodeError("merged format: a genesis carrying more");
+    Head head;
+    head.floor = 0;
+    return head;
+  }
+  if (!magic_is(payload, head_magic)) throw DecodeError("merged format: a head form not known");
+  const auto body = payload.subspan(head_magic.size());
+  Reader in(body);
+  Head head;
+  head.floor = in.u32();
+  if (head.floor == 0) throw DecodeError("merged format: floor 0 past genesis");
+  head.clock = read_clock(in, body);
+  head.merge_parents = dagda::heads::decode_merge_parents(in);
+  switch (in.u8()) {
+    case 0:
+      break;
+    case 1:
+      head.root = ObjectId{in.fixed<32>()};
+      break;
+    default:
+      throw DecodeError("merged format: a bad root flag");
+  }
+  head.prefixes = read_prefixes(in);
+  head.counters = read_counters(in);
+  head.application = in.bytes(application_max);
+  in.finish();
+  if (const auto fault = head_fault(head)) throw DecodeError("merged format: " + *fault);
+  return head;
+}
+
+Bytes encode_delta(const HeadDelta& delta) {
+  if (delta.erase.size() + delta.upsert.size() > delta_changes_max) throw std::invalid_argument("merged format: a delta past its bound");
+  if (delta.application && delta.application->size() > application_max) throw std::invalid_argument("merged format: an application root past its bound");
+  auto erase = delta.erase;
+  std::sort(erase.begin(), erase.end());
+  if (std::adjacent_find(erase.begin(), erase.end()) != erase.end()) throw std::invalid_argument("merged format: a key erased twice");
+  Writer out;
+  out.fixed(delta_magic);
+  dagda::heads::encode_clock(out, delta.clock);
+  out.u8(delta.merge_parents ? 1 : 0);
+  if (delta.merge_parents) dagda::heads::encode_merge_parents(out, *delta.merge_parents);
+  write_counters(out, delta.counters);
+  out.u8(delta.application ? 1 : 0);
+  if (delta.application) out.bytes(*delta.application);
+  out.u32(static_cast<uint32_t>(erase.size()));
+  for (const auto& key : erase) {
+    if (!valid_key(key)) throw std::invalid_argument("merged format: erasing a key that is not one");
+    out.string(key);
+  }
+  out.u32(static_cast<uint32_t>(delta.upsert.size()));
+  for (const auto& [key, item] : delta.upsert) {
+    if (!valid_entry(key, item)) throw std::invalid_argument("merged format: an entry whose key and value disagree");
+    out.string(key);
+    write_flat_item(out, item);
+  }
+  return out.take();
+}
+
+HeadDelta decode_delta(std::span<const uint8_t> bytes) {
+  if (!magic_is(bytes, delta_magic)) throw DecodeError("merged format: a delta form not known");
+  const auto body = bytes.subspan(delta_magic.size());
+  Reader in(body);
+  HeadDelta delta;
+  delta.clock = read_clock(in, body);
+  switch (in.u8()) {
+    case 0:
+      break;
+    case 1:
+      delta.merge_parents = dagda::heads::decode_merge_parents(in);
+      break;
+    default:
+      throw DecodeError("merged format: a bad merge parents flag");
+  }
+  delta.counters = read_counters(in);
+  for (const auto& [prefix, counter] : delta.counters) {
+    if (prefix == 0 || counter > ino_counter_max) throw DecodeError("merged format: a counter out of its bounds");
+  }
+  switch (in.u8()) {
+    case 0:
+      break;
+    case 1:
+      delta.application = in.bytes(application_max);
+      break;
+    default:
+      throw DecodeError("merged format: a bad application flag");
+  }
+  const uint32_t erasing = in.u32();
+  if (erasing > delta_changes_max) throw DecodeError("merged format: a delta past its bound");
+  for (uint32_t i = 0; i < erasing; ++i) {
+    auto key = in.string(key_max_bytes);
+    if (!valid_key(key)) throw DecodeError("merged format: erasing a key that is not one");
+    if (!delta.erase.empty() && !(delta.erase.back() < key)) throw DecodeError("merged format: erased keys out of order");
+    delta.erase.push_back(std::move(key));
+  }
+  const uint32_t upserting = in.u32();
+  if (upserting > delta_changes_max - erasing) throw DecodeError("merged format: a delta past its bound");
+  for (uint32_t i = 0; i < upserting; ++i) {
+    auto key = in.string(key_max_bytes);
+    if (!delta.upsert.empty() && !(delta.upsert.rbegin()->first < key)) throw DecodeError("merged format: written keys out of order");
+    auto item = read_flat_item(in);
+    if (!valid_entry(key, item)) throw DecodeError("merged format: an entry whose key and value disagree");
+    delta.upsert.emplace(std::move(key), std::move(item));
+  }
+  in.finish();
+  return delta;
+}
+
+std::optional<HeadDelta> head_delta(const Head& before, const Head& after) {
+  if (before.floor != after.floor || before.floor == 0) return std::nullopt;
+  if (before.root != after.root || before.prefixes != after.prefixes) return std::nullopt;
+  HeadDelta delta;
+  for (const auto& [author, sequence] : before.clock) {
+    const auto found = after.clock.find(author);
+    if (found == after.clock.end() || found->second < sequence) return std::nullopt;
+  }
+  for (const auto& [author, sequence] : after.clock) {
+    const auto found = before.clock.find(author);
+    if (found == before.clock.end() || found->second != sequence) delta.clock[author] = sequence;
+  }
+  for (const auto& [prefix, counter] : before.counters) {
+    const auto found = after.counters.find(prefix);
+    if (found == after.counters.end() || found->second < counter) return std::nullopt;
+  }
+  for (const auto& [prefix, counter] : after.counters) {
+    const auto found = before.counters.find(prefix);
+    if (found == before.counters.end() || found->second != counter) delta.counters[prefix] = counter;
+  }
+  if (before.merge_parents != after.merge_parents) delta.merge_parents = after.merge_parents;
+  if (before.application != after.application) delta.application = after.application;
+  return delta;
+}
+
+std::span<const uint8_t> genesis_payload() { return genesis_magic; }
+
+dagda::heads::ReplicaMagics replica_magics() {
+  dagda::heads::ReplicaMagics magics;
+  magics.checkpoint = magic("ATHMCHK1");
+  magics.journal = magic("ATHMJNL1");
+  magics.history = magic("ATHMHST1");
+  magics.heads = magic("ATHMACC1");
+  magics.author = magic("ATHMAUT1");
+  magics.set_aside = magic("ATHMSAS1");
+  return magics;
+}
+
+// ---- The codec --------------------------------------------------------------
+
+Bytes Codec::genesis() const { return Bytes(genesis_magic.begin(), genesis_magic.end()); }
+
+State Codec::decode_full(std::span<const uint8_t> payload) const { return std::make_shared<const Head>(decode_head(payload)); }
+
+Bytes Codec::encode_full(const State& state) const { return encode_head(head_cast(state)); }
+
+std::optional<Bytes> Codec::encode_delta(const State& before, const State& after) const {
+  const auto delta = head_delta(head_cast(before), head_cast(after));
+  if (!delta) return std::nullopt;
+  return merged::encode_delta(*delta);
+}
+
+void Codec::check_delta(std::span<const uint8_t> delta) const { (void)decode_delta(delta); }
+
+State Codec::apply_delta(const State& parent, std::span<const uint8_t> bytes, dagda::heads::TreeNodeStore* tree) const {
+  const auto delta = decode_delta(bytes);
+  const auto& from = head_cast(parent);
+  if (from.floor == 0) throw DecodeError("merged format: a delta on genesis");
+  auto next = std::make_shared<Head>(from);
+  for (const auto& [author, sequence] : delta.clock) {
+    const auto found = from.clock.find(author);
+    if (found != from.clock.end() && found->second > sequence) throw DecodeError("merged format: a delta moving a clock back");
+    next->clock[author] = sequence;
+  }
+  for (const auto& [prefix, counter] : delta.counters) {
+    const auto found = from.counters.find(prefix);
+    if (found != from.counters.end() && found->second > counter) throw DecodeError("merged format: a delta moving a counter back");
+    next->counters[prefix] = counter;
+  }
+  if (delta.merge_parents) next->merge_parents = *delta.merge_parents;
+  if (delta.application) next->application = *delta.application;
+  if (const auto fault = head_fault(*next)) throw DecodeError("merged format: " + *fault);
+  if (!delta.erase.empty() || !delta.upsert.empty()) {
+    if (tree == nullptr) throw DecodeError("merged format: a delta needs a node store");
+    const ObjectId root = from.root ? *from.root : _tree.build({}, *tree);
+    Tree::Delta changes;
+    changes.erase = delta.erase;
+    changes.upsert = Tree::Entries(delta.upsert.begin(), delta.upsert.end());
+    next->root = _tree.apply(root, *tree, changes);
+  }
+  return next;
+}
+
+Bytes Codec::encode_after_delta(std::span<const uint8_t> delta, const State& state) const {
+  if (!magic_is(delta, delta_magic)) throw DecodeError("merged format: a delta form not known");
+  return encode_head(head_cast(state));
+}
+
+dagda::heads::HeadFields Codec::head_fields(const State& state) const {
+  const auto& head = head_cast(state);
+  dagda::heads::HeadFields fields{head.clock, head.merge_parents, head.floor, head.root, {}};
+  // Decision 29: the prefixes are policy; no ordinary commit moves them.
+  if (head.floor != 0) {
+    Writer out;
+    write_prefixes(out, head.prefixes);
+    fields.policy = out.take();
+  }
+  return fields;
+}
+
+uint64_t Codec::resident_bytes(const State& state) const {
+  const auto& head = head_cast(state);
+  return sizeof(Head) + head.clock.size() * 64 + head.merge_parents.size() * 32 + head.prefixes.size() * 48 + head.counters.size() * 48 +
+         head.application.size();
+}
+
+}  // namespace ath::merged

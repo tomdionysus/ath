@@ -25,7 +25,7 @@ option(ATH_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(ATH_BUILD_FUZZING "Build each fuzz target as a libFuzzer binary (ath/fuzz/), with clang" OFF)
 # Every parser of untrusted bytes, ath/fuzz/<format>_fuzz.cpp: smoked by ath_tests, and each its own
 # binary with ATH_BUILD_FUZZING.
-set(ATH_FUZZ_TARGETS extent_map)
+set(ATH_FUZZ_TARGETS extent_map merged_format)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto SSL)
 find_package(Threads REQUIRED)
 include(GNUInstallDirs)
