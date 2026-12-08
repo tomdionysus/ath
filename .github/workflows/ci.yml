@@ -54,7 +54,7 @@ jobs:
           curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
           apt-get update
           apt-get install -y --no-install-recommends \
-            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.7.1 libdagda0.7.1
+            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.8.2 libdagda0.8.2
 
       - uses: actions/checkout@v7
 
@@ -80,7 +80,7 @@ jobs:
           curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
           apt-get update
           apt-get install -y --no-install-recommends \
-            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.7.1 libdagda0.7.1
+            dannan-boost1.92-dev libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.8.2 libdagda0.8.2
 
       - uses: actions/checkout@v7
 
