@@ -2,6 +2,22 @@
 
 The record, newest first, with the gate counts.
 
+## Step 4a-4: the merged engine (2026-12-08)
+
+- `ath/merged/engine.{h,cpp}`: `merged::Engine`, `meta::Metadata` over the namespace's Heads space behind the `Heads`
+  port. Every operation runs on the work executor and answers the caller's by the deadline (timed_out first skips the
+  work); reads on this node's own head (M.1), changes one commit of an EditMutation, a refusal committing nothing, a
+  space that throws answering unavailable. Holds node-local and bounded (`Limits::holds_max`, too_many_files past
+  it); a held file whose last name goes here is kept as a one-record tree in memory, taken inside the commit, and
+  getattr, readlink, xattrs, extents, setattr, write and punch run on it at nlink 0 until its last hold goes (K.9).
+  `founding()` builds the first head: the root, prefixes 1..N in NodeId order (decision 29).
+- `ath/merged/space_heads.{h,cpp}`: the `Heads` adapter over `dagda::heads::Space` (`local()` and a reader per call,
+  `mutate_delta`). `test/fakes/merged_fakes.h`: `HeadsFake`, a mutation attempt run on a head in memory.
+- The gate's failures were the test's: a reference into a temporary head, and a listing expected without `.` and `..`
+  (L.1). jupiter's clang-format is under `/usr/lib/llvm-19/bin`, off its default PATH.
+- Gate: `check` passed and `release` 182 of 182 (171 before; `merged_engine_test` 11) on a build node, against
+  Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Step 4a-3: the merged engine's merge (2026-12-08)
 
 - `ath/merged/merge.{h,cpp}`: `merged::Merge`, Dagda's `heads::Merge` for the namespace, a function of the two heads

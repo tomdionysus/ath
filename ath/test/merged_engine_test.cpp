@@ -1,0 +1,267 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The merged engine (ath/merged/engine.h) over a fake of its heads. What it proves:
+//
+//   Decision 29  founding gives the founders prefixes 1..N in NodeId order, a root and no counter,
+//                the same head from the same configuration; a node with no prefix makes nothing.
+//   M.1          a change is answered once it is committed here, and this node's reads see it.
+//   The port     a refusal commits nothing; a space that throws answers unavailable; an answer is
+//                posted, never inline; a deadline that passes first answers timed_out, and work
+//                not yet started is not started.
+//   K.9          a file whose last name goes while held here keeps working, with no names, until
+//                its last hold goes; a hold of nothing is stale, a release of none invalid; the
+//                holds are bounded; end_session drops a session's holds.
+
+#include <gtest/gtest.h>
+
+#include <boost/asio/io_context.hpp>
+#include <chrono>
+#include <functional>
+#include <optional>
+#include <vector>
+
+#include "ath/merged/engine.h"
+#include "ath/test/fakes/merged_fakes.h"
+#include "ath/test/fakes/meta_fakes.h"
+
+namespace ath::merged {
+namespace {
+
+using dagda::heads::MemoryTreeNodeStore;
+using dannan::contract::Fault;
+using dannan::contract::Nothing;
+using dannan::contract::Outcome;
+using meta::Attr;
+using meta::Caller;
+using meta::Error;
+using meta::NewNode;
+using meta::Reply;
+using meta::root_ino;
+using meta::Type;
+
+NodeId node(uint8_t tag) {
+  NodeId out;
+  out.bytes.fill(tag);
+  return out;
+}
+
+data::PieceRef piece(uint8_t tag, uint64_t size) {
+  data::PieceRef out;
+  out.name = Bytes(data::piece_name_size, tag);
+  out.object = Bytes(object_id_size, tag);
+  out.size = size;
+  return out;
+}
+
+NewNode regular(uint32_t mode = 0644) { return NewNode{Type::regular, mode, 0, {}}; }
+
+const Caller owner{501, 20, {}};
+constexpr std::chrono::milliseconds deadline{1000};
+
+class MergedEngineTest : public ::testing::Test {
+ protected:
+  MergedEngineTest()
+      : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, 1'000'000'000), node(1), node(101), wall),
+        engine(tree, heads, work.get_executor(), schedule, wall, Engine::Limits{4}) {}
+
+  // Calls `call` with the caller's executor and an answer that keeps what it is given, runs the
+  // work and then the answer, and returns it.
+  template <typename T, typename Call>
+  Outcome<Reply<T>> ask(Call call) {
+    std::optional<Outcome<Reply<T>>> got;
+    call(caller.get_executor(), [&](Outcome<Reply<T>> answer) { got = std::move(answer); });
+    // Posted, never inline.
+    EXPECT_FALSE(got.has_value());
+    drain();
+    EXPECT_TRUE(got.has_value());
+    return got ? *got : Outcome<Reply<T>>::failure(Fault::failed, "not answered");
+  }
+
+  void drain() {
+    work.run();
+    work.restart();
+    caller.run();
+    caller.restart();
+  }
+
+  Reply<Attr> getattr(meta::Ino ino) {
+    return ask<Attr>([&](auto executor, auto done) { engine.getattr(ino, deadline, executor, done); }).value;
+  }
+  Reply<Attr> make(meta::Ino parent, const std::string& name) {
+    return ask<Attr>([&](auto executor, auto done) { engine.make(parent, name, regular(), owner, deadline, executor, done); }).value;
+  }
+  Reply<Nothing> unlink(meta::Ino parent, const std::string& name) {
+    return ask<Nothing>([&](auto executor, auto done) { engine.unlink(parent, name, owner, deadline, executor, done); }).value;
+  }
+  Reply<Nothing> hold(meta::Ino ino, meta::SessionId session) {
+    return ask<Nothing>([&](auto executor, auto done) { engine.hold(ino, session, deadline, executor, done); }).value;
+  }
+  Reply<Nothing> release(meta::Ino ino, meta::SessionId session) {
+    return ask<Nothing>([&](auto executor, auto done) { engine.release(ino, session, deadline, executor, done); }).value;
+  }
+
+  const Values values;
+  const Tree tree{values, tree_form()};
+  MemoryTreeNodeStore store;
+  test::WallFake wall;
+  boost::asio::io_context work;
+  boost::asio::io_context caller;
+  std::vector<std::function<void()>> timers;
+  const dannan::contract::Schedule schedule = [this](std::chrono::milliseconds, std::function<void()> task) { timers.push_back(std::move(task)); };
+  test::HeadsFake heads;
+  Engine engine;
+};
+
+TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
+  const auto state = heads.head();
+  const Head& head = Codec::head_of(state);
+  EXPECT_EQ(head.floor, 1u);
+  EXPECT_EQ(head.prefixes.size(), 3u);
+  EXPECT_EQ(head.prefixes.at(node(1)), 1u);
+  EXPECT_EQ(head.prefixes.at(node(2)), 2u);
+  EXPECT_EQ(head.prefixes.at(node(3)), 3u);
+  EXPECT_TRUE(head.counters.empty());
+  // The same configuration, in any order, is the same head.
+  MemoryTreeNodeStore other;
+  const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, 1'000'000'000);
+  EXPECT_EQ(Codec::head_of(again), head);
+
+  const Reply<Attr> root = getattr(root_ino);
+  ASSERT_TRUE(root.ok());
+  EXPECT_EQ(root.value.type, Type::directory);
+  EXPECT_EQ(root.value.mode, 0777u);
+  EXPECT_EQ(root.value.mtime, 1'000'000'000);
+}
+
+TEST_F(MergedEngineTest, FoundingRefusesABadFounderSet) {
+  MemoryTreeNodeStore other;
+  EXPECT_THROW(founding(tree, other, {}, Edit::Root{}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, {node(1), node(1)}, Edit::Root{}, 0), std::invalid_argument);
+}
+
+TEST_F(MergedEngineTest, AChangeIsCommittedHereAndReadHere) {
+  const Reply<Attr> made = make(root_ino, "f");
+  ASSERT_TRUE(made.ok()) << meta::error_name(made.error);
+  EXPECT_EQ(made.value.ino, make_ino(1, 1));
+  EXPECT_EQ(heads.commits(), 1u);
+  EXPECT_EQ(Codec::head_of(heads.head()).counters.at(1), 1u);
+
+  const auto found = ask<Attr>([&](auto executor, auto done) { engine.lookup(root_ino, "f", deadline, executor, done); });
+  ASSERT_TRUE(found.ok());
+  ASSERT_TRUE(found.value.ok());
+  EXPECT_EQ(found.value.value, made.value);
+
+  const auto page = ask<meta::DirPage>([&](auto executor, auto done) { engine.readdir(root_ino, 0, 10, deadline, executor, done); });
+  ASSERT_TRUE(page.value.ok());
+  // L.1: the listing holds . and .. besides the entry.
+  ASSERT_EQ(page.value.value.entries.size(), 3u);
+  EXPECT_EQ(page.value.value.entries[0].name, ".");
+  EXPECT_EQ(page.value.value.entries[1].name, "..");
+  EXPECT_EQ(page.value.value.entries[2].name, "f");
+
+  const auto usage = ask<meta::StatFs>([&](auto executor, auto done) { engine.statfs(deadline, executor, done); });
+  ASSERT_TRUE(usage.value.ok());
+  EXPECT_EQ(usage.value.value.inodes, 2u);
+}
+
+TEST_F(MergedEngineTest, ARefusalCommitsNothing) {
+  ASSERT_TRUE(make(root_ino, "f").ok());
+  const auto before = heads.head();
+  EXPECT_EQ(make(root_ino, "f").error, Error::exists);
+  EXPECT_EQ(heads.commits(), 1u);
+  EXPECT_EQ(heads.head(), before);
+  EXPECT_EQ(unlink(root_ino, "none").error, Error::no_entry);
+}
+
+TEST_F(MergedEngineTest, ASpaceThatThrowsAnswersUnavailable) {
+  heads.fail_next();
+  const auto answer = ask<Attr>([&](auto executor, auto done) { engine.make(root_ino, "f", regular(), owner, deadline, executor, done); });
+  EXPECT_EQ(answer.fault, Fault::unavailable);
+  EXPECT_EQ(heads.commits(), 0u);
+  heads.fail_next();
+  EXPECT_EQ(ask<Attr>([&](auto executor, auto done) { engine.getattr(root_ino, deadline, executor, done); }).fault, Fault::unavailable);
+}
+
+TEST_F(MergedEngineTest, ADeadlineFirstAnswersTimedOutAndSkipsTheWork) {
+  std::optional<Outcome<Reply<Attr>>> got;
+  engine.make(root_ino, "f", regular(), owner, deadline, caller.get_executor(), [&](Outcome<Reply<Attr>> answer) { got = std::move(answer); });
+  ASSERT_EQ(timers.size(), 1u);
+  timers[0]();
+  caller.run();
+  caller.restart();
+  ASSERT_TRUE(got.has_value());
+  EXPECT_EQ(got->fault, Fault::timed_out);
+  // The work, run late, is not started.
+  drain();
+  EXPECT_EQ(heads.commits(), 0u);
+}
+
+TEST_F(MergedEngineTest, ANodeWithNoPrefixMakesNothing) {
+  test::HeadsFake stranger(store, heads.head(), node(9), node(109), wall);
+  Engine other(tree, stranger, work.get_executor(), schedule, wall, Engine::Limits{});
+  const auto answer = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
+  ASSERT_TRUE(answer.ok());
+  EXPECT_EQ(answer.value.error, Error::read_only);
+}
+
+TEST_F(MergedEngineTest, AHeldFileKeepsWorkingAfterItsLastNameGoes) {
+  const Attr f = make(root_ino, "f").value;
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+
+  const Reply<Attr> kept = getattr(f.ino);
+  ASSERT_TRUE(kept.ok()) << meta::error_name(kept.error);
+  EXPECT_EQ(kept.value.nlink, 0u);
+  // Written and read back from the copy; the head has no such file.
+  const auto written = ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, 0, piece(5, 4096), 0, 4096, owner, deadline, executor, done); });
+  ASSERT_TRUE(written.value.ok()) << meta::error_name(written.value.error);
+  EXPECT_EQ(written.value.value.size, 4096u);
+  EXPECT_EQ(written.value.value.nlink, 0u);
+  const auto map = ask<data::ExtentMap>([&](auto executor, auto done) { engine.extents(f.ino, deadline, executor, done); });
+  ASSERT_TRUE(map.value.ok());
+  EXPECT_EQ(map.value.value.size(), 4096u);
+  EXPECT_FALSE(tree.contains(*Codec::head_of(heads.head()).root, file_key(f.ino), store));
+
+  // A second hold keeps it past the first release; the last frees it.
+  ASSERT_TRUE(hold(f.ino, 8).ok());
+  ASSERT_TRUE(release(f.ino, 7).ok());
+  EXPECT_TRUE(getattr(f.ino).ok());
+  ASSERT_TRUE(release(f.ino, 8).ok());
+  EXPECT_EQ(getattr(f.ino).error, Error::stale);
+}
+
+TEST_F(MergedEngineTest, AnUnheldFileGoesWithItsLastName) {
+  const Attr f = make(root_ino, "f").value;
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  EXPECT_EQ(getattr(f.ino).error, Error::stale);
+}
+
+TEST_F(MergedEngineTest, HoldsAreCheckedAndBounded) {
+  EXPECT_EQ(hold(make_ino(1, 99), 7).error, Error::stale);
+  EXPECT_EQ(release(root_ino, 7).error, Error::invalid);
+  for (int i = 0; i < 4; ++i) ASSERT_TRUE(hold(root_ino, 7).ok());
+  EXPECT_EQ(hold(root_ino, 8).error, Error::too_many_files);
+  ASSERT_TRUE(release(root_ino, 7).ok());
+  EXPECT_TRUE(hold(root_ino, 8).ok());
+}
+
+TEST_F(MergedEngineTest, EndingASessionDropsItsHolds) {
+  const Attr f = make(root_ino, "f").value;
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  ASSERT_TRUE(getattr(f.ino).ok());
+  ASSERT_TRUE(ask<Nothing>([&](auto executor, auto done) { engine.end_session(7, deadline, executor, done); }).value.ok());
+  EXPECT_EQ(getattr(f.ino).error, Error::stale);
+  EXPECT_EQ(release(f.ino, 7).error, Error::invalid);
+  // Its holds are counted no more: the bound has room for four again.
+  for (int i = 0; i < 4; ++i) ASSERT_TRUE(hold(root_ino, 9).ok());
+}
+
+}  // namespace
+}  // namespace ath::merged

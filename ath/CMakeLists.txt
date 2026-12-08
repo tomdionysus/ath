@@ -17,9 +17,11 @@ add_library(ath STATIC
   fs/filesystem.cpp
   fs/write_buffer.cpp
   merged/edit.cpp
+  merged/engine.cpp
   merged/format.cpp
   merged/merge.cpp
   merged/mutation.cpp
+  merged/space_heads.cpp
   meta/namespace.cpp
   meta/rules.cpp
   version.cpp
