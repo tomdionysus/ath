@@ -9,18 +9,22 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
 (decision 28). The work, in order: 4a, 3d, 4b below.
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 171 of 171, at 4a-3).
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 182 of 182, at 4a-4).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
   TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
   (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
   `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
   the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
-- 3a, 3b, 3c-1, 4a-1 (the stored form), 4a-2 (Edit and EditMutation) and 4a-3 (the merge) are done (`TODO/COMPLETED.md`, 171 of
-  171).
+- 3a, 3b, 3c-1, 4a-1 (the stored form), 4a-2 (Edit and EditMutation), 4a-3 (the merge) and 4a-4 (the engine) are done (`TODO/COMPLETED.md`,
+  182 of 182).
 - **In progress: 4a**, its remaining parts, each gated and committed:
-  - 4a-4, the engine: `meta::Metadata` over the Space, blocking Space calls on a work executor; founding gives
-    prefixes 1..N in NodeId order.
+  - 4a-4, the engine, is done (182 of 182). Next in 4a: the data adapters to Dagda's store. On jupiter, `check`
+    needs `/usr/lib/llvm-19/bin` on the PATH for clang-format.
+- Then, toward the three-node volume (decision 32): the data adapters to Dagda's store; 3d (FUSE); 4b (athd, its
+  config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on macnessa,
+  inverbeg and dunfaire from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
+  repository there).
 - No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
   there is no hosted CI (decision 26).
 
@@ -51,7 +55,8 @@ Next, in order (each step ends in a gate):
    - 4b, athd as a node: `run_node_program` owns the Dannan node; `dagda::Node` on the same Context; three founding
      nodes; the root builds every clock (ready for 0.15.0's Suite argument). Gate: Dannan's simulation harness with
      `check_convergence` across splits and heals, Macha's multi-node convergence cases (43), and on three build
-     nodes a write on one mount read from the other two.
+     nodes a write on one mount read from the other two. Then the deb, published by Tom, installed on the three
+     volume nodes (decision 32).
    - Then Macha's suite against libath and the measured comparison with Macha.
 Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (the agreed engine).
 
@@ -170,3 +175,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 31. The first deliverable is a working athd on the merged engine: 4a, 3d and 4b, ending in a FUSE mount shared by
     three nodes. The agreed (POSIX) engine and what only it needs (steps 5, 7 and 9) are deferred until that daemon
     works; nothing on the path waits for them (Tom, 2026-12-08).
+32. The three-node volume is installed on macnessa, inverbeg and dunfaire, not on the build nodes, for the apt
+    repository the tomcully.com session moves onto it (mount `/srv/ath/<volume>`, the repository in `apt/` there,
+    root-owned 0755/0644, mounted by athd with allow_other; EC2 stays its fallback, and no node's sources.list points
+    at the mount) (Tom, 2026-12-08). Nothing is built on those nodes: Ath is built and gated on the build nodes into
+    a deb package, Tom publishes it to the apt repository, and the nodes install it from there (Tom, 2026-12-08).
+    That service is told when the volume is mounted on all three, with the name of athd's mount unit.
