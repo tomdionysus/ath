@@ -6,15 +6,14 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 **Resumed by Tom (2026-12-08, decision 27): the goal is a shared FUSE filesystem on three nodes, by the merged
 engine first.** The audit of Dannan, Dagda and Macha is done (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it
-at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, in order: 3c-1, 4a, 3d, 4b below.
+at the pins, and the namespace lives in Dagda's Heads (decision 28). The work, in order: 4a, 3d, 4b below.
 
 - Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
   TLS policy changes no code (see Open items). Check the nodes have OpenSSL 3.5 first.
-- 3c-1 (stage-pin and cutter ports with fakes, the write buffer, `fs::Filesystem`, `fs_write_buffer_test` and
-  `fs_filesystem_test`) is drafted on `feature/3c-1` (42f49da), ungated: `check` passes, the release build and its
-  tests have not run. Rebase it on `develop`, gate it, merge. 3a and 3b are done (`TODO/COMPLETED.md`).
+- 3a, 3b and 3c-1 are done (`TODO/COMPLETED.md`, 105 of 105). Next: 4a, the merged engine's namespace as a Dagda
+  Heads space, from Macha's tree, merge and namespace service.
 - No question to Tom is open. Tags follow decision 25; there is no hosted CI (decision 26).
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
@@ -31,7 +30,7 @@ running cluster before Dannan's placement with transfer (0.17.0 at the earliest)
 Next, in order (each step ends in a gate):
 
 3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
-   a fake, a `crypto::Hash` fake and a piece-cutter fake. 3a, 3b done; 3c-1 drafted (gate and merge it); 3c-2 (the
+   a fake, a `crypto::Hash` fake and a piece-cutter fake. 3a, 3b, 3c-1 done; 3c-2 (the
    read observer, hint, idle_for, extents) follows 4b. Gate: a mount on one node passes the operation table on the
    fake.
 4. **The merged engine and a three-node mount.**
