@@ -9,14 +9,16 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
 (decision 28). The work, in order: 4a, 3d, 4b below.
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 158 of 158, at 4a-2).
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 171 of 171, at 4a-3).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
-  TLS policy changes no code (see Open items). The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
-- 3a, 3b, 3c-1, 4a-1 (the stored form) and 4a-2 (Edit and EditMutation) are done (`TODO/COMPLETED.md`, 158 of 158).
+  TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
+  (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
+  `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
+  the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
+- 3a, 3b, 3c-1, 4a-1 (the stored form), 4a-2 (Edit and EditMutation) and 4a-3 (the merge) are done (`TODO/COMPLETED.md`, 171 of
+  171).
 - **In progress: 4a**, its remaining parts, each gated and committed:
-  - 4a-3, the merge (`ath/merged/merge.{h,cpp}`, a `dagda::heads::Merge`; the header is written): M.8 by clock coverage, content and name by stamp, indexes rebuilt from the settled records,
-    clashes, removed parents, cycles, refusal on loss (M.11b).
   - 4a-4, the engine: `meta::Metadata` over the Space, blocking Space calls on a work executor; founding gives
     prefixes 1..N in NodeId order.
 - No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;

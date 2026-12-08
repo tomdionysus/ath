@@ -1,0 +1,440 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The merged engine's merge (ath/merged/merge.h), against docs/operations.md Part 3 and decision 21:
+// - changes neither side saw of the other both stand, and the directories they touch are recounted;
+// - M.8: a removal stands when the remover saw everything done to the file; a change it did not see
+//   brings the file back;
+// - M.7: two content changes that did not see each other: the later stands, the other is a content
+//   conflict;
+// - M.9: a file renamed on one side and changed on the other ends under its new name, changed;
+// - M.10: a directory removed while a file was made in it comes back;
+// - M.11a: two moves forming a cycle: the later stands, the earlier is undone and kept;
+// - M.11, M.11b: two files for one name: a directory holding entries keeps it; else the later; a
+//   file that gives way is a name conflict, a directory holding entries is renamed beside it;
+// - a head behind the other changes nothing of the other's;
+// - the heads' order changes nothing but the merge parent;
+// - the delta, applied to the primary, gives the merged head; the claims name the pieces brought;
+// - two nodes for one prefix refuse the merge.
+
+#include "ath/merged/merge.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/merged/edit.h"
+
+namespace ath::merged {
+namespace {
+
+using dagda::heads::MemoryTreeNodeStore;
+using meta::Attr;
+using meta::Caller;
+using meta::NewNode;
+using meta::RenameFlag;
+using meta::root_ino;
+using meta::Type;
+
+NodeId node(uint8_t tag) {
+  NodeId out;
+  out.bytes.fill(tag);
+  return out;
+}
+
+data::PieceRef piece(uint8_t tag, uint64_t size) {
+  data::PieceRef out;
+  out.name = Bytes(data::piece_name_size, tag);
+  out.object = Bytes(object_id_size, tag);
+  out.size = size;
+  return out;
+}
+
+meta::SetAttr set_mode(uint32_t mode) {
+  meta::SetAttr out;
+  out.mode = mode;
+  return out;
+}
+
+NewNode regular(uint32_t mode = 0644) { return NewNode{Type::regular, mode, 0, {}}; }
+NewNode directory(uint32_t mode = 0755) { return NewNode{Type::directory, mode, 0, {}}; }
+
+const Caller owner{501, 20, {}};
+
+// One line of history: a tree, the clock of what it has seen, the counters it used.
+struct Branch {
+  std::optional<ObjectId> root;
+  HeadClock clock;
+  std::map<uint16_t, uint64_t> counters;
+};
+
+class MergedMergeTest : public ::testing::Test {
+ protected:
+  // The common base: the root, founded by node 1.
+  MergedMergeTest() {
+    on(base, 1, [](Edit& e) { return e.found(Edit::Root{0, 0, 0777}).error; });
+  }
+
+  // A change on `branch` by node `author`, under its own prefix, later than every change before.
+  template <class Operation>
+  void on(Branch& branch, uint8_t author, Operation operation) {
+    const uint16_t prefix = author;
+    const uint64_t sequence = ++_sequences[author];
+    Stamp stamp{++_time, node(author), Dot{node(static_cast<uint8_t>(author + 100)), sequence}};
+    Edit change(tree, branch.root, store, stamp, prefix, branch.counters[prefix]);
+    ASSERT_EQ(operation(change), meta::Error::none);
+    if (!change.changes().empty()) branch.root = tree.update(branch.root ? *branch.root : tree.build({}, store), store, change.changes());
+    branch.clock[stamp.dot.author] = sequence;
+    branch.counters[prefix] = change.counter();
+  }
+
+  Attr make(Branch& branch, uint8_t author, Ino parent, const std::string& name, const NewNode& made) {
+    Attr out;
+    on(branch, author, [&](Edit& e) {
+      const auto reply = e.make(parent, name, made, owner);
+      out = reply.value;
+      return reply.error;
+    });
+    return out;
+  }
+
+  dagda::heads::State state(const Branch& branch) const {
+    Head head;
+    head.clock = branch.clock;
+    head.root = branch.root;
+    for (uint8_t n = 1; n <= 3; ++n) head.prefixes[node(n)] = n;
+    head.counters = branch.counters;
+    return std::make_shared<const Head>(head);
+  }
+
+  // The merge of `primary` and `secondary`, as Dagda asks for it.
+  Merge::Result merge(const Branch& primary, const Branch& secondary) { return merge_states(state(primary), state(secondary)); }
+
+  Merge::Result merge_states(const dagda::heads::State& p, const dagda::heads::State& s) {
+    dagda::heads::Record first;
+    first.generation = 2;
+    first.hash.bytes.fill(1);
+    dagda::heads::Record second;
+    second.generation = 2;
+    second.hash.bytes.fill(2);
+    const dagda::heads::TreePause pause;
+    const dagda::heads::MergeHeads heads{first, second, p, s, store, store, pause};
+    return merger.merge(std::nullopt, heads);
+  }
+
+  // The merged head, which must be there.
+  Branch merged(const Merge::Result& result) {
+    EXPECT_TRUE(result.why.empty()) << result.why;
+    Branch out;
+    if (!result.state) return out;
+    const Head& head = Codec::head_of(result.state);
+    out.root = head.root;
+    out.clock = head.clock;
+    out.counters = head.counters;
+    return out;
+  }
+
+  Edit reader(const Branch& branch) { return Edit(tree, branch.root, store, Stamp{}, 0, 0); }
+
+  std::optional<Attr> find(const Branch& branch, Ino parent, const std::string& name) {
+    const auto reply = reader(branch).lookup(parent, name);
+    if (!reply.ok()) return std::nullopt;
+    return reply.value;
+  }
+
+  Attr attr(const Branch& branch, Ino ino) {
+    const auto reply = reader(branch).getattr(ino);
+    EXPECT_TRUE(reply.ok()) << meta::error_name(reply.error);
+    return reply.value;
+  }
+
+  std::vector<std::string> names(const Branch& branch, Ino dir) {
+    std::vector<std::string> out;
+    const auto page = reader(branch).readdir(dir, 0, meta::readdir_page_max);
+    EXPECT_TRUE(page.ok());
+    for (const auto& entry : page.value.entries) {
+      if (entry.name != "." && entry.name != "..") out.push_back(entry.name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
+  FileRecord record(const Branch& branch, Ino ino) {
+    const auto found = tree.lookup(*branch.root, file_key(ino), store);
+    EXPECT_TRUE(found.has_value());
+    return found ? std::get<FileRecord>(*found) : FileRecord{};
+  }
+
+  std::map<std::string, Item> everything(const Branch& branch) {
+    std::map<std::string, Item> out;
+    tree.for_each_with_prefix(*branch.root, store, "", [&](const std::string& key, const Item& item) { out.emplace(key, item); });
+    return out;
+  }
+
+  std::vector<Conflict> conflicts(const Branch& branch) {
+    std::vector<Conflict> out;
+    for (const auto& [key, item] : everything(branch)) {
+      if (key[0] == 'x') out.push_back(std::get<Conflict>(item));
+    }
+    return out;
+  }
+
+  // Every directory's counts agree with its listing.
+  void counts_agree(const Branch& branch) {
+    for (const auto& [key, item] : everything(branch)) {
+      if (key[0] != 'f') continue;
+      const auto& file = std::get<FileRecord>(item);
+      if (file.type != Type::directory) continue;
+      uint64_t entries = 0;
+      uint32_t subdirs = 0;
+      for (const auto& name : names(branch, file.ino)) {
+        ++entries;
+        if (find(branch, file.ino, name)->type == Type::directory) ++subdirs;
+      }
+      EXPECT_EQ(file.entries, entries) << "directory " << file.ino;
+      EXPECT_EQ(file.subdirs, subdirs) << "directory " << file.ino;
+    }
+  }
+
+  const Values values;
+  const Tree tree{values, tree_form()};
+  const Codec codec{tree};
+  const Merge merger{tree};
+  MemoryTreeNodeStore store;
+  Branch base;
+
+ private:
+  int64_t _time = 1000;
+  std::map<uint8_t, uint64_t> _sequences;
+};
+
+TEST_F(MergedMergeTest, ChangesNeitherSawBothStand) {
+  const Attr d = make(base, 1, root_ino, "d", directory());
+  Branch a = base, b = base;
+  make(a, 2, root_ino, "a", regular());
+  make(b, 3, d.ino, "b", regular());
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"a", "d"}));
+  EXPECT_EQ(names(m, d.ino), (std::vector<std::string>{"b"}));
+  EXPECT_EQ(record(m, root_ino).entries, 2u);
+  EXPECT_EQ(record(m, root_ino).subdirs, 1u);
+  EXPECT_EQ(record(m, d.ino).entries, 1u);
+  EXPECT_EQ(m.counters.at(2), 1u);
+  EXPECT_EQ(m.counters.at(3), 1u);
+  EXPECT_TRUE(conflicts(m).empty());
+  counts_agree(m);
+}
+
+TEST_F(MergedMergeTest, ARemovalStandsOnlyWhenTheRemoverSawEverything) {
+  make(base, 1, root_ino, "f", regular());
+  const Attr g = make(base, 1, root_ino, "g", regular());
+  Branch a = base, b = base;
+  on(a, 2, [](Edit& e) { return e.unlink(root_ino, "f", owner).error; });
+  on(a, 2, [](Edit& e) { return e.unlink(root_ino, "g", owner).error; });
+  on(b, 3, [&](Edit& e) { return e.setattr(g.ino, set_mode(0600), owner).error; });
+  const Branch m = merged(merge(a, b));
+  EXPECT_FALSE(find(m, root_ino, "f").has_value());
+  const auto kept = find(m, root_ino, "g");
+  ASSERT_TRUE(kept.has_value());
+  EXPECT_EQ(kept->mode & 07777, 0600u);
+  counts_agree(m);
+}
+
+TEST_F(MergedMergeTest, ConcurrentContentChangesKeepTheEarlierAsAConflict) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner).error; });
+  on(b, 3, [&](Edit& e) { return e.setattr(f.ino, set_mode(0640), owner).error; });
+  const auto result = merge(a, b);
+  const Branch m = merged(result);
+  EXPECT_EQ(attr(m, f.ino).mode & 07777, 0640u);
+  const auto found = conflicts(m);
+  ASSERT_EQ(found.size(), 1u);
+  EXPECT_EQ(found[0].kind, Conflict::Kind::content);
+  EXPECT_EQ(found[0].alternative.ino, f.ino);
+  EXPECT_EQ(found[0].alternative.mode & 07777, 0600u);
+  EXPECT_EQ(found[0].installed, record(m, f.ino).content_stamp);
+  EXPECT_EQ(result.conflicts_created, 1u);
+
+  // A head that has seen both changes and the conflict carries no second one.
+  Branch c = m;
+  on(c, 2, [&](Edit& e) { return e.setattr(f.ino, set_mode(0644), owner).error; });
+  const Branch again = merged(merge(c, m));
+  EXPECT_EQ(attr(again, f.ino).mode & 07777, 0644u);
+  EXPECT_EQ(conflicts(again).size(), 1u);
+}
+
+TEST_F(MergedMergeTest, ASeenChangeYieldsWithoutAConflict) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  Branch a = base;
+  on(a, 2, [&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner).error; });
+  Branch b = a;
+  on(b, 3, [&](Edit& e) { return e.setattr(f.ino, set_mode(0640), owner).error; });
+  // a is behind b: b's change stands, whichever head is the primary.
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f.ino).mode & 07777, 0640u);
+    EXPECT_TRUE(conflicts(m).empty());
+    EXPECT_EQ(everything(m), everything(b));
+  }
+}
+
+TEST_F(MergedMergeTest, ARenameAndAChangeBothStand) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  const Attr d = make(base, 1, root_ino, "d", directory());
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.rename(root_ino, "f", d.ino, "h", RenameFlag::none, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner).error; });
+  const Branch m = merged(merge(a, b));
+  EXPECT_FALSE(find(m, root_ino, "f").has_value());
+  const auto moved = find(m, d.ino, "h");
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_EQ(moved->ino, f.ino);
+  EXPECT_EQ(moved->mode & 07777, 0600u);
+  EXPECT_TRUE(conflicts(m).empty());
+  counts_agree(m);
+}
+
+TEST_F(MergedMergeTest, ARemovedDirectoryComesBackForAFileMadeInIt) {
+  const Attr d = make(base, 1, root_ino, "d", directory());
+  const Attr e = make(base, 1, d.ino, "e", directory());
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& x) { return x.rmdir(d.ino, "e", owner).error; });
+  on(a, 2, [](Edit& x) { return x.rmdir(root_ino, "d", owner).error; });
+  const Attr x = make(b, 3, e.ino, "x", regular());
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"d"}));
+    EXPECT_EQ(names(m, d.ino), (std::vector<std::string>{"e"}));
+    EXPECT_EQ(find(m, e.ino, "x")->ino, x.ino);
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeTest, TwoMovesFormingACycleUndoTheEarlier) {
+  const Attr p = make(base, 1, root_ino, "p", directory());
+  const Attr q = make(base, 1, root_ino, "q", directory());
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.rename(root_ino, "p", q.ino, "p", RenameFlag::none, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.rename(root_ino, "q", p.ino, "q", RenameFlag::none, owner).error; });
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    // b's move is the later and stands; a's is undone.
+    EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"p"}));
+    EXPECT_EQ(names(m, p.ino), (std::vector<std::string>{"q"}));
+    EXPECT_TRUE(names(m, q.ino).empty());
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].kind, Conflict::Kind::cycle);
+    EXPECT_EQ(found[0].alternative.ino, p.ino);
+    EXPECT_EQ(found[0].alternative.parent, q.ino);
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeTest, TwoFilesForOneNameKeepTheLater) {
+  Branch a = base, b = base;
+  const Attr first = make(a, 2, root_ino, "n", regular());
+  const Attr second = make(b, 3, root_ino, "n", regular());
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(find(m, root_ino, "n")->ino, second.ino);
+    EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"n"}));
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].kind, Conflict::Kind::name);
+    EXPECT_EQ(found[0].alternative.ino, first.ino);
+    EXPECT_EQ(found[0].installed, record(m, second.ino).name_stamp);
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeTest, ADirectoryHoldingEntriesKeepsItsName) {
+  Branch a = base, b = base;
+  const Attr dir = make(a, 2, root_ino, "n", directory());
+  make(a, 2, dir.ino, "x", regular());
+  const Attr file = make(b, 3, root_ino, "n", regular());
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(find(m, root_ino, "n")->ino, dir.ino);
+  const auto found = conflicts(m);
+  ASSERT_EQ(found.size(), 1u);
+  EXPECT_EQ(found[0].alternative.ino, file.ino);
+  counts_agree(m);
+}
+
+TEST_F(MergedMergeTest, ADirectoryHoldingEntriesThatGivesWayIsRenamedBeside) {
+  Branch a = base, b = base;
+  const Attr earlier = make(a, 2, root_ino, "n", directory());
+  make(a, 2, earlier.ino, "x", regular());
+  const Attr later = make(b, 3, root_ino, "n", directory());
+  make(b, 3, later.ino, "y", regular());
+  char tail[32];
+  std::snprintf(tail, sizeof tail, "n.conflict-%016llx", static_cast<unsigned long long>(earlier.ino));
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(find(m, root_ino, "n")->ino, later.ino);
+    const auto beside = find(m, root_ino, tail);
+    ASSERT_TRUE(beside.has_value());
+    EXPECT_EQ(beside->ino, earlier.ino);
+    EXPECT_EQ(names(m, earlier.ino), (std::vector<std::string>{"x"}));
+    EXPECT_EQ(names(m, later.ino), (std::vector<std::string>{"y"}));
+    EXPECT_TRUE(conflicts(m).empty());
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeTest, TheOrderOfTheHeadsChangesOnlyTheParent) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  Branch a = base, b = base;
+  make(a, 2, root_ino, "a", directory());
+  on(a, 2, [&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner).error; });
+  make(b, 3, root_ino, "a", regular());
+  on(b, 3, [&](Edit& e) { return e.setattr(f.ino, set_mode(0640), owner).error; });
+  const auto one = merge(a, b);
+  const auto two = merge(b, a);
+  ASSERT_TRUE(one.state && two.state);
+  EXPECT_EQ(everything(merged(one)), everything(merged(two)));
+  Head left = Codec::head_of(one.state);
+  Head right = Codec::head_of(two.state);
+  left.merge_parents.clear();
+  right.merge_parents.clear();
+  left.root.reset();
+  right.root.reset();
+  EXPECT_EQ(left, right);
+}
+
+TEST_F(MergedMergeTest, TheDeltaGivesTheMergedHeadAndTheClaimsNameThePieces) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  Branch a = base, b = base;
+  make(a, 2, root_ino, "a", regular());
+  on(a, 2, [&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 100), 0, 100, owner).error; });
+  const auto pa = state(a);
+  const auto result = merge_states(pa, state(b));
+  ASSERT_TRUE(result.state);
+  ASSERT_FALSE(result.delta.empty());
+  codec.check_delta(result.delta);
+  const auto applied = codec.apply_delta(pa, result.delta, &store);
+  EXPECT_EQ(Codec::head_of(applied), Codec::head_of(result.state));
+  bool named = false;
+  for (const auto& object : result.claims.data) named = named || Bytes(object.bytes.begin(), object.bytes.end()) == piece(7, 100).object;
+  EXPECT_TRUE(named);
+  EXPECT_EQ(Codec::head_of(result.state).merge_parents.size(), 1u);
+}
+
+TEST_F(MergedMergeTest, OnePrefixForTwoNodesRefusesTheMerge) {
+  Head p = Codec::head_of(state(base));
+  Head s = p;
+  s.prefixes[node(4)] = 1;
+  const auto result = merge_states(std::make_shared<const Head>(p), std::make_shared<const Head>(s));
+  EXPECT_FALSE(result.state);
+  EXPECT_FALSE(result.why.empty());
+}
+
+}  // namespace
+}  // namespace ath::merged

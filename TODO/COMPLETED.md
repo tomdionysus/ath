@@ -2,6 +2,20 @@
 
 The record, newest first, with the gate counts.
 
+## Step 4a-3: the merged engine's merge (2026-12-08)
+
+- `ath/merged/merge.{h,cpp}`: `merged::Merge`, Dagda's `heads::Merge` for the namespace, a function of the two heads
+  alone. M.8 by clock coverage (a removal stands only when the remover saw both of the file's stamps); name and content
+  each from one side, by coverage, then dominance, then the later stamp; M.7 content conflicts only when neither saw
+  the other; M.10 removed parents restored; M.11a cycles undone, the earlier move kept as a cycle conflict; M.11 name
+  clashes (a directory holding entries keeps the name; a losing one is renamed `<name>.conflict-<hex ino>`, M.11b);
+  directory counts recounted by delta; conflicts one side alone holds dropped when the other saw both halves. Clocks
+  joined, prefixes unioned (one prefix on two nodes refuses the merge), counters the max; a HeadDelta against the
+  primary when the floor and prefixes are unchanged. Conflicts standing are not counted.
+- The gate's one failure was the test's: Dannan's Hash256 keeps its array in `bytes`.
+- Gate: `check` passed and `release` 171 of 171 (158 before; `merged_merge_test` 13) on a build node, against
+  Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Step 4a-2: the merged engine's change and mutation (2026-12-08)
 
 - `ath/meta/rules.{h,cpp}`: the rules on one inode (permission, make's attributes with K.2's set-group-ID
