@@ -4,8 +4,9 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-**Paused (the maintainer's order, 2026-12-08): stop until the coordinator says to resume.** No claim or wait is
-held; everything is pushed.
+**Resumed by Tom (2026-12-08, decision 27): the goal is a shared FUSE filesystem on three nodes, by the merged
+engine first.** In progress: an audit of Dannan, Dagda and Macha for what that goal now needs; the plan is reordered
+from its findings. The move to Dannan 0.15.0 and Dagda 0.9.0 still happens when both are staged.
 
 - Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
 - On resume, the update work comes first (the maintainer's order, 2026-12-07): Dannan 0.15.0 together with Dagda
@@ -60,7 +61,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 and 26 on 2026-12-08.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 27 on 2026-12-08.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -120,3 +121,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 and 26 on 2026-12-0
     cluster rule, applied to Ath (Tom, 2026-12-08).
 26. Ath has no hosted CI: the GitHub workflows, Dependabot and Codecov are removed, and every gate runs on the build
     nodes. Reason: the cluster's arm64-only, no-hosted-CI ruling (Tom, 2026-12-08).
+27. Ath resumes ahead of the update pause, aiming for a shared FUSE filesystem on three nodes by the merged engine
+    (Macha's model, in the stack dialect, with the low-level FUSE API), after an audit of Dannan, Dagda and Macha for
+    what is now necessary. Reason: Macha already runs that model on Dagda, so it needs nothing unbuilt (Tom,
+    2026-12-08).
