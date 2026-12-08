@@ -14,6 +14,7 @@ add_executable(ath_tests
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
   merged_edit_test.cpp
+  merged_engine_test.cpp
   merged_merge_test.cpp
   merged_format_test.cpp
   meta_fakes_test.cpp
