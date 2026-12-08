@@ -1,0 +1,550 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// libath's filesystem (ath/fs/filesystem.h), from docs/operations.md and decisions 15 and 22:
+//
+// - A read sees every write answered before it, flushed or not (read-your-writes); holes and the
+//   bytes past the committed size read as zeros (D.2, D.3).
+// - A flush commits every byte buffered before it: cut into pieces, each stored, staged, laid over
+//   the file by the engine's write, and unstaged (D.11, D.12, decision 24).
+// - A flush that fails keeps every byte it could not commit, beneath any written since; a file that
+//   is gone (stale) takes its bytes with it.
+// - The session's bound: a write that would pass it flushes first (decision 15).
+// - open takes regular files only (EISDIR, EINVAL), holds the inode until release (K.9), counts
+//   against the handle bound (ENFILE), and with O_TRUNC empties the file; a handle is used only for
+//   the access it was opened for (EBADF).
+// - A size change and a punch land after every write made before them (D.7 to D.9); append writes at
+//   the end (D.4).
+// - Each operation answers by its deadline, on the injected time; every answer is posted to the
+//   executor given, never made inline.
+// - stop commits what is buffered, ends the session's holds and refuses every later call.
+// - Pieces are stored as foreground work and fetched as loader work (decision 15).
+
+#include <gtest/gtest.h>
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/strand.hpp>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/fs/filesystem.h"
+#include "ath/test/fakes/data_fakes.h"
+#include "ath/test/fakes/fs_fakes.h"
+#include "ath/test/fakes/meta_fakes.h"
+
+namespace ath::test {
+namespace {
+
+using dannan::contract::Fault;
+using dannan::contract::Nothing;
+using dannan::contract::Outcome;
+using fs::Handle;
+using fs::OpenFlags;
+using meta::Error;
+using meta::Reply;
+using meta::root_ino;
+
+constexpr dannan::contract::Deadline deadline{std::chrono::seconds(5)};
+constexpr meta::SessionId session = 7;
+const meta::Caller alice{1000, 100, {}};
+
+data::Bytes pattern(size_t size, uint8_t seed) {
+  data::Bytes out(size);
+  for (size_t i = 0; i < size; ++i) out[i] = static_cast<uint8_t>(seed + i * 7);
+  return out;
+}
+
+data::Bytes text(const std::string& value) { return data::Bytes(value.begin(), value.end()); }
+
+constexpr OpenFlags read_write{true, true, false, false};
+
+fs::Limits small_limits() {
+  fs::Limits limits;
+  limits.dirty_bytes = 8192;
+  limits.handles = 4;
+  limits.io_max = 4096;
+  return limits;
+}
+
+class FilesystemTest : public ::testing::Test {
+ protected:
+  explicit FilesystemTest(fs::Limits limits = fs::Limits{})
+      : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
+        cutter(1024),
+        strand(boost::asio::make_strand(io)),
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, limits,
+                   dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")) {}
+
+  // Calls `call` with a handler, checks it is not answered inline, then runs the io_context until
+  // nothing is left to do.
+  template <typename T, typename Call>
+  Outcome<Reply<T>> await(Call call) {
+    std::optional<Outcome<Reply<T>>> out;
+    call([&](Outcome<Reply<T>> answer) { out = std::move(answer); });
+    EXPECT_FALSE(out.has_value()) << "answered inline";
+    io.restart();
+    io.run();
+    EXPECT_TRUE(out.has_value()) << "never answered";
+    return out.value_or(Outcome<Reply<T>>::failure(Fault::failed, "never answered"));
+  }
+
+  meta::Ino make(const std::string& name, meta::Type type = meta::Type::regular) {
+    meta::NewNode node{type, 0644, 0, type == meta::Type::symlink ? "target" : ""};
+    const auto made = await<meta::Attr>([&](auto done) { filesystem.make(root_ino, name, node, alice, deadline, io.get_executor(), done); });
+    EXPECT_TRUE(made.ok() && made.value.ok());
+    return made.value.value.ino;
+  }
+  Outcome<Reply<Handle>> open(meta::Ino ino, OpenFlags flags = read_write) {
+    return await<Handle>([&](auto done) { filesystem.open(ino, flags, alice, deadline, io.get_executor(), done); });
+  }
+  Handle opened(meta::Ino ino, OpenFlags flags = read_write) {
+    const auto out = open(ino, flags);
+    EXPECT_TRUE(out.ok() && out.value.ok()) << meta::error_name(out.value.error) << out.message;
+    return out.value.value;
+  }
+  Outcome<Reply<uint64_t>> write(Handle handle, uint64_t offset, const data::Bytes& bytes) {
+    return await<uint64_t>([&](auto done) { filesystem.write(handle, offset, bytes, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<data::Bytes>> read(Handle handle, uint64_t offset, uint64_t length) {
+    return await<data::Bytes>([&](auto done) { filesystem.read(handle, offset, length, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<Nothing>> flush(Handle handle) {
+    return await<Nothing>([&](auto done) { filesystem.flush(handle, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<Nothing>> release(Handle handle) {
+    return await<Nothing>([&](auto done) { filesystem.release(handle, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<meta::Attr>> getattr(meta::Ino ino) {
+    return await<meta::Attr>([&](auto done) { filesystem.getattr(ino, deadline, io.get_executor(), done); });
+  }
+  uint64_t committed_size(meta::Ino ino) { return metadata.space().extents(ino).value.size(); }
+
+  boost::asio::io_context io;
+  WallFake wall;
+  TimeFake time;
+  MetadataFake metadata;
+  PieceStoreFake pieces;
+  HashFake hash;
+  CutterFake cutter;
+  StagePinsFake pins;
+  dannan::contract::Executor strand;
+  fs::Filesystem filesystem;
+};
+
+class FilesystemBoundTest : public FilesystemTest {
+ protected:
+  FilesystemBoundTest() : FilesystemTest(small_limits()) {}
+};
+
+TEST_F(FilesystemTest, AReadSeesAWriteNotYetFlushed) {  // read-your-writes
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const auto wrote = write(handle, 0, text("hello"));
+  ASSERT_TRUE(wrote.ok() && wrote.value.ok());
+  EXPECT_EQ(wrote.value.value, 5u);
+  EXPECT_EQ(pieces.puts, 0);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("hello"));
+  const auto attr = getattr(ino);
+  ASSERT_TRUE(attr.ok() && attr.value.ok());
+  EXPECT_EQ(attr.value.value.size, 5u);
+  EXPECT_EQ(committed_size(ino), 0u);
+}
+
+TEST_F(FilesystemTest, AFlushCommitsEveryBufferedByte) {  // D.11, decision 24
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(3000, 1);
+  ASSERT_TRUE(write(handle, 0, bytes).ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_EQ(committed_size(ino), 3000u);
+  // Cut into 1024-byte pieces: three, each staged and then unstaged once committed.
+  EXPECT_EQ(pieces.puts, 3);
+  EXPECT_EQ(pins.stages, 3);
+  EXPECT_EQ(pins.unstages, 3);
+  EXPECT_EQ(pins.count(session), 0u);
+  EXPECT_EQ(pieces.last_work, dannan::sched::WorkClass::foreground);
+  const auto got = read(handle, 0, 4096);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, bytes);
+  EXPECT_EQ(pieces.last_work, dannan::sched::WorkClass::loader);
+}
+
+TEST_F(FilesystemTest, AFailedFlushKeepsTheBytes) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("keep me")).ok());
+  pieces.fail_next(Fault::unavailable);
+  const auto flushed = flush(handle);
+  EXPECT_EQ(flushed.fault, Fault::unavailable);
+  EXPECT_EQ(filesystem.dirty_bytes(), 7u);
+  EXPECT_EQ(committed_size(ino), 0u);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("keep me"));
+  const auto again = flush(handle);
+  ASSERT_TRUE(again.ok() && again.value.ok());
+  EXPECT_EQ(committed_size(ino), 7u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, AWriteDuringAFailedFlushStaysOverTheRestoredBytes) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("oooooo")).ok());
+  pieces.hold(true);
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(pieces.held(), 1u);
+  // Newer bytes, written while the flush holds the old ones; then the commit fails.
+  ASSERT_TRUE(write(handle, 2, text("NN")).ok());
+  metadata.fail_next(Fault::unavailable);
+  pieces.hold(false);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(flushed.has_value());
+  EXPECT_EQ(flushed->fault, Fault::unavailable);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("ooNNoo"));
+  EXPECT_EQ(filesystem.dirty_bytes(), 6u);
+}
+
+TEST_F(FilesystemTest, AReadDuringAFlushSeesItsBytes) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  pieces.hold(true);
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_TRUE(write(handle, 3, text("de")).ok());
+  pieces.hold(false);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("abcde"));
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(flushed && flushed->ok() && flushed->value.ok());
+  // The bytes written after the flush began wait for the next one.
+  EXPECT_EQ(committed_size(ino), 3u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 2u);
+}
+
+TEST_F(FilesystemTest, AFlushAskedDuringAnotherCoversTheNewerWrites) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  pieces.hold(true);
+  std::vector<Outcome<Reply<Nothing>>> answers;
+  const auto keep = [&](Outcome<Reply<Nothing>> out) { answers.push_back(std::move(out)); };
+  filesystem.flush(handle, deadline, io.get_executor(), keep);
+  io.restart();
+  io.run();
+  ASSERT_TRUE(write(handle, 3, text("de")).ok());
+  filesystem.flush(handle, deadline, io.get_executor(), keep);
+  io.restart();
+  io.run();
+  pieces.hold(false);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_EQ(answers.size(), 2u);
+  EXPECT_TRUE(answers[0].ok() && answers[0].value.ok());
+  EXPECT_TRUE(answers[1].ok() && answers[1].value.ok());
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, HolesAndTheTailReadAsZeros) {  // D.2, D.3
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 2048, text("zz")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_TRUE(write(handle, 4000, text("y")).ok());
+  const auto got = read(handle, 0, 8192);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  ASSERT_EQ(got.value.value.size(), 4001u);
+  data::Bytes expected(4001, 0);
+  expected[2048] = 'z';
+  expected[2049] = 'z';
+  expected[4000] = 'y';
+  EXPECT_EQ(got.value.value, expected);
+  const auto past = read(handle, 5000, 10);
+  ASSERT_TRUE(past.ok() && past.value.ok());
+  EXPECT_TRUE(past.value.value.empty());
+}
+
+TEST_F(FilesystemTest, AReadIsBoundedByIoMax) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, pattern(fs::Limits{}.io_max, 3)).ok());
+  ASSERT_TRUE(write(handle, fs::Limits{}.io_max, pattern(100, 4)).ok());
+  const auto got = read(handle, 0, fs::Limits{}.io_max * 2);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value.size(), fs::Limits{}.io_max);
+}
+
+TEST_F(FilesystemBoundTest, AWritePastTheBoundFlushesFirst) {  // decision 15
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, pattern(4096, 1)).ok());
+  ASSERT_TRUE(write(handle, 4096, pattern(4096, 2)).ok());
+  EXPECT_EQ(pieces.puts, 0);
+  EXPECT_EQ(filesystem.dirty_bytes(), 8192u);
+  const auto third = write(handle, 8192, pattern(4096, 3));
+  ASSERT_TRUE(third.ok() && third.value.ok());
+  EXPECT_GT(pieces.puts, 0);
+  EXPECT_EQ(committed_size(ino), 8192u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4096u);
+}
+
+TEST_F(FilesystemBoundTest, AWriteLargerThanIoMaxIsRefused) {
+  const Handle handle = opened(make("f"));
+  const auto wrote = write(handle, 0, pattern(4097, 1));
+  ASSERT_TRUE(wrote.ok());
+  EXPECT_EQ(wrote.value.error, Error::invalid);
+}
+
+TEST_F(FilesystemBoundTest, OpenPastTheHandleBoundIsRefused) {  // ENFILE
+  const meta::Ino ino = make("f");
+  for (int i = 0; i < 4; ++i) opened(ino);
+  const auto fifth = open(ino);
+  ASSERT_TRUE(fifth.ok());
+  EXPECT_EQ(fifth.value.error, Error::too_many_files);
+}
+
+TEST_F(FilesystemTest, OpenTakesRegularFilesOnly) {
+  const auto dir = open(root_ino);
+  ASSERT_TRUE(dir.ok());
+  EXPECT_EQ(dir.value.error, Error::is_directory);
+  const auto link = open(make("l", meta::Type::symlink));
+  ASSERT_TRUE(link.ok());
+  EXPECT_EQ(link.value.error, Error::invalid);
+  const auto none = open(9999);
+  ASSERT_TRUE(none.ok());
+  EXPECT_EQ(none.value.error, Error::stale);
+}
+
+TEST_F(FilesystemTest, AHandleIsUsedOnlyForItsAccess) {  // EBADF
+  const meta::Ino ino = make("f");
+  const Handle reader = opened(ino, OpenFlags{true, false, false, false});
+  const auto wrote = write(reader, 0, text("x"));
+  ASSERT_TRUE(wrote.ok());
+  EXPECT_EQ(wrote.value.error, Error::bad_handle);
+  const Handle writer = opened(ino, OpenFlags{false, true, false, false});
+  const auto got = read(writer, 0, 1);
+  ASSERT_TRUE(got.ok());
+  EXPECT_EQ(got.value.error, Error::bad_handle);
+  const auto unknown = read(12345, 0, 1);
+  ASSERT_TRUE(unknown.ok());
+  EXPECT_EQ(unknown.value.error, Error::bad_handle);
+  ASSERT_TRUE(release(reader).ok());
+  const auto after = read(reader, 0, 1);
+  ASSERT_TRUE(after.ok());
+  EXPECT_EQ(after.value.error, Error::bad_handle);
+}
+
+TEST_F(FilesystemTest, OpenWithTruncateEmptiesTheFile) {  // O_TRUNC
+  const meta::Ino ino = make("f");
+  const Handle first = opened(ino);
+  ASSERT_TRUE(write(first, 0, text("old bytes")).ok());
+  ASSERT_TRUE(flush(first).ok());
+  ASSERT_TRUE(write(first, 20, text("buffered")).ok());
+  const Handle second = opened(ino, OpenFlags{true, true, false, true});
+  const auto attr = getattr(ino);
+  ASSERT_TRUE(attr.ok() && attr.value.ok());
+  EXPECT_EQ(attr.value.value.size, 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  const auto got = read(second, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_TRUE(got.value.value.empty());
+}
+
+TEST_F(FilesystemTest, ASizeChangeLandsAfterEarlierWrites) {  // D.7, D.8
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("0123456789")).ok());
+  meta::SetAttr set;
+  set.size = 4;
+  const auto cut = await<meta::Attr>([&](auto done) { filesystem.setattr(ino, set, alice, deadline, io.get_executor(), done); });
+  ASSERT_TRUE(cut.ok() && cut.value.ok());
+  EXPECT_EQ(cut.value.value.size, 4u);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("0123"));
+  // Growing leaves a hole.
+  set.size = 6;
+  ASSERT_TRUE(await<meta::Attr>([&](auto done) { filesystem.setattr(ino, set, alice, deadline, io.get_executor(), done); }).ok());
+  const auto grown = read(handle, 0, 100);
+  ASSERT_TRUE(grown.ok() && grown.value.ok());
+  EXPECT_EQ(grown.value.value, (data::Bytes{'0', '1', '2', '3', 0, 0}));
+}
+
+TEST_F(FilesystemTest, APunchLandsAfterEarlierWrites) {  // D.9
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abcdefgh")).ok());
+  const auto punched = await<meta::Attr>([&](auto done) { filesystem.punch(ino, 2, 3, alice, deadline, io.get_executor(), done); });
+  ASSERT_TRUE(punched.ok() && punched.value.ok());
+  EXPECT_EQ(punched.value.value.size, 8u);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, (data::Bytes{'a', 'b', 0, 0, 0, 'f', 'g', 'h'}));
+}
+
+TEST_F(FilesystemTest, AppendWritesAtTheEnd) {  // D.4
+  const meta::Ino ino = make("f");
+  const Handle plain = opened(ino);
+  ASSERT_TRUE(write(plain, 0, text("abc")).ok());
+  ASSERT_TRUE(flush(plain).ok());
+  ASSERT_TRUE(write(plain, 3, text("de")).ok());
+  const Handle appender = opened(ino, OpenFlags{true, true, true, false});
+  ASSERT_TRUE(write(appender, 0, text("XY")).ok());
+  const auto got = read(plain, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("abcdeXY"));
+}
+
+TEST_F(FilesystemTest, AnOpenFileOutlivesItsLastName) {  // K.9
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(await<Nothing>([&](auto done) { filesystem.unlink(root_ino, "f", alice, deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(write(handle, 0, text("still here")).ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok() && flushed.value.ok());
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("still here"));
+  const auto released = release(handle);
+  ASSERT_TRUE(released.ok() && released.value.ok());
+  // The last hold went with the release: the inode is freed.
+  const auto attr = getattr(ino);
+  ASSERT_TRUE(attr.ok());
+  EXPECT_EQ(attr.value.error, Error::stale);
+}
+
+TEST_F(FilesystemTest, ReleaseFlushesFirst) {  // D.11
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("closed")).ok());
+  const auto released = release(handle);
+  ASSERT_TRUE(released.ok() && released.value.ok());
+  EXPECT_EQ(committed_size(ino), 6u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, AStaleFileTakesItsBuffer) {  // C.6
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(await<Nothing>([&](auto done) { filesystem.unlink(root_ino, "f", alice, deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(write(handle, 0, text("lost")).ok());
+  // The session's holds go behind its back, as when it is ended by the cluster: the inode is freed.
+  ASSERT_TRUE(await<Nothing>([&](auto done) { metadata.end_session(session, deadline, io.get_executor(), done); }).ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok());
+  EXPECT_EQ(flushed.value.error, Error::stale);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, ACutterThatDoesNotCoverTheBytesFailsTheFlush) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abcdef")).ok());
+  cutter.answer = std::vector<uint64_t>{2, 2};
+  const auto flushed = flush(handle);
+  EXPECT_EQ(flushed.fault, Fault::failed);
+  EXPECT_EQ(filesystem.dirty_bytes(), 6u);
+  cutter.answer.reset();
+  ASSERT_TRUE(flush(handle).ok());
+  EXPECT_EQ(committed_size(ino), 6u);
+}
+
+TEST_F(FilesystemTest, AFlushPastItsDeadlineTimesOutAndKeepsTheBytes) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("slow")).ok());
+  pieces.hold(true);
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  filesystem.flush(handle, std::chrono::milliseconds(100), io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  io.restart();
+  io.run();
+  EXPECT_FALSE(flushed.has_value());
+  time.advance(std::chrono::milliseconds(200));
+  pieces.hold(false);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(flushed.has_value());
+  EXPECT_EQ(flushed->fault, Fault::timed_out);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+  EXPECT_EQ(committed_size(ino), 0u);
+}
+
+TEST_F(FilesystemTest, AnEarlierDeadlineJoiningAFlushBringsItIn) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  pieces.hold(true);
+  std::vector<Outcome<Reply<Nothing>>> answers;
+  const auto keep = [&](Outcome<Reply<Nothing>> out) { answers.push_back(std::move(out)); };
+  filesystem.flush(handle, std::chrono::seconds(60), io.get_executor(), keep);
+  io.restart();
+  io.run();
+  filesystem.flush(handle, std::chrono::milliseconds(100), io.get_executor(), keep);
+  io.restart();
+  io.run();
+  time.advance(std::chrono::milliseconds(200));
+  pieces.hold(false);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_EQ(answers.size(), 2u);
+  EXPECT_EQ(answers[0].fault, Fault::timed_out);
+  EXPECT_EQ(answers[1].fault, Fault::timed_out);
+  EXPECT_EQ(filesystem.dirty_bytes(), 3u);
+}
+
+TEST_F(FilesystemTest, StopCommitsEndsTheSessionAndRefusesLaterCalls) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("final")).ok());
+  const auto stopped = await<Nothing>([&](auto done) { filesystem.stop(deadline, io.get_executor(), done); });
+  ASSERT_TRUE(stopped.ok() && stopped.value.ok()) << stopped.message;
+  EXPECT_EQ(committed_size(ino), 5u);
+  const auto got = read(handle, 0, 10);
+  EXPECT_EQ(got.fault, Fault::cancelled);
+  const auto attr = getattr(ino);
+  EXPECT_EQ(attr.fault, Fault::cancelled);
+  const auto again = await<Nothing>([&](auto done) { filesystem.stop(deadline, io.get_executor(), done); });
+  EXPECT_EQ(again.fault, Fault::cancelled);
+}
+
+TEST_F(FilesystemTest, AnEngineThatDidNotDecideIsPassedOn) {  // C.5, C.7
+  const meta::Ino ino = make("f");
+  metadata.fail_next(Fault::unavailable);
+  const auto out = open(ino);
+  EXPECT_EQ(out.fault, Fault::unavailable);
+  metadata.fail_next(Fault::timed_out);
+  const auto attr = getattr(ino);
+  EXPECT_EQ(attr.fault, Fault::timed_out);
+}
+
+}  // namespace
+}  // namespace ath::test
