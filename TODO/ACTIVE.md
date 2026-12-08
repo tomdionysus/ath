@@ -9,14 +9,14 @@ engine first.** In progress: an audit of Dannan, Dagda and Macha for what that g
 from its findings. The move to Dannan 0.15.0 and Dagda 0.9.0 still happens when both are staged.
 
 - Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; gated `check` and `release` 71 of 71).
-- On resume, the update work comes first (the maintainer's order, 2026-12-07): Dannan 0.15.0 together with Dagda
-  0.9.0 once the coordinator says both are staged; then each of Dagda's post-quantum releases, each gated. Fix only
-  what each breaks. Ath has no listener yet, so Dannan 0.15.0's TLS policy changes no code (see Open items).
-- Then step 3c, paused: 3c-1 (stage-pin and cutter ports with fakes, the write buffer, `fs::Filesystem`, and
-  `fs_write_buffer_test` and `fs_filesystem_test`) is drafted on `feature/3c-1` (42f49da), ungated: `check` passes;
-  the release build and its tests have not run. Rebase it on `develop`, gate it, merge. Then 3c-2 (the read
-  observer, hint, idle_for, extents; the tree-diff, liveness and app-root hooks wait for step 4) and 3d (the FUSE
-  adapter, with macFUSE's gaps per operation). 3a and 3b are done (`TODO/COMPLETED.md`).
+- The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
+  coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
+  TLS policy changes no code (see Open items). Check the nodes have OpenSSL 3.5 first.
+- 3c-1 (stage-pin and cutter ports with fakes, the write buffer, `fs::Filesystem`, `fs_write_buffer_test` and
+  `fs_filesystem_test`) is drafted on `feature/3c-1` (42f49da), ungated: `check` passes, the release build and its
+  tests have not run. Rebase it on `develop`, gate it, merge. 3a and 3b are done (`TODO/COMPLETED.md`).
+- After the audit, the order is expected to be: 3c-1, 3d (the FUSE adapter, macFUSE's gaps per operation), then the
+  merged engine (step 4) and athd as a three-node cluster on three founding nodes; confirmed or changed by the audit.
 - No question to Tom is open. Tags follow decision 25; there is no hosted CI (decision 26).
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
