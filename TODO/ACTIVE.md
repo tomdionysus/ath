@@ -32,8 +32,8 @@ The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 
 
 The coordinator relayed the maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda,
 Manannan, so Dannan 0.15.0 leads; a minor or patch release is tagged once its full gate passes, a major bump stays
-Tom's; arm64 only, no hosted CI. Ath's `CLAUDE.md` still says tags wait for Tom's word: ask him before Ath's first
-tag.
+Tom's; arm64 only, no hosted CI. Tom ruled for Ath (2026-12-08): the cluster rule governs its
+tags, and its hosted workflows are removed (decisions 25 and 26).
 
 Next, in order (each step ends in a gate):
 
@@ -68,7 +68,7 @@ Next, in order (each step ends in a gate):
 
 ## Decisions
 
-All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07.
+All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 and 26 on 2026-12-08.
 
 1. A minority side's behaviour in a split is set per filesystem: refuse, stale reads, or both sides writable (the
    merged engine, not POSIX). Reason: one product serves POSIX and Macha's always-writable model.
@@ -124,3 +124,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07.
 24. Dagda runs the only collector. Ath supplies references (as the domain's reachability provider) and never frees
     anything; a piece written before the commit that names it is held by a Dagda claim, not a record of Ath's.
     Reason: Tom's rule, relayed by Dagda: no client of Dagda runs its own collector.
+25. Ath tags a minor or patch release itself once its full gate passes; a major bump waits for Tom. Reason: the
+    cluster rule, applied to Ath (Tom, 2026-12-08).
+26. Ath has no hosted CI: the GitHub workflows, Dependabot and Codecov are removed, and every gate runs on the build
+    nodes. Reason: the cluster's arm64-only, no-hosted-CI ruling (Tom, 2026-12-08).
