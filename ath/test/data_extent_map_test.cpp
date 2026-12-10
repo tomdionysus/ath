@@ -150,8 +150,8 @@ TEST(ExtentMap, TheLargestFileIsOffTsLargestValue) {
   EXPECT_EQ(map.size(), max_file_size);
   const auto stored = map.encode();
   const auto back = ExtentMap::decode(stored);
-  ASSERT_TRUE(back.ok());
-  EXPECT_EQ(back.value(), map);
+  ASSERT_TRUE(back.ok()) << back.message;
+  EXPECT_EQ(back.value, map);
 }
 
 TEST(ExtentMap, RefusedWritesChangeNothing) {
