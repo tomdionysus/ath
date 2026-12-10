@@ -10,6 +10,8 @@
 //   prefixes as policy, which no ordinary commit moves, and each prefix's counter, which only rises;
 // - decision 30: one record per file under its inode number, a name index under (parent, name), a
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
+// - decision 40: a keyed file holds its size alone, and each extent is an entry under (inode, offset),
+//   ordered by offset within the file, naming its piece; the largest file is 2^63 - 1 bytes;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
 // - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
@@ -17,6 +19,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -556,6 +560,130 @@ TEST_F(MergedFormatDeltaTest, ForeignAndCutDeltasAreRefused) {
   HeadDelta wrong;
   wrong.upsert[file_key(make_ino(1, 9))] = file(make_ino(1, 1), "a", 0);
   EXPECT_THROW(encode_delta(wrong), std::invalid_argument);
+}
+
+// ---- Extents as keys (decision 40) ---------------------------------------------
+
+ExtentEntry entry(uint8_t tag, uint64_t length, uint64_t piece_offset = 0, uint64_t piece_size = 0) {
+  return ExtentEntry{length, piece_offset, piece(tag, piece_size == 0 ? piece_offset + length : piece_size)};
+}
+
+TEST(MergedFormatExtentTest, KeysOrderByOffsetWithinTheFile) {
+  const Ino ino = make_ino(1, 7);
+  const auto prefix = extent_prefix(ino);
+  EXPECT_EQ(prefix.size(), 9u);
+  uint64_t last = 0;
+  std::string last_key;
+  for (uint64_t offset : {uint64_t{0}, uint64_t{1}, uint64_t{255}, uint64_t{256}, uint64_t{1} << 40, data::max_file_size - 1}) {
+    const auto key = extent_key(ino, offset);
+    EXPECT_EQ(key.size(), 17u);
+    EXPECT_EQ(key.compare(0, prefix.size(), prefix), 0);
+    EXPECT_TRUE(valid_key(key)) << offset;
+    const auto back = extent_of_key(key);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_EQ(back->first, ino);
+    EXPECT_EQ(back->second, offset);
+    if (!last_key.empty()) {
+      EXPECT_LT(last_key, key) << last << " then " << offset;
+    }
+    last = offset;
+    last_key = key;
+  }
+  // The next file's extents sort after every extent of this one.
+  EXPECT_LT(extent_key(ino, data::max_file_size - 1), extent_prefix(ino + 1));
+  EXPECT_FALSE(valid_key(extent_key(0, 0)));
+  EXPECT_FALSE(valid_key(extent_key(ino, data::max_file_size)));
+  EXPECT_FALSE(valid_key(prefix));
+  EXPECT_FALSE(valid_key(extent_key(ino, 0) + "x"));
+  EXPECT_FALSE(extent_of_key(file_key(ino)).has_value());
+  EXPECT_FALSE(extent_of_key(prefix).has_value());
+}
+
+TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndTheLargestFile) {
+  const Ino ino = make_ino(1, 7);
+  EXPECT_TRUE(valid_entry(extent_key(ino, 0), entry(1, 10)));
+  EXPECT_TRUE(valid_entry(extent_key(ino, 100), entry(1, 4, 6, 10)));
+  EXPECT_TRUE(valid_entry(extent_key(ino, data::max_file_size - 10), entry(1, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, data::max_file_size - 9), entry(1, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 0, 0, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 5, 6, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 10, std::numeric_limits<uint64_t>::max() - 4, 10)));
+  auto bad = entry(1, 10);
+  bad.piece.object = Bytes{1, 2};
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), bad));
+  bad = entry(1, 10);
+  bad.piece.name.pop_back();
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), bad));
+  // Each form holds only its own value.
+  EXPECT_FALSE(valid_entry(extent_key(ino, 0), NameLink{ino}));
+  EXPECT_FALSE(valid_entry(file_key(ino), entry(1, 10)));
+}
+
+TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {
+  auto f = file(make_ino(1, 1), "k", 0);
+  f.keyed = true;
+  ASSERT_TRUE(f.extents.truncate(data::max_file_size));
+  EXPECT_FALSE(record_fault(f).has_value());
+  auto g = file(make_ino(1, 1), "k", 1);
+  g.keyed = true;
+  EXPECT_TRUE(record_fault(g).has_value());
+  auto d = root();
+  d.keyed = true;
+  EXPECT_TRUE(record_fault(d).has_value());
+}
+
+TEST_F(MergedFormatTest, ExtentEntriesAndKeyedRecordsRoundTrip) {
+  const auto e = entry(3, 1 << 20, 0, 1 << 20);
+  EXPECT_EQ(round_trip(e), Item(e));
+  auto f = file(make_ino(1, 1), "k", 0);
+  f.keyed = true;
+  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 50));
+  EXPECT_EQ(round_trip(f), Item(f));
+  // Read without children it is whole: it has none.
+  EXPECT_EQ(round_trip(f, false), Item(f));
+  // Nothing past the largest file is written.
+  auto bad = entry(1, 0);
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, bad, writer), std::invalid_argument);
+}
+
+TEST_F(MergedFormatTest, AnExtentEntryNamesItsPieceAndAKeyedRecordNone) {
+  const auto e = entry(3, 10);
+  const auto refs = references(e);
+  ASSERT_EQ(refs.data.size(), 1u);
+  EXPECT_TRUE(std::equal(e.piece.object.begin(), e.piece.object.end(), refs.data[0].bytes.begin()));
+  EXPECT_EQ(refs.items, 0u);
+  auto f = file(make_ino(1, 1), "k", 0);
+  f.keyed = true;
+  ASSERT_TRUE(f.extents.truncate(1000));
+  const auto keyed = references(f);
+  EXPECT_TRUE(keyed.data.empty());
+  EXPECT_EQ(keyed.items, 0u);
+  // The leaf's own reading of the entry agrees.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  values.encode(out, e, writer);
+  const Bytes bytes = out.take();
+  Reader in(bytes);
+  const auto shape = values.shape(in);
+  in.finish();
+  EXPECT_EQ(shape.data, refs.data);
+  EXPECT_EQ(shape.items, 0u);
+}
+
+TEST(MergedFormatExtentTest, FlatItemsCarryEntriesAndKeyedRecords) {
+  auto f = file(make_ino(1, 1), "k", 0);
+  f.keyed = true;
+  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 45));
+  for (const Item& item : {Item(entry(2, 77, 3, 100)), Item(f), Item(file(make_ino(1, 2), "i", 3))}) {
+    Writer out;
+    write_flat_item(out, item);
+    const Bytes bytes = out.take();
+    Reader in(bytes);
+    EXPECT_EQ(read_flat_item(in), item);
+    in.finish();
+  }
 }
 
 }  // namespace
