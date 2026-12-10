@@ -24,18 +24,14 @@ In progress:
    `stored`, tree form `extents_keyed` 3 and a flat byte; valid_key, valid_entry, record_fault, shape, references;
    tests in `merged_format_test.cpp`); fuzz seeds (509c3c2). Next:
    build both on a node; then, each red first:
-   - 40-2, the edit: write, punch and extents read and change only their range's keys, turning a record keyed past
-     the inline bound; truncate up is the size alone, down erases the range (on the fake's range erase, decision
-     41); unlink leaves the keys for collection. Worked out so far, not yet written:
-     - An extent is keyed by its end, so a range `[offset, end)` is one forward `Tree::scan` from
-       `extent_key(ino, offset + 1)`, stopping at the first entry starting at or past `end`: O(log n + k) with no
-       bound on a piece's length (amended in 40-1 before it was built).
-     - A keyed record carries its stored byte count (`FileRecord::stored`, for st_blocks and statfs), written after
-       `extents_keyed`; each range edit keeps it (6d43758).
-     - The metadata port's `extents(ino)` answers a whole map, capped at 4,096 extents: a read needs it over a
-       range, `extents(ino, offset, length)`, answering the window and where it stops. This changes the port, the
-       in-memory namespace, the fakes and Filesystem's read and lseek: it is 40-4's "reading a file past 4,096
-       extents", brought forward if 40-2 needs it.
+   - 40-2, the edit, written, not built (fda0be0): a record holding more than `held_extents_max` (64, to be
+     measured) extents keys them; write, punch and setattr's size go through `Edit::change_content`, which for a
+     keyed file scans `[from, to)` once from `extent_key(ino, from)` (an extent keyed by its end), rebuilds only
+     the entries the range's ends cut, erases those inside, and keeps `FileRecord::stored`. Growing is the record
+     alone. A range past `range_extents_max` (65,536) entries is refused with again until Dagda's range erase;
+     unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past 4,096: the ranged
+     port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model check against one map).
+     Not yet: the merge sees a keyed record's size alone (40-3).
    - 40-3, the merge: content judged whole-file by stamp (M.7), over the keys either side changed.
    - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file past
      4,096 extents; the commit bound of 65,536 changes and 32 MiB.
