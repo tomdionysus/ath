@@ -38,10 +38,11 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     unescape), its test, fuzz target `mount_table` (in ATH_FUZZ_TARGETS, FuzzSmoke checks merged_format and
     mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops), wired into
     the lib (libfuse3 >= 3.17 through pkg-config, Linux only) and exempt in `kAdapters`. Waiting in the claim
-    queue for 2 cores. The session knows its own mount by device (`mounts_at`), and
+    queue for 2 cores (a first release run on venus was stopped unfinished, yielding to a priority
+    session). The session knows its own mount by device (`mounts_at`), and
     `ath/test/adapters_fuse_session_test.cpp` mounts for real (root and /dev/fuse, else skipped).
     `.github/workflows/ci.yml` (decision 36) is drafted, uncommitted until its commands pass in a trixie
-    container on a node. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
+    container on a node. LLMS.yaml (standing order) is being written meanwhile. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
     a fake Filesystem or the cluster of one); format; gate check then release; merge to develop; push origin
     then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
     The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
