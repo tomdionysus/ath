@@ -71,7 +71,9 @@ case "$step" in
       fi
     done
     [ "$missing" = 0 ]
-    git ls-files --cached --others --exclude-standard '*.h' '*.cpp' | xargs clang-format --dry-run -Werror
+    # Debian's clang-format-19 package alone installs no unversioned name.
+    format=$(command -v clang-format || command -v clang-format-19) || { echo "no clang-format"; exit 1; }
+    git ls-files --cached --others --exclude-standard '*.h' '*.cpp' | xargs "$format" --dry-run -Werror
     ;;
   release)
     configure release -DCMAKE_BUILD_TYPE=Release

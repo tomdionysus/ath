@@ -2,6 +2,26 @@
 
 The record, newest first, with the gate counts.
 
+## Step 3d-2: the FUSE adapter (2026-12-10)
+
+- `ath/adapters/fuse_session.{h,cpp}`: `FuseSession`, libfuse 3's low-level session over `mount::Mount`
+  (FUSE_USE_VERSION 317, libfuse 3.17 or later through pkg-config, Linux only). `FuseReply` answers each request
+  once, takes back its interrupt function first, and holds the session so a late answer goes to a closed channel; a
+  reply dropped unanswered answers EIO. Entry and attribute timeouts are 0, files open with direct_io, init clears
+  writeback caching, ACLs and kernel locks; unserved operations answer ENOSYS.
+- The lifecycle, from Macha 0.97.2's: a preflight that detaches a stale mount of Ath's and refuses another
+  filesystem at the path; fail_closed (the covered directory made immutable while mounted); the loop and a watch of
+  /proc/self/mountinfo (POLLPRI and a wake pipe, no polling) on the adapter's threads; a mount covered by another is
+  ended through fusectl, never unmounted; a loop that ends unasked posts `lost` once. stop() unmounts only its own
+  mount at the top.
+- `ath/mount/mount_table.{h,cpp}`: mountinfo read as untrusted text (unescape, topmost mount and its device), with
+  fuzz target `mount_table`.
+- `tools/ci.sh check` now takes clang-format-19 where a node has no unversioned clang-format.
+- Gate: `check` passed and `release` 229 of 229 (211 before), the five FuseSessionTest cases mounting for real on a
+  build node, against Dannan 0.14.1 and Dagda 0.8.2.
+- Merged to develop in f63b757 and pushed to both remotes. Branch `feature/fuse` (tip d75bc25, local only, merged
+  whole) deleted under the branches order.
+
 ## Branches cleaned (2026-12-10, the branches order)
 
 - Compared GitHub and the forge: develop matched (429ab37); feature/3c-1 (196e4ae) was missing on the forge and was
