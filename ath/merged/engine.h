@@ -96,7 +96,7 @@ class Engine final : public meta::Metadata {
                 meta::Answer<Nothing> done) override;
   void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
 
-  void extents(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<data::ExtentMap> done) override;
+  void extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) override;
   void write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
              Executor executor, meta::Answer<meta::Attr> done) override;
   void punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,

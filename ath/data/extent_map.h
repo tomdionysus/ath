@@ -36,8 +36,9 @@ inline constexpr uint16_t extent_map_version = 1;
 // The most extents one map holds, in memory and in its stored form. A write or punch that would
 // pass it is refused and changes nothing; the file is compacted first.
 inline constexpr size_t max_extents = 4096;
-// The largest file size: offsets and lengths stay below 2^63, as off_t does.
-inline constexpr uint64_t max_file_size = uint64_t{1} << 62;
+// The largest file size, off_t's largest value (decision 38). Every offset plus length is checked
+// against it before it is added, so no sum wraps.
+inline constexpr uint64_t max_file_size = (uint64_t{1} << 63) - 1;
 
 struct Extent {
   uint64_t offset = 0;
@@ -58,6 +59,20 @@ struct Segment {
 
   bool hole() const noexcept { return !piece.has_value(); }
   bool operator==(const Segment&) const = default;
+};
+
+// A file's extents over a range, as an engine answers a read: the file's size and every extent
+// overlapping the range, whole and in order. Not bounded by max_extents: the range bounds it, each
+// extent holding at least a byte.
+struct ExtentRange {
+  uint64_t size = 0;
+  std::vector<Extent> extents;
+
+  // The runs covering [offset, offset + length), cut at the size, in order: a read's plan. Exact
+  // for a range within the one the extents were taken over.
+  std::vector<Segment> read(uint64_t offset, uint64_t length) const;
+
+  bool operator==(const ExtentRange&) const = default;
 };
 
 class ExtentMap {
@@ -81,6 +96,9 @@ class ExtentMap {
 
   // The runs covering [offset, offset + length), cut at the size, in order: a read's plan.
   std::vector<Segment> read(uint64_t offset, uint64_t length) const;
+
+  // The size and the extents overlapping [offset, offset + length), cut at the size.
+  ExtentRange range(uint64_t offset, uint64_t length) const;
 
   // The whole file as runs, holes included: libath's extents(FileId).
   std::vector<Segment> segments() const { return read(0, _size); }

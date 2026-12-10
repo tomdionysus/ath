@@ -57,7 +57,7 @@ class Namespace {
   Reply<> setxattr(Ino ino, const std::string& name, const Bytes& value, XattrFlag flag, const Caller& caller);
   Reply<> removexattr(Ino ino, const std::string& name, const Caller& caller);
 
-  Reply<data::ExtentMap> extents(Ino ino) const;
+  Reply<data::ExtentRange> extents(Ino ino, uint64_t offset, uint64_t length) const;
   Reply<Attr> write(Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller);
   Reply<Attr> punch(Ino ino, uint64_t offset, uint64_t length, const Caller& caller);
 

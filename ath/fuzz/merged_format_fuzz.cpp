@@ -9,7 +9,8 @@
 // the first byte picks the reader (a head, a delta, an item as a delta carries it, an item as the
 // tree holds it). A reader refuses only by DecodeError, and a form it takes is canonical: writing
 // what it read gives back the same bytes. A tree item's shape and skip step over exactly what its
-// decode reads, and name the extents decode found.
+// decode reads, and name the extents decode found. The seeds hold each item form, a keyed file's
+// extent entry and keyed record among them (decision 40).
 
 #include <algorithm>
 #include <stdexcept>
@@ -109,6 +110,25 @@ merged::FileRecord sample_file() {
   return file;
 }
 
+// One extent of a keyed file (decision 40), and the keyed record that holds its size alone.
+merged::ExtentEntry sample_entry() {
+  merged::ExtentEntry entry;
+  entry.piece.name = Bytes(data::piece_name_size, 5);
+  entry.piece.object = Bytes(merged::object_id_size, 6);
+  entry.piece.size = 1 << 20;
+  entry.piece_offset = 4096;
+  entry.length = 8192;
+  return entry;
+}
+
+merged::FileRecord sample_keyed() {
+  auto file = sample_file();
+  file.extents = data::ExtentMap{};
+  file.extents.truncate(uint64_t{1} << 40);
+  file.keyed = true;
+  return file;
+}
+
 const dannan::fuzz::Registration merged_format("merged_format", decode_and_check, [] {
   std::vector<Bytes> out;
   merged::Head head;
@@ -124,11 +144,17 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   delta.upsert[merged::file_key(file.ino)] = file;
   delta.upsert[merged::name_key(file.parent, file.name)] = merged::NameLink{file.ino};
   delta.upsert[merged::listing_key(file.parent, file.ino)] = merged::Listed{};
+  delta.upsert[merged::extent_key(file.ino, (uint64_t{1} << 30) + 8192)] = sample_entry();
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;
   merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file});
   out.push_back(with_pick(pick_flat, flat.take()));
+  for (const Item& item : {Item(sample_entry()), Item(sample_keyed())}) {
+    Writer more;
+    merged::write_flat_item(more, item);
+    out.push_back(with_pick(pick_flat, more.take()));
+  }
   const merged::Values values;
   const auto form = merged::tree_form();
   dagda::heads::MemoryTreeNodeStore store;
@@ -136,6 +162,11 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   Writer tree;
   values.encode(tree, file, writer);
   out.push_back(with_pick(pick_tree, tree.take()));
+  for (const Item& item : {Item(sample_entry()), Item(sample_keyed())}) {
+    Writer more;
+    values.encode(more, item, writer);
+    out.push_back(with_pick(pick_tree, more.take()));
+  }
   return out;
 });
 

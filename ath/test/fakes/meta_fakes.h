@@ -87,8 +87,8 @@ class MetadataFake final : public meta::Metadata {
   void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
     run(std::move(executor), std::move(done), [&] { return _space.removexattr(ino, name, caller); });
   }
-  void extents(meta::Ino ino, Deadline, Executor executor, meta::Answer<data::ExtentMap> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.extents(ino); });
+  void extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline, Executor executor, meta::Answer<data::ExtentRange> done) override {
+    run(std::move(executor), std::move(done), [&] { return _space.extents(ino, offset, length); });
   }
   void write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline, Executor executor,
              meta::Answer<meta::Attr> done) override {

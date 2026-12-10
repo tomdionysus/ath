@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <random>
 #include <utility>
@@ -127,6 +128,30 @@ TEST(ExtentMap, TruncateShrinksAndGrows) {
   ASSERT_TRUE(map.truncate(0));
   EXPECT_EQ(map.extent_count(), 0u);
   EXPECT_FALSE(map.truncate(max_file_size + 1));
+}
+
+// operations.md Part 1: the largest file is 2^63 - 1 bytes, off_t's largest value; a byte past it is refused.
+TEST(ExtentMap, TheLargestFileIsOffTsLargestValue) {
+  EXPECT_EQ(max_file_size, static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
+  ExtentMap map;
+  const auto a = piece(1, 10);
+  EXPECT_TRUE(map.write(max_file_size - 10, a, 0, 10));
+  EXPECT_EQ(map.size(), max_file_size);
+  EXPECT_EQ(map.read(max_file_size - 4, 100), (std::vector<Segment>{{max_file_size - 4, 4, a, 6}}));
+  EXPECT_EQ(map.next_data(0), max_file_size - 10);
+  EXPECT_EQ(map.next_hole(max_file_size - 10), max_file_size);
+  const ExtentMap before = map;
+  EXPECT_FALSE(map.write(max_file_size - 9, a, 0, 10));
+  EXPECT_FALSE(map.write(std::numeric_limits<uint64_t>::max() - 4, a, 0, 10));
+  EXPECT_FALSE(map.truncate(max_file_size + 1));
+  EXPECT_EQ(map, before);
+  EXPECT_TRUE(map.punch(max_file_size - 10, std::numeric_limits<uint64_t>::max()));
+  EXPECT_EQ(map.extent_count(), 0u);
+  EXPECT_EQ(map.size(), max_file_size);
+  const auto stored = map.encode();
+  const auto back = ExtentMap::decode(stored);
+  ASSERT_TRUE(back.ok()) << back.message;
+  EXPECT_EQ(back.value, map);
 }
 
 TEST(ExtentMap, RefusedWritesChangeNothing) {

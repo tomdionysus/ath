@@ -10,7 +10,8 @@
 // - M.8: a removal stands when the remover saw everything done to the file; a change it did not see
 //   brings the file back;
 // - M.7: two content changes that did not see each other: the later stands, the other is a content
-//   conflict;
+//   conflict; a keyed loser's extents go with it, under the conflict's key (decision 43), as do a
+//   keyed name-clash loser's, and a conflict resolved takes them with it;
 // - M.9: a file renamed on one side and changed on the other ends under its new name, changed;
 // - M.10: a directory removed while a file was made in it comes back;
 // - M.11a: two moves forming a cycle: the later stands, the earlier is undone and kept;
@@ -425,6 +426,187 @@ TEST_F(MergedMergeTest, TheDeltaGivesTheMergedHeadAndTheClaimsNameThePieces) {
   for (const auto& object : result.claims.data) named = named || Bytes(object.bytes.begin(), object.bytes.end()) == piece(7, 100).object;
   EXPECT_TRUE(named);
   EXPECT_EQ(Codec::head_of(result.state).merge_parents.size(), 1u);
+}
+
+// ---- Keyed files (decisions 40, 41) -------------------------------------------
+
+class MergedMergeKeyedTest : public MergedMergeTest {
+ protected:
+  // Lays `count` one-byte extents on `branch`, each a gap apart and from its own place in one piece,
+  // so none joins and the file keys its extents past held_extents_max.
+  void scatter(Branch& branch, uint8_t author, Ino ino, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      on(branch, author, [&](Edit& e) { return e.write(ino, 10 * i, piece(1, 1 << 20), 2 * i, 1, owner).error; });
+    }
+  }
+
+  // The file's extents over its first range: every file these tests lay fits in one.
+  data::ExtentRange extents(const Branch& branch, Ino ino) {
+    const auto reply = reader(branch).extents(ino, 0, meta::extents_range_max);
+    EXPECT_TRUE(reply.ok()) << meta::error_name(reply.error);
+    return reply.value;
+  }
+
+  std::map<std::string, Item> entries(const Branch& branch, Ino ino) {
+    std::map<std::string, Item> out;
+    tree.for_each_with_prefix(*branch.root, store, extent_prefix(ino), [&](const std::string& key, const Item& item) { out.emplace(key, item); });
+    return out;
+  }
+
+  // Every conflict extent entry of a file ('y', decision 43).
+  std::map<std::string, Item> conflict_entries(const Branch& branch, Ino ino) {
+    std::map<std::string, Item> out;
+    tree.for_each_with_prefix(*branch.root, store, conflict_extents_prefix(ino), [&](const std::string& key, const Item& item) { out.emplace(key, item); });
+    return out;
+  }
+
+  // The file's 'e' entries on `branch` as the conflict under `key` holds them.
+  std::map<std::string, Item> as_conflict(const Branch& branch, Ino ino, const std::string& key) {
+    std::map<std::string, Item> out;
+    for (const auto& [at, item] : entries(branch, ino)) out.emplace(conflict_extent_key(key, extent_of_key(at)->second), item);
+    return out;
+  }
+
+  bool claims(const Merge::Result& result, const data::PieceRef& piece) {
+    for (const auto& object : result.claims.data) {
+      if (Bytes(object.bytes.begin(), object.bytes.end()) == piece.object) return true;
+    }
+    return false;
+  }
+};
+
+TEST_F(MergedMergeKeyedTest, TheContentSidesEntriesStandWhicheverHeadIsPrimary) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, 2 * held_extents_max);
+  ASSERT_TRUE(record(base, f.ino).keyed);
+  Branch a = base, b = base;
+  // b writes over extents 10 to 12 and punches 40 to 41; a renames, seeing nothing of b's.
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 100, piece(9, 50), 0, 25, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.punch(f.ino, 400, 15, owner).error; });
+  on(a, 2, [&](Edit& e) { return e.rename(root_ino, "f", root_ino, "g", RenameFlag::none, owner).error; });
+  const auto want = extents(b, f.ino);
+  for (const bool b_primary : {false, true}) {
+    const auto pa = b_primary ? state(b) : state(a);
+    const auto result = merge_states(pa, b_primary ? state(a) : state(b));
+    const Branch m = merged(result);
+    EXPECT_EQ(extents(m, f.ino), want) << b_primary;
+    EXPECT_EQ(entries(m, f.ino), entries(b, f.ino)) << b_primary;
+    EXPECT_EQ(record(m, f.ino).stored, record(b, f.ino).stored) << b_primary;
+    EXPECT_TRUE(find(m, root_ino, "g").has_value()) << b_primary;
+    EXPECT_TRUE(conflicts(m).empty()) << b_primary;
+    // Only a merge onto a's tree brings b's new piece.
+    EXPECT_EQ(claims(result, piece(9, 50)), !b_primary);
+    const auto applied = codec.apply_delta(pa, result.delta, &store);
+    EXPECT_EQ(Codec::head_of(applied), Codec::head_of(result.state));
+  }
+}
+
+TEST_F(MergedMergeKeyedTest, AKeyedFileMadeOnOneSideComesWithItsEntries) {
+  Branch a = base, b = base;
+  make(a, 2, root_ino, "a", regular());
+  const Attr g = make(b, 3, root_ino, "g", regular());
+  scatter(b, 3, g.ino, held_extents_max + 5);
+  ASSERT_TRUE(record(b, g.ino).keyed);
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(extents(m, g.ino), extents(b, g.ino));
+  EXPECT_EQ(entries(m, g.ino).size(), held_extents_max + 5);
+  EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"a", "g"}));
+}
+
+TEST_F(MergedMergeKeyedTest, AKeyedWinnerReplacesAHeldMapAndAHeldWinnerClearsTheEntries) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, 4);
+  ASSERT_FALSE(record(base, f.ino).keyed);
+  Branch a = base, b = base;
+  scatter(b, 3, f.ino, held_extents_max + 1);
+  ASSERT_TRUE(record(b, f.ino).keyed);
+  // a's record is base's; b saw base, so b's keyed content stands on a's tree.
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(extents(m, f.ino), extents(b, f.ino));
+  EXPECT_TRUE(record(m, f.ino).keyed);
+  // And the other way: a head that saw b's keyed file and replaced it by a held one wins over b.
+  Branch c = m;
+  on(c, 2, [&](Edit& e) { return e.unlink(root_ino, "f", owner).error; });
+  const Attr h = make(c, 2, root_ino, "f", regular());
+  on(c, 2, [&](Edit& e) { return e.write(h.ino, 0, piece(5, 10), 0, 10, owner).error; });
+  const Branch n = merged(merge(b, c));
+  EXPECT_EQ(find(n, root_ino, "f")->ino, h.ino);
+  EXPECT_EQ(extents(n, h.ino).size, 10u);
+  counts_agree(n);
+}
+
+TEST_F(MergedMergeKeyedTest, ConcurrentContentOnAKeyedFileKeepsTheLosersEntriesUnderItsConflict) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, held_extents_max + 1);
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  std::optional<std::map<std::string, Item>> first;
+  Branch m;
+  for (const bool flip : {false, true}) {
+    const auto pa = flip ? state(b) : state(a);
+    const auto result = merge_states(pa, flip ? state(a) : state(b));
+    m = merged(result);
+    // b's is the later change: its content stands, a's is the conflict, extents and all (decision 43).
+    EXPECT_EQ(extents(m, f.ino), extents(b, f.ino)) << flip;
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u) << flip;
+    EXPECT_EQ(found[0].kind, Conflict::Kind::content);
+    EXPECT_TRUE(found[0].alternative.keyed);
+    EXPECT_EQ(found[0].alternative.content_stamp, record(a, f.ino).content_stamp);
+    EXPECT_EQ(conflict_entries(m, f.ino), as_conflict(a, f.ino, conflict_key(found[0]))) << flip;
+    EXPECT_TRUE(claims(result, piece(7, 5))) << flip;
+    const auto applied = codec.apply_delta(pa, result.delta, &store);
+    EXPECT_EQ(Codec::head_of(applied), Codec::head_of(result.state)) << flip;
+    if (first) {
+      EXPECT_EQ(everything(m), *first);
+    }
+    first = everything(m);
+  }
+  // A head that has seen the conflict, merged again, carries the one conflict and its entries once.
+  Branch c = m;
+  make(c, 2, root_ino, "other", regular());
+  const Branch again = merged(merge(c, m));
+  EXPECT_EQ(conflicts(again).size(), 1u);
+  EXPECT_EQ(conflict_entries(again, f.ino), conflict_entries(m, f.ino));
+}
+
+TEST_F(MergedMergeKeyedTest, AKeyedFileThatGivesWayToANameKeepsItsEntriesUnderItsConflict) {
+  Branch a = base, b = base;
+  const Attr n = make(a, 2, root_ino, "n", regular());
+  scatter(a, 2, n.ino, held_extents_max + 3);
+  ASSERT_TRUE(record(a, n.ino).keyed);
+  const Attr later = make(b, 3, root_ino, "n", regular());
+  for (const bool flip : {false, true}) {
+    const Branch m = merged(flip ? merge(b, a) : merge(a, b));
+    EXPECT_EQ(find(m, root_ino, "n")->ino, later.ino) << flip;
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u) << flip;
+    EXPECT_EQ(found[0].kind, Conflict::Kind::name);
+    EXPECT_EQ(found[0].alternative.ino, n.ino);
+    EXPECT_EQ(conflict_entries(m, n.ino), as_conflict(a, n.ino, conflict_key(found[0]))) << flip;
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeKeyedTest, AConflictResolvedTakesItsEntriesWhicheverHeadIsPrimary) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, held_extents_max + 1);
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  const Branch m = merged(merge(a, b));
+  ASSERT_FALSE(conflict_entries(m, f.ino).empty());
+  // The file removed by a head that saw the conflict takes the conflict and its entries with it.
+  Branch c = m;
+  on(c, 2, [](Edit& e) { return e.unlink(root_ino, "f", owner).error; });
+  EXPECT_TRUE(conflict_entries(c, f.ino).empty());
+  for (const bool flip : {false, true}) {
+    const Branch n = merged(flip ? merge(m, c) : merge(c, m));
+    EXPECT_FALSE(find(n, root_ino, "f").has_value()) << flip;
+    EXPECT_TRUE(conflicts(n).empty()) << flip;
+    EXPECT_TRUE(conflict_entries(n, f.ino).empty()) << flip;
+  }
 }
 
 TEST_F(MergedMergeTest, OnePrefixForTwoNodesRefusesTheMerge) {

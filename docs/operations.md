@@ -233,3 +233,17 @@ P.1 and P.5, and these additions.
 - **M.19** atime always equals mtime; a read never commits a change, and T.6 does not apply.
 - **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
   request.
+
+### A file's extents
+
+- **M.21** A file may hold any number of extents, up to the size limit. A file of up to 64 extents holds them in its
+  own record; past that, each extent is a namespace entry of its own, keyed by the file and the extent's end offset,
+  so a change rewrites only the entries its range touches.
+- **M.22** A write, truncate or hole punch of any length is one atomic commit; none is refused for its size.
+- **M.23** A read of up to 1 MiB is planned from one snapshot of the extents its range overlaps, so it sees a
+  change whole or not at all. Through libath, a read asked for more returns at most 1 MiB; the kernel never asks a mount for more.
+- **M.24** A merge carries a file's content whole (M.7): the side whose content stands brings its extent entries
+  where the heads differ. A conflict's alternative keeps its extents, however many, as entries under the conflict,
+  and they go with it when it is resolved or dropped.
+- **M.25** An unlinked file's extent entries are left for collection rather than removed in the commit that
+  unlinks it.
