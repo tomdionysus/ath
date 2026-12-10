@@ -27,6 +27,12 @@ cmake --build build
 build/ath_tests
 ```
 
+## Project map
+
+[`LLMS.yaml`](LLMS.yaml) describes this project for people and for AI agents:
+what it is, how to integrate with it, the standards it follows and where the
+documentation is.
+
 ## Licence
 
 GNU GPLv3. See `LICENSE`.
