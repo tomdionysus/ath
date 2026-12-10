@@ -51,8 +51,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
     test on a build node (needs `/dev/fuse` and libfuse3-dev there; check before 3d-2). Then macFUSE's gaps.
   - `ioc_check_test` already lets only the FUSE adapter name fuse.
-- `build/remote.sh` holds its ssh session open for the whole job. basemind 0.34.0 means reopening the session, so
-  make the script run the job detached on the node, with a log file and an exit marker, before the next long gate.
+- `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
+  `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
+  afterwards (both scripts are local, under `build/`). basemind 0.34.0 renames its tools and needs the session
+  reopened; the coordinator installs it and says when.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
   and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
