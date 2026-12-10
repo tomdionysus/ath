@@ -22,12 +22,14 @@
 //   'n' parent name          the inode named
 //   'l' parent ino           nothing: the file is listed in the directory
 //   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
-//   'e' ino offset           one extent of a keyed file (decision 40)
+//   'e' ino end              one extent of a keyed file (decision 40), by its end offset
 //
 // A regular file holds its extents in its record while they are few (the tree form's
 // child_inline_max). Past that the record is keyed: it holds its size alone, and each extent is an
 // entry of its own under the file's inode and offset, so a read or a write touches only its range
-// and a delta carries only the extents it changed.
+// and a delta carries only the extents it changed. An extent is keyed by its end, one past its last
+// byte: the first entry at or after 'e' ino (offset + 1) is the first extent reaching past
+// `offset`, so a range is one forward scan.
 //
 // Inode numbers are a node's 16-bit prefix above its own 48-bit counter (decision 29). The head
 // holds the prefixes, which only founding sets, and each prefix's counter.
@@ -170,8 +172,8 @@ struct Conflict {
   bool operator==(const Conflict&) const = default;
 };
 
-// One extent of a keyed file, under 'e' ino offset: `length` bytes of the file from `piece_offset`
-// in the piece.
+// One extent of a keyed file, under 'e' ino end: the `length` bytes of the file before `end`, from
+// `piece_offset` in the piece.
 struct ExtentEntry {
   uint64_t length = 0;
   uint64_t piece_offset = 0;
@@ -195,10 +197,11 @@ std::string listing_prefix(Ino parent);
 // however many heads carry it (M.7).
 std::string conflict_key(const Conflict& conflict);
 std::string conflict_prefix(Ino ino);
-// A keyed file's extent at `offset`, and the prefix every extent of the file starts with.
-std::string extent_key(Ino ino, uint64_t offset);
+// A keyed file's extent ending at `end` (one past its last byte), and the prefix every extent of the
+// file starts with.
+std::string extent_key(Ino ino, uint64_t end);
 std::string extent_prefix(Ino ino);
-// The inode and offset an extent entry's key names; nothing for another key.
+// The inode and end an extent entry's key names; nothing for another key.
 std::optional<std::pair<Ino, uint64_t>> extent_of_key(std::string_view key);
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);

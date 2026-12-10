@@ -144,7 +144,7 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   delta.upsert[merged::file_key(file.ino)] = file;
   delta.upsert[merged::name_key(file.parent, file.name)] = merged::NameLink{file.ino};
   delta.upsert[merged::listing_key(file.parent, file.ino)] = merged::Listed{};
-  delta.upsert[merged::extent_key(file.ino, uint64_t{1} << 30)] = sample_entry();
+  delta.upsert[merged::extent_key(file.ino, (uint64_t{1} << 30) + 8192)] = sample_entry();
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;

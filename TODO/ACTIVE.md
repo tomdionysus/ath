@@ -20,17 +20,17 @@ In progress:
    (a FUSE test the hosted container cannot run is reported before it is left out).
 3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
    before 4b. Committed, not yet built: 38 (775ea71), 40-1 (20b651c: `ExtentEntry`, Item's fifth alternative, tag 5,
-   key `'e' ino offset`, 17 bytes; `FileRecord::keyed`, tree form `extents_keyed` 3 and a flat byte; valid_key,
+   key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed`, tree form `extents_keyed` 3 and a flat byte; valid_key,
    valid_entry, record_fault, shape, references; tests in `merged_format_test.cpp`), fuzz seeds (509c3c2). Next:
    build both on a node; then, each red first:
    - 40-2, the edit: write, punch and extents read and change only their range's keys, turning a record keyed past
      the inline bound; truncate up is the size alone, down erases the range (on the fake's range erase, decision
      41); unlink leaves the keys for collection. Worked out so far, not yet written:
-     - The extent covering `offset` starts at most one piece before it, so a range's scan starts at
-       `extent_key(ino, offset - largest piece)`: O(log n + k) with Dagda's forward-only `Tree::scan`. Needs the
-       largest piece as a bound (the cluster extent size of decision 39) given to the edit.
-     - A keyed record must carry its stored byte count (st_blocks, statfs) beside its size, since its extents are
-       not in it: a field written after `extents_keyed`, kept by each range edit. Amends 40-1 before it is built.
+     - An extent is keyed by its end, so a range `[offset, end)` is one forward `Tree::scan` from
+       `extent_key(ino, offset + 1)`, stopping at the first entry starting at or past `end`: O(log n + k) with no
+       bound on a piece's length (amended in 40-1 before it was built).
+     - A keyed record carries its stored byte count (`FileRecord::stored`, for st_blocks and statfs), written after
+       `extents_keyed`; each range edit keeps it (6d43758).
      - The metadata port's `extents(ino)` answers a whole map, capped at 4,096 extents: a read needs it over a
        range, `extents(ino, offset, length)`, answering the window and where it stops. This changes the port, the
        in-memory namespace, the fakes and Filesystem's read and lseek: it is 40-4's "reading a file past 4,096
@@ -284,7 +284,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     record. Content stays one unit for a merge: the content stamp decides, and a content conflict (M.7) moves the
     losing side's extents aside under the conflict, whole. It reuses Dagda's tree rather than writing a second one
     (the stack's third rule), and amends design 4.9: the large form is the head tree's keys, not a tree rooted in
-    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range.
+    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range. An extent is keyed
+    by its end offset, not its start, so the first entry at or after `offset + 1` is the first extent reaching past
+    `offset` and a range is one forward scan of Dagda's tree, which has no reverse seek.
 
 41. A large erase is atomic, through a range erase in Dagda's tree and delta (Tom, 2026-12-10, "Dagda range erase").
     Dagda 0.8.2 erases key by key and a delta lists each key, so a truncate of a large file cannot be one bounded

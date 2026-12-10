@@ -528,9 +528,9 @@ std::string extent_prefix(Ino ino) {
   return key;
 }
 
-std::string extent_key(Ino ino, uint64_t offset) {
+std::string extent_key(Ino ino, uint64_t end) {
   auto key = extent_prefix(ino);
-  put_be64(key, offset);
+  put_be64(key, end);
   return key;
 }
 
@@ -559,7 +559,7 @@ bool valid_key(std::string_view key) {
       return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle);
     }
     case key_extent:
-      return key.size() == extent_key_bytes && get_be64(key, 1) != 0 && get_be64(key, 9) < data::max_file_size;
+      return key.size() == extent_key_bytes && get_be64(key, 1) != 0 && get_be64(key, 9) != 0 && get_be64(key, 9) <= data::max_file_size;
     default:
       return false;
   }
@@ -584,7 +584,7 @@ bool valid_entry(std::string_view key, const Item& item) {
     }
     case key_extent: {
       const auto* entry = std::get_if<ExtentEntry>(&item);
-      return entry != nullptr && !entry_fault(*entry) && entry->length <= data::max_file_size - get_be64(key, 9);
+      return entry != nullptr && !entry_fault(*entry) && entry->length <= get_be64(key, 9);
     }
     default:
       return false;
