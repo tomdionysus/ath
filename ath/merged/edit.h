@@ -43,10 +43,6 @@
 
 namespace ath::merged {
 
-// The most extent entries one change to a keyed file reads and rewrites, the commit's bound
-// (decision 41): a larger range is refused with again until Dagda's range erase.
-inline constexpr size_t range_extents_max = 65536;
-
 class Edit {
  public:
   // An edit of the tree under `root` (none before founding), read through `store`. `stamp` is the
@@ -134,8 +130,8 @@ class Edit {
   // Applies `change`, which alters the file only within [from, to), to the file's extents: the held
   // map itself, keying it when it passes held_extents_max; or for a keyed file, a window of the
   // entries cut by the range's ends, the entries wholly inside it erased. The record's size and
-  // stored count follow. False, and nothing changed, when `change` refuses or a keyed range holds
-  // more than range_extents_max entries.
+  // stored count follow. False, and nothing changed, when `change` refuses. A keyed range is one
+  // change however many entries it erases (decision 42): no operation is refused for its size.
   bool change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(data::ExtentMap&)>& change);
 
   const Tree& _tree;

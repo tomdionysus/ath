@@ -317,7 +317,8 @@ bool Edit::change_content(FileRecord& node, uint64_t from, uint64_t to, const st
     return true;
   }
 
-  const auto old = keyed_extents(node.ino, from, to, range_extents_max);
+  // Every entry of the range, however many (decision 42): a change is one commit.
+  const auto old = keyed_extents(node.ino, from, to, std::numeric_limits<size_t>::max());
   if (!old) return false;
   // The window: the size, and the entries the range's ends cut or touch. An entry wholly inside
   // the range is left out, since the change replaces all it covers, and is erased below.
