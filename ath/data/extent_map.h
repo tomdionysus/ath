@@ -36,8 +36,9 @@ inline constexpr uint16_t extent_map_version = 1;
 // The most extents one map holds, in memory and in its stored form. A write or punch that would
 // pass it is refused and changes nothing; the file is compacted first.
 inline constexpr size_t max_extents = 4096;
-// The largest file size: offsets and lengths stay below 2^63, as off_t does.
-inline constexpr uint64_t max_file_size = uint64_t{1} << 62;
+// The largest file size, off_t's largest value (decision 38). Every offset plus length is checked
+// against it before it is added, so no sum wraps.
+inline constexpr uint64_t max_file_size = (uint64_t{1} << 63) - 1;
 
 struct Extent {
   uint64_t offset = 0;

@@ -71,7 +71,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
 - **Next after 3d-2: extents as tree keys and the full file size (decisions 37, 38 and 40)**, on `feature/extent-tree`,
-  before 4b. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
+  before 4b. Decision 38 is written on `feature/extent-tree` (the bound, and ExtentMap.TheLargestFileIsOffTsLargestValue), not yet built. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
   offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
   tree's node format.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
