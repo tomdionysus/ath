@@ -130,6 +130,9 @@ struct FileRecord {
   // Set when the extents are 'e' entries of their own (decision 40): `extents` then holds the size
   // and no extent.
   bool keyed = false;
+  // A keyed record's bytes in extents (st_blocks, statfs), kept by each change to its range: its
+  // extents are not in it to count. 0 for a record holding its extents.
+  uint64_t stored = 0;
   // Set when the record was read without its extents (a tree read without children): its extent
   // map is empty and must not be written back.
   bool partial = false;

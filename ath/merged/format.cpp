@@ -247,6 +247,7 @@ struct ExtentsSection {
   std::span<const uint8_t> records;
   std::optional<ObjectId> root;
   bool keyed = false;
+  uint64_t stored = 0;
 };
 
 ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
@@ -263,6 +264,7 @@ ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
       break;
     case extents_keyed:
       section.keyed = true;
+      section.stored = in.u64();
       break;
     case extents_child:
       section.count = in.u64();
@@ -281,6 +283,7 @@ void write_tree_extents(Writer& out, const FileRecord& record, TreeChildWriter& 
   out.u64(record.extents.size());
   if (record.keyed) {
     out.u8(extents_keyed);
+    out.u64(record.stored);
   } else if (count == 0) {
     out.u8(extents_none);
   } else if (count <= children.inline_max()) {
@@ -311,6 +314,7 @@ FileRecord read_tree_record(Reader& in, const TreeChildReader& children, bool wi
     record.extents = section.count == 0 ? size_only(section.size) : rebuild(section.size, section.records, section.count);
   }
   record.keyed = section.keyed;
+  record.stored = section.stored;
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
@@ -319,6 +323,7 @@ void write_flat_record(Writer& out, const FileRecord& record) {
   write_fields(out, record);
   out.u64(record.extents.size());
   out.u8(record.keyed ? 1 : 0);
+  if (record.keyed) out.u64(record.stored);
   out.u32(static_cast<uint32_t>(record.extents.extent_count()));
   out.raw(extent_records(record.extents));
 }
@@ -329,11 +334,13 @@ FileRecord read_flat_record(Reader& in) {
   if (size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
   const uint8_t keyed = in.u8();
   if (keyed > 1) throw DecodeError("merged format: an extent form not known");
+  const uint64_t stored = keyed == 1 ? in.u64() : 0;
   const uint32_t count = in.u32();
   if (count > data::max_extents) throw DecodeError("merged format: more extents than a map holds");
   const auto records = in.view(count * extent_record_bytes);
   record.extents = count == 0 ? size_only(size) : rebuild(size, records, count);
   record.keyed = keyed == 1;
+  record.stored = stored;
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
@@ -609,6 +616,8 @@ std::optional<std::string> record_fault(const FileRecord& record) {
   if (record.type != meta::Type::regular && (record.extents.size() != 0 || record.extents.extent_count() != 0)) return "contents on a file that is not regular";
   if (record.keyed && record.type != meta::Type::regular) return "keyed extents on a file that is not regular";
   if (record.keyed && record.extents.extent_count() != 0) return "a keyed record holding extents of its own";
+  if (record.keyed && record.stored > record.extents.size()) return "a keyed record storing more than its size";
+  if (!record.keyed && record.stored != 0) return "a stored count on a record holding its extents";
   if (record.xattrs.size() > xattr_count_max) return "too many extended attributes";
   size_t bytes = 0;
   for (const auto& [name, value] : record.xattrs) {
