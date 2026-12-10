@@ -17,11 +17,11 @@
 // - Every mount at a path is listed bottom first, each with its device, so a session finds its own
 //   mount under another.
 
-#include "ath/mount/mount_table.h"
-
 #include <gtest/gtest.h>
 
 #include <string>
+
+#include "ath/mount/mount_table.h"
 
 namespace ath {
 namespace {
@@ -29,8 +29,8 @@ namespace {
 using mount::mount_state;
 using mount::MountEntry;
 using mount::mounts_at;
-using mount::topmost_mount;
 using mount::MountState;
+using mount::topmost_mount;
 using mount::unescape_mount_field;
 
 const std::string kType = "fuse.ath";
@@ -78,10 +78,11 @@ TEST(MountTable, APathMatchesExactly) {
 
 TEST(MountTable, ALineNotOfTheFormIsSkipped) {
   // No separator; a separator with no type after it; a separator among the first six fields.
-  const std::string broken = "36 35 0:42 / /srv/ath/volume rw shared:1 fuse.ath ath rw\n"
-                             "36 35 0:42 / /srv/ath/volume rw shared:1 -\n"
-                             "36 35 - / /srv/ath/volume fuse.ath\n"
-                             "/srv/ath/volume\n";
+  const std::string broken =
+      "36 35 0:42 / /srv/ath/volume rw shared:1 fuse.ath ath rw\n"
+      "36 35 0:42 / /srv/ath/volume rw shared:1 -\n"
+      "36 35 - / /srv/ath/volume fuse.ath\n"
+      "/srv/ath/volume\n";
   EXPECT_EQ(mount_state(broken, "/srv/ath/volume", kType), MountState::missing);
   // A good line after them is still read, with or without a final newline.
   std::string table = broken + line("/srv/ath/volume", kType);
@@ -90,8 +91,9 @@ TEST(MountTable, ALineNotOfTheFormIsSkipped) {
 }
 
 TEST(MountTable, TheTopmostMountGivesItsDevice) {
-  const std::string table = "30 1 8:2 / /srv/ath/volume rw - ext4 /dev/sda2 rw\n"
-                            "36 30 0:1234 / /srv/ath/volume rw shared:9 - fuse.ath ath:volume rw\n";
+  const std::string table =
+      "30 1 8:2 / /srv/ath/volume rw - ext4 /dev/sda2 rw\n"
+      "36 30 0:1234 / /srv/ath/volume rw shared:9 - fuse.ath ath:volume rw\n";
   const auto top = topmost_mount(table, "/srv/ath/volume");
   ASSERT_TRUE(top.has_value());
   EXPECT_EQ(top->type, kType);

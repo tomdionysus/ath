@@ -15,8 +15,6 @@
 // - A path covered by another filesystem is refused, and is left as it was.
 // - A stale mount of Ath's at the path is detached before mounting, when recovery is asked.
 
-#include "ath/adapters/fuse_session.h"
-
 #include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
@@ -40,6 +38,7 @@
 #include <string>
 #include <thread>
 
+#include "ath/adapters/fuse_session.h"
 #include "ath/fs/filesystem.h"
 #include "ath/mount/mount.h"
 #include "ath/mount/mount_table.h"
@@ -73,8 +72,9 @@ class FuseSessionTest : public ::testing::Test {
         strand(boost::asio::make_strand(io)),
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, fs::Limits{},
                    dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")),
-        mount(filesystem, strand, reach.port(), [] { return capacity_bytes; }, mount::Options{},
-              dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
+        mount(
+            filesystem, strand, reach.port(), [] { return capacity_bytes; }, mount::Options{},
+            dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
 
   void SetUp() override {
     if (!can_mount()) GTEST_SKIP() << "a real mount needs root and /dev/fuse";
@@ -110,8 +110,8 @@ class FuseSessionTest : public ::testing::Test {
   }
 
   adapters::FuseSession& started(adapters::FuseOptions with) {
-    session_ = std::make_unique<adapters::FuseSession>(mount, std::move(with), strand, [this] { ++lost; },
-                                                       dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+    session_ = std::make_unique<adapters::FuseSession>(
+        mount, std::move(with), strand, [this] { ++lost; }, dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
     const auto refused = session_->start();
     EXPECT_FALSE(refused.has_value()) << *refused;
     return *session_;
@@ -142,7 +142,7 @@ TEST_F(FuseSessionTest, TheFilesystemIsSeenThroughThePath) {
   started(options());
   EXPECT_EQ(state(), mount::MountState::ours);
 
-  struct stat root {};
+  struct stat root{};
   ASSERT_EQ(::stat(path.c_str(), &root), 0) << errno;
   EXPECT_TRUE(S_ISDIR(root.st_mode));
 
