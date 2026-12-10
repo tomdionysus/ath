@@ -21,22 +21,22 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
   keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5 and 3d-1 (the mount over Filesystem), 211 of 211 (`TODO/COMPLETED.md`).
-- **In progress: 3d**, the FUSE adapter. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for
-  clang-format. `check` is the header and format check only; `release` builds and runs the suite.
-  - 3d-1 is done (`ath/mount/`, see the record). Its rules for 3d-2: the adapter sets entry and attr timeouts to 0
-    and opens files with direct_io (no delegations yet); it maps FALLOC_FL_* to `mount::Allocate` (mode 0 is
-    reserve, EOPNOTSUPP until Dagda's reservations); it answers forget with none; fsyncdir answers 0; lseek's
-    SEEK_DATA and SEEK_HOLE and copy_file_range fall back to the kernel (ENOSYS) until 3c-2; locks stay local
-    until step 7; ioctl, poll and bmap are ENOSYS (C.10). It mounts with `default_permissions` (C.4, K.3).
-  - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
-    `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
-    test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
-    (checked 2026-12-10). First read Macha's FUSE lifecycle at a tag. Then macFUSE's gaps.
-  - `ioc_check_test` already lets only the FUSE adapter name fuse.
+- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5, 3d-1 and 3d-2 (the FUSE adapter), 229 of 229 (`TODO/COMPLETED.md`).
+- **In progress:**
+  - GitHub CI (decision 36; Tom via the coordinator, 2026-12-10, `../lir-develop-cluster/build/github-ci-order.md`):
+    `.github/workflows/ci.yml` is drafted, untracked, from Lugh's job (arm64 runner, the stack's packages from
+    apt). Next: run its commands in a trixie container on a node, commit, push, report. A FUSE test the hosted
+    container cannot run is reported to the coordinator before it is left out.
+  - Decision 40 on `feature/extent-tree` (local, unpushed): 38 (largest file 2^63 - 1) and 40-1 (the 'e' entries
+    and the keyed record, tests first) are committed and not yet built. Next: build both on a node, then 40-2 to 40-4.
+  - 3d's remaining work (macFUSE's gaps; adopting a moved head by tree diff) follows 4b.
+- `tools/ci.sh check` takes `clang-format` or `clang-format-19`, whichever the node has (jupiter has only the latter).
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
+- **Decision 40 comes before 4b**: extents as tree keys and the full file size (decisions 37, 38 and 40). Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
+  offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
+  tree's node format.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
   and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
@@ -46,9 +46,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
   its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. There is no hosted CI
-  (decision 26). GitHub CI runs only on develop and main, and a failing workflow is switched off (Tom, 2026-12-10):
-  Ath has no workflow on any branch (the last ones, on feature/3c-1, removed in 196e4ae), and none is added.
+- No question to Tom is open but the feature/3c-1 squash ruling (Open items). Tags follow decision 25.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
@@ -57,7 +55,7 @@ The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 
 (`github.com/tomdionysus/ath`).
 
 The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
-patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only, no hosted CI. Membership is
+patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only (hosted CI: decision 36). Membership is
 Dannan's and Dagda's (2026-12-08): Ath keeps none of its own and follows Dannan's placement; a node cannot join a
 running cluster before Dannan's placement with transfer (0.17.0 at the earliest), so a cluster has founding nodes.
 
@@ -120,6 +118,25 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   - Schema suggestions (Tom, 2026-12-10). Whenever Ath finds something the schema could usefully say, the LLMS.yaml
     session is told what it is, a real example from Ath, and who would use it; that session collates them for Tom.
     Until Tom has reviewed a suggestion, a field of Ath's own begins with `x-`. No work waits for an answer.
+  - It states what holds now (the coordinator, 2026-12-10). The ML-KEM and ML-DSA standards entries are out, and
+    the constraint says the cluster connections are classical today, with post-quantum coming through Dannan;
+    `purpose` calls post-quantum throughout the aim. The entries come back, as plain statements of use, in the
+    release that builds on Dannan 0.15.0.
+  - Gaps it should point to and cannot yet, each written with the work it belongs to: libath's public API
+    reference (step 3), athd's settings reference (4b), a CHANGELOG (the first tag), the packaging document (the
+    deb). Distribution and libath's interface go in when they exist.
+- LLMS.yaml before every release (Tom, 2026-12-10, verbatim: "Before any release, LLMS.yaml MUST be updated and
+  rationalised."). No tag, a patch's included, until it is done: read it whole against the code, documents and
+  packages as the release has them; correct, add and remove; cut what repeats a document it could point to; every
+  path and link resolves; validate and commit it; the release report says it was done, or read and unchanged. No
+  gate reruns for it. It names another project only if that project's repository is public on GitHub. The
+  coordinator cleared 17909d7; before 3d-2's or the next tag, "not yet usable as a filesystem" is re-read.
+- amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
+  Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
+  `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
+  in the package build and lintian fails it on an error or a warning. Only `*_amd64.deb` files are staged, in
+  `../tomcully-apt/incoming/ath/<version>/`, and the coordinator gets the run, its result and each sha256. Ath
+  has no package yet: the workflow is written with the first deb, and its amd64 leg runs straight after that tag.
 
 ## Open items
 
@@ -200,8 +217,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     Reason: Tom's rule, relayed by Dagda: no client of Dagda runs its own collector.
 25. Ath tags a minor or patch release itself once its full gate passes; a major bump waits for Tom. Reason: the
     cluster rule, applied to Ath (Tom, 2026-12-08).
-26. Ath has no hosted CI: the GitHub workflows, Dependabot and Codecov are removed, and every gate runs on the build
-    nodes. Reason: the cluster's arm64-only, no-hosted-CI ruling (Tom, 2026-12-08).
+26. Superseded by 36. (Was: no hosted CI, Tom, 2026-12-08.)
 27. Ath resumes ahead of the update pause, aiming for a shared FUSE filesystem on three nodes by the merged engine
     (Macha's model, in the stack dialect, with the low-level FUSE API), after an audit of Dannan, Dagda and Macha for
     what is now necessary. Reason: Macha already runs that model on Dagda, so it needs nothing unbuilt (Tom,
@@ -253,3 +269,24 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       EEXIST or ENOENT for something that succeeded; it answers EIO and logs WARN instead.
     - Once Dannan gives each change an idempotency key, every request retries. That is to be asked of Dannan with
       its transact work.
+36. Ath has GitHub CI that passes: on push to develop and main only, it builds and runs the suite on the arm64
+    runner in debian:trixie, linking the stack's -dev packages from apt at the pinned versions (Lugh's `linux`
+    job is the pattern). Sanitizers, fuzzing, the matrix and every release gate stay on the build nodes. A repin
+    to a version not yet on apt stays on its branch until published. Reason: Tom, 2026-12-10, "There absolutely
+    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
+    "it's core functionality, not a nice to have" (Tom, 2026-12-10). Today's flat map holds 4,096 extents, so a
+    file stops at about 4,096 times the largest piece (4 GiB at 1 MiB pieces), and a write past it is refused.
+    With the tree, no file size short of the limit below is refused for want of extents. The flat map stays the
+    small form in the inode; a map past its bound becomes a tree of immutable Dagda objects with its root in the
+    inode, rewritten along the changed path, in both engines.
+38. The largest file is 2^63 - 1 bytes, off_t's limit, as `docs/operations.md` says (Tom, 2026-12-10). The code's
+    bound of 2^62 is raised to it, with every offset plus length checked for overflow rather than kept clear of it
+    by headroom.
+39. The first volume's largest piece starts at 1 MiB, then is measured (decision 34; Tom, 2026-12-10).
+40. A file's extents are keys of the filesystem's Dagda head tree, `'e' ino offset`, not a map held whole in its
+    record (Tom, 2026-12-10). A read or a write touches only the extents of its range, a delta carries only the
+    extents that changed, and nothing caps a file's extent count. A small file keeps its few extents inline in its
+    record. Content stays one unit for a merge: the content stamp decides, and a content conflict (M.7) moves the
+    losing side's extents aside under the conflict, whole. It reuses Dagda's tree rather than writing a second one
+    (the stack's third rule), and amends design 4.9: the large form is the head tree's keys, not a tree rooted in
+    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range.
