@@ -33,22 +33,33 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
     test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
     (checked 2026-12-10). Then macFUSE's gaps.
-    **Under way on `feature/fuse`** (uncommitted at first): `mount::allocate_of_mode` and `rename_flag_of`
-    with tests (done); next `ath/mount/mount_table.{h,cpp}` (pure /proc/self/mountinfo parser: missing, ours
-    when the topmost mount at the path is type `fuse.ath`, other; octal unescape), its test and fuzz target
-    `mount_table` (add to ATH_FUZZ_TARGETS and FuzzSmoke); then the adapter. Macha (0.97.2 `src/fuse/`,
-    read from `../macha-release`, byte-identical to the tag; the hook blocks `git show` of code) teaches:
-    recover a stale mount only if ours (umount2 MNT_DETACH, then confirm it gone); fail closed by setting
-    FS_IMMUTABLE_FL on the covered directory (root) and warn of stray entries; stop by fuse_session_exit
-    then unmount, which wakes the blocked /dev/fuse reads; signals stay the node program's; a mount-table
-    watch ends the loop on a lost mount (Ath's waits on POLLPRI of /proc/self/mountinfo, no polling);
-    allow_other needs root or user_allow_other in /etc/fuse.conf. The adapter: FUSE_USE_VERSION 317,
-    low-level ops to Mount, `FuseReply` clears its interrupt func (fuse_req_interrupt_func(req, 0, 0))
-    before answering so an interrupt and the answer never race; options
-    `fsname=<name>,subtype=ath,default_permissions[,allow_other]`; init unsets WRITEBACK_CACHE, POSIX_ACL,
-    POSIX_LOCKS, FLOCK_LOCKS, DONT_MASK, sets ATOMIC_O_TRUNC, PARALLEL_DIROPS, READDIRPLUS, time_gran 1,
-    max_write = io_max; caller groups (fuse_req_getgroups) only for setattr; the loop and the watch on the
-    adapter's own threads; a lost mount is posted to the executor the root gives.
+    **Under way on `feature/fuse`**: committed 6888079 (allocate_of_mode, rename_flag_of, decision 36).
+    Written, not yet built: `ath/mount/mount_table.{h,cpp}` (topmost_mount with its device, mount_state,
+    unescape), its test, fuzz target `mount_table` (in ATH_FUZZ_TARGETS, FuzzSmoke checks merged_format and
+    mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops). Next, in
+    order: CMake (`adapters/fuse_session.cpp` and `mount/mount_table.cpp` into the lib, libfuse3 through
+    pkg-config, Linux only); add fuse_session.cpp to `kAdapters` in `ath/test/ioc_check_test.cpp`; build and
+    fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
+    a fake Filesystem or the cluster of one); format; gate check then release; merge to develop; push origin
+    then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
+    The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
+    - Before mounting: a stale mount of Ath's at the path is detached (umount2 MNT_DETACH) and confirmed gone
+      if recover_stale; another filesystem at the path is refused; allow_other needs root or
+      user_allow_other.
+    - fail_closed (root only, else WARN): FS_IMMUTABLE_FL on the covered directory, stray entries warned of;
+      a clean stop gives the flags back, a lost or covered mount leaves it immutable.
+    - The loop (fuse_session_loop_mt, clone_fd, max and idle threads) and the watch (POLLPRI on
+      /proc/self/mountinfo plus a wake pipe, no polling) run on the adapter's threads. Gone: the dead channel
+      ends the loop. Covered by another filesystem: never unmount the path; end the connection through
+      fusectl (`/sys/fs/fuse/connections/<major<<20|minor>/abort`, device read from mountinfo after mount).
+      A loop that ends unasked posts `lost` once to the root's executor.
+    - stop(): fuse_session_exit, then unmount only if ours at the top (else abort the connection), wake and
+      join the watch and the loop. Replies hold the session (shared Live), so a late answer goes to a closed
+      channel, never freed memory; a reply dropped unanswered answers EIO.
+    - FUSE_USE_VERSION 317; options `fsname=<name>,subtype=ath,default_permissions[,allow_other]`; init
+      unsets WRITEBACK_CACHE, POSIX_ACL, POSIX_LOCKS, FLOCK_LOCKS, DONT_MASK and sets ATOMIC_O_TRUNC,
+      PARALLEL_DIROPS, READDIRPLUS, time_gran 1, max_write; timeouts 0, direct_io for files; FuseReply takes
+      back its interrupt function before answering; groups only for setattr; unserved ops answer ENOSYS.
   - After 3d-2 reaches develop, put GitHub CI back (Tom via the coordinator, 2026-12-10,
     `../lir-develop-cluster/build/github-ci-order.md`): build and test on the arm64 runner with the stack's
     packages from apt, copied from Lugh's job, in an ordinary commit; a test needing FUSE that the hosted
