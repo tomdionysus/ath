@@ -47,7 +47,12 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     - Left to the kernel's fallback until 3c-2 exposes extents: lseek's SEEK_DATA and SEEK_HOLE, and
       copy_file_range (ENOSYS). Locks are local (no lock ops) until step 7. ioctl, poll and bmap are ENOSYS (C.10).
     - statfs adds an injected capacity function to the engine's usage (F.1).
-    - Worked out since (2026-12-10, nothing written yet). Files: `ath/mount/{reply.h,errno.h,errno.cpp,
+    - **Written, not yet compiled or gated** (branch `feature/mount`): `ath/mount/{reply.h,errno.*,mount.*}`,
+      Filesystem::hold and let_go, `ath/test/fakes/mount_fakes.h` (ReplyFake, ReachFake), and
+      `ath/test/mount_mount_test.cpp` (24 tests). Next: claim cores, run `tools/ci.sh check` then `release`
+      (target 211 of 211), fix, merge to develop, and push to origin then forge. Then 3d-2.
+    - Open question for Tom (ask with AskUserQuestion): the retry policy below, recommendation as written.
+    - The design (2026-12-10). Files: `ath/mount/{reply.h,errno.h,errno.cpp,
       mount.h,mount.cpp}`, `ath/test/fakes/mount_fakes.h` (ReplyFake), `ath/test/mount_mount_test.cpp`.
       - Each request is a `Pending`: reply, caller, answered and waiting flags, and a retry closure that holds
         only a weak pointer. Its destructor lowers the in-flight count, which is atomic and checked at admission.

@@ -1,0 +1,459 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The mount (ath/mount/mount.h), from docs/operations.md and design 4.12:
+//
+// - Every refusal reaches the kernel as its errno; the map is total and one-to-one (ENFILE, EBADF).
+// - N.1, N.3, K.9: an entry answered raises the inode's lookup count and the session holds the inode
+//   while the count is above 0; forget lowers it, and a file with no names is freed when the last
+//   count goes.
+// - L.3: readdirplus raises the count of every entry it sent, except "." and "..".
+// - X.4: an extended attribute or a listing asked with size 0 answers its length; a short buffer
+//   answers ERANGE.
+// - C.5: an interrupt while a request waits answers EINTR.
+// - C.7, decision 8: a request the engine did not decide waits for the cluster and is tried again,
+//   or, on a mount set not to wait, answers EIO; a change that timed out is not tried again.
+// - C.8: past the in-flight bound a request answers EAGAIN at once.
+// - Files: create, write, read, flush and release through the mount; a handle refuses an access it
+//   was not opened for (EBADF); fallocate punches, zeroes and refuses a reservation (EOPNOTSUPP).
+// - Every request is answered exactly once.
+
+#include <fcntl.h>
+#include <gtest/gtest.h>
+#include <sys/stat.h>
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/strand.hpp>
+#include <cerrno>
+#include <limits>
+#include <memory>
+#include <set>
+#include <string>
+
+#include "ath/fs/filesystem.h"
+#include "ath/mount/errno.h"
+#include "ath/mount/mount.h"
+#include "ath/test/fakes/data_fakes.h"
+#include "ath/test/fakes/fs_fakes.h"
+#include "ath/test/fakes/meta_fakes.h"
+#include "ath/test/fakes/mount_fakes.h"
+
+namespace ath::test {
+namespace {
+
+using dannan::contract::Fault;
+using meta::Error;
+using meta::root_ino;
+using Kind = ReplyFake::Kind;
+
+constexpr meta::SessionId session = 7;
+const meta::Caller alice{1000, 100, {}};
+constexpr uint64_t capacity_bytes = uint64_t{1} << 30;
+
+data::Bytes text(const std::string& value) { return data::Bytes(value.begin(), value.end()); }
+
+class MountTest : public ::testing::Test {
+ protected:
+  explicit MountTest(mount::Options options = mount::Options{})
+      : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
+        cutter(1024),
+        strand(boost::asio::make_strand(io)),
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, fs::Limits{},
+                   dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")),
+        mount(filesystem, strand, reach.port(), [] { return capacity_bytes; }, options,
+              dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
+
+  void run() {
+    io.restart();
+    io.run();
+  }
+
+  // Runs `call` with a fresh reply until nothing is left to do, and checks it was answered once.
+  template <typename Call>
+  std::shared_ptr<ReplyFake> ask(Call call, size_t fits = std::numeric_limits<size_t>::max()) {
+    auto reply = std::make_shared<ReplyFake>(fits);
+    call(reply);
+    run();
+    EXPECT_EQ(reply->answers, 1) << "answered other than once";
+    return reply;
+  }
+
+  meta::Ino made(const std::string& name, meta::Type type = meta::Type::regular, meta::Ino parent = root_ino) {
+    const auto reply = ask([&](auto r) { mount.make(parent, name, meta::NewNode{type, 0755, 0, {}}, alice, r); });
+    EXPECT_EQ(reply->kind, Kind::entry);
+    return reply->attributes.ino;
+  }
+
+  boost::asio::io_context io;
+  WallFake wall;
+  TimeFake time;
+  MetadataFake metadata;
+  PieceStoreFake pieces;
+  HashFake hash;
+  CutterFake cutter;
+  StagePinsFake pins;
+  ReachFake reach;
+  dannan::contract::Executor strand;
+  fs::Filesystem filesystem;
+  mount::Mount mount;
+};
+
+mount::Options not_waiting() {
+  mount::Options options;
+  options.wait_for_cluster = false;
+  return options;
+}
+
+mount::Options one_at_a_time() {
+  mount::Options options;
+  options.in_flight = 1;
+  return options;
+}
+
+class MountNotWaitingTest : public MountTest {
+ protected:
+  MountNotWaitingTest() : MountTest(not_waiting()) {}
+};
+
+class MountBoundTest : public MountTest {
+ protected:
+  MountBoundTest() : MountTest(one_at_a_time()) {}
+};
+
+TEST(MountErrno, EveryRefusalHasItsOwnErrno) {
+  std::set<int> seen;
+  for (int i = static_cast<int>(Error::no_entry); i <= static_cast<int>(Error::bad_handle); ++i) {
+    const int number = mount::errno_of(static_cast<Error>(i));
+    EXPECT_NE(number, 0) << meta::error_name(static_cast<Error>(i));
+    EXPECT_NE(number, EIO) << meta::error_name(static_cast<Error>(i));
+    EXPECT_TRUE(seen.insert(number).second) << "two refusals share " << number;
+  }
+  EXPECT_EQ(mount::errno_of(Error::no_entry), ENOENT);
+  EXPECT_EQ(mount::errno_of(Error::too_many_files), ENFILE);
+  EXPECT_EQ(mount::errno_of(Error::bad_handle), EBADF);
+  EXPECT_EQ(mount::errno_of(Error::stale), ESTALE);
+  EXPECT_EQ(mount::errno_of(Error::none), EIO);
+}
+
+TEST(MountMode, TypesComeFromTheModesFileType) {
+  EXPECT_EQ(mount::type_of_mode(S_IFREG | 0644), meta::Type::regular);
+  EXPECT_EQ(mount::type_of_mode(S_IFDIR | 0755), meta::Type::directory);
+  EXPECT_EQ(mount::type_of_mode(S_IFLNK | 0777), meta::Type::symlink);
+  EXPECT_EQ(mount::type_of_mode(S_IFIFO), meta::Type::fifo);
+  EXPECT_EQ(mount::type_of_mode(S_IFSOCK), meta::Type::socket);
+  EXPECT_EQ(mount::type_of_mode(S_IFCHR), meta::Type::char_device);
+  EXPECT_EQ(mount::type_of_mode(S_IFBLK), meta::Type::block_device);
+  EXPECT_FALSE(mount::type_of_mode(0644).has_value());
+}
+
+TEST_F(MountTest, AnEntryRaisesTheLookupCountAndHoldsTheInode) {  // N.1, N.3
+  const meta::Ino ino = made("f");
+  EXPECT_EQ(mount.lookups(ino), 1u);
+  EXPECT_TRUE(mount.held(ino));
+  const auto again = ask([&](auto r) { mount.lookup(root_ino, "f", r); });
+  ASSERT_EQ(again->kind, Kind::entry);
+  EXPECT_EQ(again->attributes.ino, ino);
+  EXPECT_EQ(mount.lookups(ino), 2u);
+  mount.forget(ino, 1);
+  run();
+  EXPECT_EQ(mount.lookups(ino), 1u);
+  EXPECT_TRUE(mount.held(ino));
+  mount.forget(ino, 1);
+  run();
+  EXPECT_EQ(mount.lookups(ino), 0u);
+  EXPECT_FALSE(mount.held(ino));
+}
+
+TEST_F(MountTest, AFileWithNoNamesGoesWithTheLastLookup) {  // K.9
+  const meta::Ino ino = made("f");
+  const auto removed = ask([&](auto r) { mount.unlink(root_ino, "f", alice, r); });
+  ASSERT_EQ(removed->kind, Kind::error);
+  EXPECT_EQ(removed->errnum, 0);
+  EXPECT_TRUE(metadata.space().has(ino));
+  const auto attr = ask([&](auto r) { mount.getattr(ino, r); });
+  EXPECT_EQ(attr->kind, Kind::attr);
+  mount.forget(ino, 1);
+  run();
+  EXPECT_FALSE(metadata.space().has(ino));
+}
+
+TEST_F(MountTest, ARefusalReachesTheKernelAsItsErrno) {
+  const auto missing = ask([&](auto r) { mount.lookup(root_ino, "nothing", r); });
+  ASSERT_EQ(missing->kind, Kind::error);
+  EXPECT_EQ(missing->errnum, ENOENT);
+  made("d", meta::Type::directory);
+  const auto twice = ask([&](auto r) { mount.make(root_ino, "d", meta::NewNode{meta::Type::directory, 0755, 0, {}}, alice, r); });
+  ASSERT_EQ(twice->kind, Kind::error);
+  EXPECT_EQ(twice->errnum, EEXIST);
+}
+
+TEST_F(MountTest, ReaddirplusCountsEveryEntryButDotAndDotDot) {  // L.3
+  const meta::Ino a = made("a");
+  const meta::Ino b = made("b");
+  mount.forget(a, 1);
+  mount.forget(b, 1);
+  run();
+  const auto listing = ask([&](auto r) { mount.readdir(root_ino, 0, 4096, true, r); });
+  ASSERT_EQ(listing->kind, Kind::directory);
+  EXPECT_TRUE(listing->plus);
+  ASSERT_EQ(listing->listed.size(), 4u);
+  EXPECT_EQ(listing->listed[0].name, ".");
+  EXPECT_EQ(listing->listed[1].name, "..");
+  EXPECT_EQ(mount.lookups(root_ino), 0u);
+  EXPECT_EQ(mount.lookups(a), 1u);
+  EXPECT_EQ(mount.lookups(b), 1u);
+  EXPECT_TRUE(mount.held(a));
+}
+
+TEST_F(MountTest, OnlyTheEntriesThatFitAreCountedAndTheListingResumesAfterThem) {  // L.1, L.3
+  const meta::Ino a = made("a");
+  const meta::Ino b = made("b");
+  mount.forget(a, 1);
+  mount.forget(b, 1);
+  run();
+  const auto first = ask([&](auto r) { mount.readdir(root_ino, 0, 4096, true, r); }, 3);
+  ASSERT_EQ(first->listed.size(), 3u);
+  const meta::DirEntry last = first->listed[2];
+  EXPECT_EQ(mount.lookups(last.attr.ino), 1u);
+  const meta::Ino other = last.attr.ino == a ? b : a;
+  EXPECT_EQ(mount.lookups(other), 0u);
+  const auto rest = ask([&](auto r) { mount.readdir(root_ino, last.cookie, 4096, false, r); });
+  ASSERT_EQ(rest->listed.size(), 1u);
+  EXPECT_EQ(rest->listed[0].attr.ino, other);
+  EXPECT_EQ(mount.lookups(other), 0u);
+}
+
+TEST_F(MountTest, AnAttributeAskedWithSizeZeroAnswersItsLength) {  // X.4
+  const meta::Ino ino = made("f");
+  const auto set = ask([&](auto r) { mount.setxattr(ino, "user.colour", text("blue"), meta::XattrFlag::either, alice, r); });
+  ASSERT_EQ(set->errnum, 0);
+  const auto size = ask([&](auto r) { mount.getxattr(ino, "user.colour", 0, alice, r); });
+  ASSERT_EQ(size->kind, Kind::xattr_size);
+  EXPECT_EQ(size->size, 4u);
+  const auto short_buffer = ask([&](auto r) { mount.getxattr(ino, "user.colour", 3, alice, r); });
+  ASSERT_EQ(short_buffer->kind, Kind::error);
+  EXPECT_EQ(short_buffer->errnum, ERANGE);
+  const auto value = ask([&](auto r) { mount.getxattr(ino, "user.colour", 4, alice, r); });
+  ASSERT_EQ(value->kind, Kind::data);
+  EXPECT_EQ(value->bytes, text("blue"));
+}
+
+TEST_F(MountTest, AListingOfAttributesIsNulSeparatedAndSizedAsOne) {  // X.4
+  const meta::Ino ino = made("f");
+  ask([&](auto r) { mount.setxattr(ino, "user.a", text("1"), meta::XattrFlag::either, alice, r); });
+  ask([&](auto r) { mount.setxattr(ino, "user.bb", text("2"), meta::XattrFlag::either, alice, r); });
+  const auto size = ask([&](auto r) { mount.listxattr(ino, 0, alice, r); });
+  ASSERT_EQ(size->kind, Kind::xattr_size);
+  EXPECT_EQ(size->size, 15u);
+  const auto names = ask([&](auto r) { mount.listxattr(ino, 15, alice, r); });
+  ASSERT_EQ(names->kind, Kind::data);
+  EXPECT_EQ(names->bytes, data::Bytes({'u', 's', 'e', 'r', '.', 'a', 0, 'u', 's', 'e', 'r', '.', 'b', 'b', 0}));
+  const auto short_buffer = ask([&](auto r) { mount.listxattr(ino, 14, alice, r); });
+  EXPECT_EQ(short_buffer->errnum, ERANGE);
+}
+
+TEST_F(MountTest, ARequestTheEngineDidNotDecideWaitsForTheCluster) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  run();
+  EXPECT_EQ(reply->answers, 0);
+  EXPECT_EQ(mount.waiting(), 1u);
+  EXPECT_EQ(reach.subscriptions(), 1u);
+  reach.reach();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->kind, Kind::attr);
+  EXPECT_EQ(mount.waiting(), 0u);
+  EXPECT_EQ(mount.in_flight(), 0u);
+}
+
+TEST_F(MountTest, OneSubscriptionServesEveryWaitingRequest) {  // C.7, bounded work
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable, 3);
+  std::vector<std::shared_ptr<ReplyFake>> replies;
+  for (int i = 0; i < 3; ++i) {
+    replies.push_back(std::make_shared<ReplyFake>());
+    mount.getattr(ino, replies.back());
+  }
+  run();
+  EXPECT_EQ(mount.waiting(), 3u);
+  EXPECT_EQ(reach.subscriptions(), 1u);
+  reach.reach();
+  run();
+  for (const auto& reply : replies) EXPECT_EQ(reply->kind, Kind::attr);
+}
+
+TEST_F(MountTest, AnInterruptWhileWaitingAnswersEintr) {  // C.5
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  run();
+  ASSERT_EQ(mount.waiting(), 1u);
+  reply->interrupt();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EINTR);
+  EXPECT_EQ(mount.waiting(), 0u);
+  EXPECT_EQ(mount.in_flight(), 0u);
+  reach.reach();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+}
+
+TEST_F(MountTest, AChangeThatTimedOutIsNotTriedAgain) {  // C.5: it may have committed
+  metadata.fail_next(Fault::timed_out);
+  const auto reply = ask([&](auto r) { mount.make(root_ino, "d", meta::NewNode{meta::Type::directory, 0755, 0, {}}, alice, r); });
+  EXPECT_EQ(reply->errnum, EIO);
+  EXPECT_EQ(mount.waiting(), 0u);
+}
+
+TEST_F(MountTest, AReadThatTimedOutIsTriedAgain) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::timed_out);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  run();
+  EXPECT_EQ(mount.waiting(), 1u);
+  reach.reach();
+  run();
+  EXPECT_EQ(reply->kind, Kind::attr);
+}
+
+TEST_F(MountNotWaitingTest, AMountSetNotToWaitAnswersEio) {  // C.7, decision 8
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  const auto reply = ask([&](auto r) { mount.getattr(ino, r); });
+  EXPECT_EQ(reply->errnum, EIO);
+  EXPECT_EQ(mount.waiting(), 0u);
+}
+
+TEST_F(MountBoundTest, PastTheBoundARequestAnswersEagainAtOnce) {  // C.8
+  metadata.hold_answers(true);
+  auto first = std::make_shared<ReplyFake>();
+  mount.getattr(root_ino, first);
+  auto second = std::make_shared<ReplyFake>();
+  mount.getattr(root_ino, second);
+  EXPECT_EQ(second->answers, 1);
+  EXPECT_EQ(second->errnum, EAGAIN);
+  run();
+  EXPECT_EQ(first->answers, 0);
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(first->kind, Kind::attr);
+  EXPECT_EQ(mount.in_flight(), 0u);
+  const auto third = ask([&](auto r) { mount.getattr(root_ino, r); });
+  EXPECT_EQ(third->kind, Kind::attr);
+}
+
+TEST_F(MountTest, StopAnswersEveryWaitingRequestAndRefusesLaterOnes) {
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  run();
+  ASSERT_EQ(mount.waiting(), 1u);
+  mount.stop();
+  run();
+  EXPECT_EQ(reply->errnum, EIO);
+  const auto later = ask([&](auto r) { mount.getattr(ino, r); });
+  EXPECT_EQ(later->errnum, EIO);
+}
+
+TEST_F(MountTest, AFileIsCreatedWrittenReadAndReleased) {  // D.1, D.11, K.1
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  ASSERT_EQ(created->kind, Kind::create);
+  const meta::Ino ino = created->attributes.ino;
+  const fs::Handle handle = created->handle;
+  EXPECT_EQ(mount.lookups(ino), 1u);
+  const auto wrote = ask([&](auto r) { mount.write(handle, 0, text("hello"), r); });
+  ASSERT_EQ(wrote->kind, Kind::written);
+  EXPECT_EQ(wrote->count, 5u);
+  const auto got = ask([&](auto r) { mount.read(handle, 0, 100, r); });
+  ASSERT_EQ(got->kind, Kind::data);
+  EXPECT_EQ(got->bytes, text("hello"));
+  const auto flushed = ask([&](auto r) { mount.flush(handle, r); });
+  EXPECT_EQ(flushed->errnum, 0);
+  EXPECT_EQ(metadata.space().extents(ino).value.size(), 5u);
+  const auto released = ask([&](auto r) { mount.release(handle, r); });
+  EXPECT_EQ(released->errnum, 0);
+}
+
+TEST_F(MountTest, AHandleRefusesAnAccessItWasNotOpenedFor) {  // EBADF
+  const meta::Ino ino = made("f");
+  const auto opened = ask([&](auto r) { mount.open(ino, O_RDONLY, alice, r); });
+  ASSERT_EQ(opened->kind, Kind::open);
+  const auto wrote = ask([&](auto r) { mount.write(opened->handle, 0, text("x"), r); });
+  EXPECT_EQ(wrote->errnum, EBADF);
+  const auto read = ask([&](auto r) { mount.read(opened->handle, 0, 10, r); });
+  EXPECT_EQ(read->kind, Kind::data);
+}
+
+TEST_F(MountTest, OpenWithTruncEmptiesTheFile) {  // D.7
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_WRONLY, alice, r); });
+  ask([&](auto r) { mount.write(created->handle, 0, text("hello"), r); });
+  ask([&](auto r) { mount.release(created->handle, r); });
+  const auto opened = ask([&](auto r) { mount.open(created->attributes.ino, O_WRONLY | O_TRUNC, alice, r); });
+  ASSERT_EQ(opened->kind, Kind::open);
+  const auto attr = ask([&](auto r) { mount.getattr(created->attributes.ino, r); });
+  EXPECT_EQ(attr->attributes.size, 0u);
+}
+
+TEST_F(MountTest, FallocatePunchesZeroesAndRefusesAReservation) {  // D.9, decision 17
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  const meta::Ino ino = created->attributes.ino;
+  ask([&](auto r) { mount.write(created->handle, 0, text("abcdefgh"), r); });
+  const auto punched = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::punch, 2, 3, alice, r); });
+  EXPECT_EQ(punched->errnum, 0);
+  const auto got = ask([&](auto r) { mount.read(created->handle, 0, 100, r); });
+  EXPECT_EQ(got->bytes, data::Bytes({'a', 'b', 0, 0, 0, 'f', 'g', 'h'}));
+  const auto kept = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::zero_keep_size, 6, 10, alice, r); });
+  EXPECT_EQ(kept->errnum, 0);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->attributes.size, 8u);
+  const auto zeroed = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::zero, 6, 10, alice, r); });
+  EXPECT_EQ(zeroed->errnum, 0);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->attributes.size, 16u);
+  const auto reserved = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::reserve, 0, 100, alice, r); });
+  EXPECT_EQ(reserved->errnum, EOPNOTSUPP);
+  const auto empty = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::punch, 0, 0, alice, r); });
+  EXPECT_EQ(empty->errnum, EINVAL);
+}
+
+TEST_F(MountTest, OpendirTakesDirectoriesOnly) {
+  const meta::Ino file = made("f");
+  const auto refused = ask([&](auto r) { mount.opendir(file, r); });
+  EXPECT_EQ(refused->errnum, ENOTDIR);
+  const auto opened = ask([&](auto r) { mount.opendir(root_ino, r); });
+  EXPECT_EQ(opened->kind, Kind::open);
+  const auto closed = ask([&](auto r) { mount.directory_done(r); });
+  EXPECT_EQ(closed->errnum, 0);
+}
+
+TEST_F(MountTest, StatfsReportsTheCapacityBesideTheUsage) {  // F.1
+  made("f");
+  const auto usage = ask([&](auto r) { mount.statfs(r); });
+  ASSERT_EQ(usage->kind, Kind::usage);
+  EXPECT_EQ(usage->stat.block_size, 4096u);
+  EXPECT_EQ(usage->stat.blocks, capacity_bytes / 4096);
+  EXPECT_LE(usage->stat.blocks_free, usage->stat.blocks);
+  EXPECT_GE(usage->stat.files, 2u);
+  EXPECT_EQ(usage->stat.max_name, meta::name_max);
+}
+
+TEST_F(MountTest, ASymlinkReadsBackItsTarget) {  // N.4, K.6
+  const auto made_link = ask([&](auto r) { mount.make(root_ino, "l", meta::NewNode{meta::Type::symlink, 0777, 0, "target/path"}, alice, r); });
+  ASSERT_EQ(made_link->kind, Kind::entry);
+  const auto target = ask([&](auto r) { mount.readlink(made_link->attributes.ino, r); });
+  ASSERT_EQ(target->kind, Kind::link_target);
+  EXPECT_EQ(target->target, "target/path");
+}
+
+}  // namespace
+}  // namespace ath::test
