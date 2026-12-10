@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## Branches cleaned (2026-12-10, the branches order)
+
+- Compared GitHub and the forge: develop matched (429ab37); feature/3c-1 (196e4ae) was missing on the forge and was
+  pushed there by name. No tags or pull requests on GitHub.
+- Deleted locally: feature/mount at f13e057, an ancestor of develop on both servers, never pushed.
+- Kept: feature/3c-1 (196e4ae): 42f49da is in develop as a patch-equal commit, but its tip, which removes the old
+  hosted CI workflows, is not an ancestor; it is reported to the coordinator, not deleted. feature/fuse and
+  feature/extent-tree hold unmerged work.
+
 ## Step 3d-1: the mount over Filesystem (2026-12-10)
 
 - `ath/mount/`: `mount::Mount` takes each kernel request as values and a `Reply` port (`reply.h`), and answers it
