@@ -323,6 +323,14 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     bound of 2^62 is raised to it, with every offset plus length checked for overflow rather than kept clear of it
     by headroom.
 39. The first volume's largest piece starts at 1 MiB, then is measured (decision 34; Tom, 2026-12-10).
+    Dagda's answer (2026-12-10, from reading its develop, nothing run): `extent_size` of 1 MiB per node is
+    supported; every node must be set the same, which Dagda does not yet check (a node refuses a larger DATA
+    object with 413 too_large, so a mismatched node silently holds fewer copies); lowering it under existing data
+    is untested, so the volume's cluster starts at 1 MiB and is never changed under data; not gated at 1 MiB; G1
+    has no design and is not to be relied on (Dagda proposes the writer names the piece size, up to the node's
+    extent size, recorded in the manifest). Each read in flight reserves a whole extent. So athd's config sets one
+    extent size for the cluster, refuses to start when it differs from what the volume was founded with, and the
+    measurements, with the piece sizes tried, go to Dagda.
 40. A file's extents are keys of the filesystem's Dagda head tree, `'e' ino offset`, not a map held whole in its
     record (Tom, 2026-12-10). A read or a write touches only the extents of its range, a delta carries only the
     extents that changed, and nothing caps a file's extent count. A small file keeps its few extents inline in its
