@@ -36,10 +36,9 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     **Under way on `feature/fuse`**: committed 6888079 (allocate_of_mode, rename_flag_of, decision 36).
     Written, not yet built: `ath/mount/mount_table.{h,cpp}` (topmost_mount with its device, mount_state,
     unescape), its test, fuzz target `mount_table` (in ATH_FUZZ_TARGETS, FuzzSmoke checks merged_format and
-    mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops). Next, in
-    order: CMake (`adapters/fuse_session.cpp` and `mount/mount_table.cpp` into the lib, libfuse3 through
-    pkg-config, Linux only); add fuse_session.cpp to `kAdapters` in `ath/test/ioc_check_test.cpp`; build and
-    fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
+    mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops), wired into
+    the lib (libfuse3 >= 3.17 through pkg-config, Linux only) and exempt in `kAdapters`. Waiting in the claim
+    queue for 2 cores. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
     a fake Filesystem or the cluster of one); format; gate check then release; merge to develop; push origin
     then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
     The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
