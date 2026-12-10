@@ -275,3 +275,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     collection (no record, so no reader sees them); a conflict set-aside builds the loser's extents into a child
     object (tree nodes, not delta changes); a commit is bounded at 65,536 changes and 32 MiB (Dagda's advice: a
     message is at most 128 MiB, and a larger delta may fail only at the send, which Dagda is checking).
+    An erase against a concurrent write is decided by Ath's merge, whole-file by content stamp (M.7), not per key;
+    Dagda's fold shows the erase as a change. The fold and the collector still grow with the erased span, outside
+    the commit. An unlinked file's leftover 'e' keys hold their pieces until erased, so their collection is prompt.
