@@ -29,6 +29,10 @@ add_executable(ath_tests
 foreach(format ${ATH_FUZZ_TARGETS})
   target_sources(ath_tests PRIVATE ../fuzz/${format}_fuzz.cpp)
 endforeach()
+# The FUSE adapter, mounted for real where it is built (Linux); skipped without root and /dev/fuse.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(ath_tests PRIVATE adapters_fuse_session_test.cpp)
+endif()
 target_link_libraries(ath_tests PRIVATE ath dannan::testing dagda::test_fixtures GTest::gtest_main ath_warnings)
 # The process tests run the real daemon.
 add_dependencies(ath_tests athd)

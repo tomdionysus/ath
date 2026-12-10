@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ath::mount {
 
@@ -32,15 +33,19 @@ enum class MountState : uint8_t {
   other,
 };
 
-// The topmost mount at a path.
+// One mount at a path.
 struct MountEntry {
   // The filesystem type, unescaped: "fuse.ath", "ext4".
   std::string type;
   // The device of its superblock, as major:minor gives it.
   uint32_t major = 0;
   uint32_t minor = 0;
+
+  bool operator==(const MountEntry&) const = default;
 };
 
+// Every mount at `path` in `table`, bottom first.
+std::vector<MountEntry> mounts_at(std::string_view table, std::string_view path);
 // The topmost mount at `path` in `table`, or none when nothing is mounted there.
 std::optional<MountEntry> topmost_mount(std::string_view table, std::string_view path);
 // The state of `path` in `table`, where Ath's mounts have filesystem type `type` ("fuse.ath").

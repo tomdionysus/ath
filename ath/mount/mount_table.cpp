@@ -8,6 +8,7 @@
 #include "ath/mount/mount_table.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace ath::mount {
@@ -63,8 +64,8 @@ std::string unescape_mount_field(std::string_view field) {
   return out;
 }
 
-std::optional<MountEntry> topmost_mount(std::string_view table, std::string_view path) {
-  std::optional<MountEntry> top;
+std::vector<MountEntry> mounts_at(std::string_view table, std::string_view path) {
+  std::vector<MountEntry> out;
   size_t at = 0;
   while (at < table.size()) {
     const size_t end = std::min(table.find('\n', at), table.size());
@@ -86,9 +87,15 @@ std::optional<MountEntry> topmost_mount(std::string_view table, std::string_view
     const auto minor = number_of(device.substr(colon + 1));
     if (!major || !minor) continue;
     if (unescape_mount_field(fields[point_field]) != path) continue;
-    top = MountEntry{unescape_mount_field(fields[separator + 1]), *major, *minor};
+    out.push_back(MountEntry{unescape_mount_field(fields[separator + 1]), *major, *minor});
   }
-  return top;
+  return out;
+}
+
+std::optional<MountEntry> topmost_mount(std::string_view table, std::string_view path) {
+  auto all = mounts_at(table, path);
+  if (all.empty()) return std::nullopt;
+  return std::move(all.back());
 }
 
 MountState mount_state(std::string_view table, std::string_view path, std::string_view type) {
