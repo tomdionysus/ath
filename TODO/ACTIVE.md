@@ -31,7 +31,8 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     until step 7; ioctl, poll and bmap are ENOSYS (C.10). It mounts with `default_permissions` (C.4, K.3).
   - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
     `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
-    test on a build node (needs `/dev/fuse` and libfuse3-dev there; check before 3d-2). Then macFUSE's gaps.
+    test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
+    (checked 2026-12-10). First read Macha's FUSE lifecycle at a tag. Then macFUSE's gaps.
   - `ioc_check_test` already lets only the FUSE adapter name fuse.
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
