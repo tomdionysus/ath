@@ -19,9 +19,10 @@ In progress:
    `claim-board wait --any --cores 2` is queued for it. Then commit on develop, push both, report to the coordinator
    (a FUSE test the hosted container cannot run is reported before it is left out).
 3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
-   before 4b. Committed, not yet built: 38 (775ea71), 40-1 (20b651c: `ExtentEntry`, Item's fifth alternative, tag 5,
-   key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed`, tree form `extents_keyed` 3 and a flat byte; valid_key,
-   valid_entry, record_fault, shape, references; tests in `merged_format_test.cpp`), fuzz seeds (509c3c2). Next:
+   before 4b. Committed, not yet built: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
+   alternative, tag 5, key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed` and
+   `stored`, tree form `extents_keyed` 3 and a flat byte; valid_key, valid_entry, record_fault, shape, references;
+   tests in `merged_format_test.cpp`); fuzz seeds (509c3c2). Next:
    build both on a node; then, each red first:
    - 40-2, the edit: write, punch and extents read and change only their range's keys, turning a record keyed past
      the inline bound; truncate up is the size alone, down erases the range (on the fake's range erase, decision
