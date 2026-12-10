@@ -107,8 +107,15 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   - Detail (Tom, 2026-12-10): Ath is a core project, so its LLMS.yaml is detailed. It covers every integration
     route, public interface, package, dependency, component and document, and every outside standard with an
     honest conformance note: where Ath departs from POSIX, it says so. Real limits and non-goals are included.
-    The detail is in coverage, not long prose, and each claim is taken from the code and documents (the order's
-    "How detailed"). The coordinator gets the file's path before the tag.
+    Each claim is taken from the code and documents. The coordinator gets the file's path before the tag.
+  - It refers, it does not contain (Tom, 2026-12-10; the order's "It refers, it does not contain" and "How
+    detailed"). The file has a standard maximum size, figure to come; as a guide, Lir's is 373 lines and 15 kB.
+    - One `interfaces` entry per contract someone builds against: libath's API, the client protocol, the athd
+      and ath command lines, and the FUSE mount. Never one per class, function or setting. Its `specification`
+      points to the document or header that lists the members.
+    - A conformance note is one sentence pointing to the full table (POSIX's: `docs/operations.md`).
+    - Components are the major parts only.
+    - A document the file should point to but that does not exist goes in this plan as a gap, never into the file.
   - Schema suggestions (Tom, 2026-12-10). Whenever Ath finds something the schema could usefully say, the LLMS.yaml
     session is told what it is, a real example from Ath, and who would use it; that session collates them for Tom.
     Until Tom has reviewed a suggestion, a field of Ath's own begins with `x-`. No work waits for an answer.
