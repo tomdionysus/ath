@@ -10,8 +10,8 @@
 //   prefixes as policy, which no ordinary commit moves, and each prefix's counter, which only rises;
 // - decision 30: one record per file under its inode number, a name index under (parent, name), a
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
-// - decision 40: a keyed file holds its size and stored byte count alone, and each extent is an entry under (inode, offset),
-//   ordered by offset within the file, naming its piece; the largest file is 2^63 - 1 bytes;
+// - decision 40: a keyed file holds its size and stored byte count alone, and each extent is an entry under (inode, end),
+//   ordered within the file, naming its piece; the largest file is 2^63 - 1 bytes;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
 // - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
@@ -568,54 +568,57 @@ ExtentEntry entry(uint8_t tag, uint64_t length, uint64_t piece_offset = 0, uint6
   return ExtentEntry{length, piece_offset, piece(tag, piece_size == 0 ? piece_offset + length : piece_size)};
 }
 
-TEST(MergedFormatExtentTest, KeysOrderByOffsetWithinTheFile) {
+TEST(MergedFormatExtentTest, KeysOrderByEndWithinTheFile) {
   const Ino ino = make_ino(1, 7);
   const auto prefix = extent_prefix(ino);
   EXPECT_EQ(prefix.size(), 9u);
   uint64_t last = 0;
   std::string last_key;
-  for (uint64_t offset : {uint64_t{0}, uint64_t{1}, uint64_t{255}, uint64_t{256}, uint64_t{1} << 40, data::max_file_size - 1}) {
-    const auto key = extent_key(ino, offset);
+  for (uint64_t end : {uint64_t{1}, uint64_t{255}, uint64_t{256}, uint64_t{1} << 40, data::max_file_size}) {
+    const auto key = extent_key(ino, end);
     EXPECT_EQ(key.size(), 17u);
     EXPECT_EQ(key.compare(0, prefix.size(), prefix), 0);
-    EXPECT_TRUE(valid_key(key)) << offset;
+    EXPECT_TRUE(valid_key(key)) << end;
     const auto back = extent_of_key(key);
     ASSERT_TRUE(back.has_value());
     EXPECT_EQ(back->first, ino);
-    EXPECT_EQ(back->second, offset);
+    EXPECT_EQ(back->second, end);
     if (!last_key.empty()) {
-      EXPECT_LT(last_key, key) << last << " then " << offset;
+      EXPECT_LT(last_key, key) << last << " then " << end;
     }
-    last = offset;
+    last = end;
     last_key = key;
   }
   // The next file's extents sort after every extent of this one.
-  EXPECT_LT(extent_key(ino, data::max_file_size - 1), extent_prefix(ino + 1));
-  EXPECT_FALSE(valid_key(extent_key(0, 0)));
-  EXPECT_FALSE(valid_key(extent_key(ino, data::max_file_size)));
+  EXPECT_LT(extent_key(ino, data::max_file_size), extent_prefix(ino + 1));
+  // No extent ends at 0 or past the largest file.
+  EXPECT_FALSE(valid_key(extent_key(ino, 0)));
+  EXPECT_FALSE(valid_key(extent_key(ino, data::max_file_size + 1)));
+  EXPECT_FALSE(valid_key(extent_key(0, 10)));
   EXPECT_FALSE(valid_key(prefix));
-  EXPECT_FALSE(valid_key(extent_key(ino, 0) + "x"));
+  EXPECT_FALSE(valid_key(extent_key(ino, 10) + "x"));
   EXPECT_FALSE(extent_of_key(file_key(ino)).has_value());
   EXPECT_FALSE(extent_of_key(prefix).has_value());
 }
 
-TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndTheLargestFile) {
+TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndStartAtOrAfterZero) {
   const Ino ino = make_ino(1, 7);
-  EXPECT_TRUE(valid_entry(extent_key(ino, 0), entry(1, 10)));
-  EXPECT_TRUE(valid_entry(extent_key(ino, 100), entry(1, 4, 6, 10)));
-  EXPECT_TRUE(valid_entry(extent_key(ino, data::max_file_size - 10), entry(1, 10)));
-  EXPECT_FALSE(valid_entry(extent_key(ino, data::max_file_size - 9), entry(1, 10)));
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 0, 0, 10)));
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 5, 6, 10)));
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), entry(1, 10, std::numeric_limits<uint64_t>::max() - 4, 10)));
+  EXPECT_TRUE(valid_entry(extent_key(ino, 10), entry(1, 10)));
+  EXPECT_TRUE(valid_entry(extent_key(ino, 104), entry(1, 4, 6, 10)));
+  EXPECT_TRUE(valid_entry(extent_key(ino, data::max_file_size), entry(1, 10)));
+  // The extent would start before the file.
+  EXPECT_FALSE(valid_entry(extent_key(ino, 9), entry(1, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), entry(1, 0, 0, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), entry(1, 5, 6, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), entry(1, 10, std::numeric_limits<uint64_t>::max() - 4, 10)));
   auto bad = entry(1, 10);
   bad.piece.object = Bytes{1, 2};
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), bad));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), bad));
   bad = entry(1, 10);
   bad.piece.name.pop_back();
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), bad));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), bad));
   // Each form holds only its own value.
-  EXPECT_FALSE(valid_entry(extent_key(ino, 0), NameLink{ino}));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), NameLink{ino}));
   EXPECT_FALSE(valid_entry(file_key(ino), entry(1, 10)));
 }
 
