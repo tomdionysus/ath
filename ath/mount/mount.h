@@ -81,6 +81,12 @@ enum class Allocate : uint8_t {
 
 // A mode's file type (S_IFMT), or none for one Ath does not keep.
 std::optional<meta::Type> type_of_mode(uint32_t mode) noexcept;
+// fallocate's mode as the FUSE protocol carries it, Linux's FALLOC_FL_* numbers on every platform; none
+// for a mode Ath does not give, which answers EOPNOTSUPP.
+std::optional<Allocate> allocate_of_mode(uint32_t mode) noexcept;
+// rename's flags as the protocol carries them (RENAME_NOREPLACE, RENAME_EXCHANGE, RENAME_WHITEOUT);
+// none for anything but no flag or one of them, which answers EINVAL.
+std::optional<meta::RenameFlag> rename_flag_of(uint32_t flags) noexcept;
 
 class Mount {
  public:

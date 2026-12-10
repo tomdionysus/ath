@@ -32,7 +32,27 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
     `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
     test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
-    (checked 2026-12-10). First read Macha's FUSE lifecycle at a tag. Then macFUSE's gaps.
+    (checked 2026-12-10). Then macFUSE's gaps.
+    **Under way on `feature/fuse`** (uncommitted at first): `mount::allocate_of_mode` and `rename_flag_of`
+    with tests (done); next `ath/mount/mount_table.{h,cpp}` (pure /proc/self/mountinfo parser: missing, ours
+    when the topmost mount at the path is type `fuse.ath`, other; octal unescape), its test and fuzz target
+    `mount_table` (add to ATH_FUZZ_TARGETS and FuzzSmoke); then the adapter. Macha (0.97.2 `src/fuse/`,
+    read from `../macha-release`, byte-identical to the tag; the hook blocks `git show` of code) teaches:
+    recover a stale mount only if ours (umount2 MNT_DETACH, then confirm it gone); fail closed by setting
+    FS_IMMUTABLE_FL on the covered directory (root) and warn of stray entries; stop by fuse_session_exit
+    then unmount, which wakes the blocked /dev/fuse reads; signals stay the node program's; a mount-table
+    watch ends the loop on a lost mount (Ath's waits on POLLPRI of /proc/self/mountinfo, no polling);
+    allow_other needs root or user_allow_other in /etc/fuse.conf. The adapter: FUSE_USE_VERSION 317,
+    low-level ops to Mount, `FuseReply` clears its interrupt func (fuse_req_interrupt_func(req, 0, 0))
+    before answering so an interrupt and the answer never race; options
+    `fsname=<name>,subtype=ath,default_permissions[,allow_other]`; init unsets WRITEBACK_CACHE, POSIX_ACL,
+    POSIX_LOCKS, FLOCK_LOCKS, DONT_MASK, sets ATOMIC_O_TRUNC, PARALLEL_DIROPS, READDIRPLUS, time_gran 1,
+    max_write = io_max; caller groups (fuse_req_getgroups) only for setattr; the loop and the watch on the
+    adapter's own threads; a lost mount is posted to the executor the root gives.
+  - After 3d-2 reaches develop, put GitHub CI back (Tom via the coordinator, 2026-12-10,
+    `../lir-develop-cluster/build/github-ci-order.md`): build and test on the arm64 runner with the stack's
+    packages from apt, copied from Lugh's job, in an ordinary commit; a test needing FUSE that the hosted
+    container cannot run is reported to the coordinator before it is left out.
   - `ioc_check_test` already lets only the FUSE adapter name fuse.
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
@@ -46,9 +66,9 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
   its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. There is no hosted CI
-  (decision 26). GitHub CI runs only on develop and main, and a failing workflow is switched off (Tom, 2026-12-10):
-  Ath has no workflow on any branch (the last ones, on feature/3c-1, removed in 196e4ae), and none is added.
+- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. GitHub CI is decision 36:
+  Ath has no workflow on any branch now (the last ones, on feature/3c-1, removed in 196e4ae); one comes back after
+  3d-2, as above.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
@@ -57,7 +77,7 @@ The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 
 (`github.com/tomdionysus/ath`).
 
 The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
-patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only, no hosted CI. Membership is
+patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only (hosted CI: decision 36). Membership is
 Dannan's and Dagda's (2026-12-08): Ath keeps none of its own and follows Dannan's placement; a node cannot join a
 running cluster before Dannan's placement with transfer (0.17.0 at the earliest), so a cluster has founding nodes.
 
@@ -200,8 +220,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     Reason: Tom's rule, relayed by Dagda: no client of Dagda runs its own collector.
 25. Ath tags a minor or patch release itself once its full gate passes; a major bump waits for Tom. Reason: the
     cluster rule, applied to Ath (Tom, 2026-12-08).
-26. Ath has no hosted CI: the GitHub workflows, Dependabot and Codecov are removed, and every gate runs on the build
-    nodes. Reason: the cluster's arm64-only, no-hosted-CI ruling (Tom, 2026-12-08).
+26. Superseded by 36. (Was: no hosted CI, Tom, 2026-12-08.)
 27. Ath resumes ahead of the update pause, aiming for a shared FUSE filesystem on three nodes by the merged engine
     (Macha's model, in the stack dialect, with the low-level FUSE API), after an audit of Dannan, Dagda and Macha for
     what is now necessary. Reason: Macha already runs that model on Dagda, so it needs nothing unbuilt (Tom,
@@ -253,3 +272,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       EEXIST or ENOENT for something that succeeded; it answers EIO and logs WARN instead.
     - Once Dannan gives each change an idempotency key, every request retries. That is to be asked of Dannan with
       its transact work.
+36. Ath has GitHub CI that passes: on push to develop and main only, it builds and runs the suite on the arm64
+    runner in debian:trixie, linking the stack's -dev packages from apt at the pinned versions (Lugh's `linux`
+    job is the pattern). Sanitizers, fuzzing, the matrix and every release gate stay on the build nodes. A repin
+    to a version not yet on apt stays on its branch until published. Reason: Tom, 2026-12-10, "There absolutely
+    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).

@@ -150,6 +150,31 @@ TEST(MountMode, TypesComeFromTheModesFileType) {
   EXPECT_FALSE(mount::type_of_mode(0644).has_value());
 }
 
+// fallocate(2): PUNCH_HOLE only with KEEP_SIZE; ZERO_RANGE with or without it; mode 0 and KEEP_SIZE
+// alone reserve. COLLAPSE_RANGE, INSERT_RANGE, UNSHARE_RANGE and any mix are not given.
+TEST(MountMode, FallocateModesAsTheProtocolCarriesThem) {
+  EXPECT_EQ(mount::allocate_of_mode(0), mount::Allocate::reserve);
+  EXPECT_EQ(mount::allocate_of_mode(0x01), mount::Allocate::reserve);
+  EXPECT_EQ(mount::allocate_of_mode(0x03), mount::Allocate::punch);
+  EXPECT_EQ(mount::allocate_of_mode(0x10), mount::Allocate::zero);
+  EXPECT_EQ(mount::allocate_of_mode(0x11), mount::Allocate::zero_keep_size);
+  EXPECT_FALSE(mount::allocate_of_mode(0x02).has_value());
+  EXPECT_FALSE(mount::allocate_of_mode(0x08).has_value());
+  EXPECT_FALSE(mount::allocate_of_mode(0x20).has_value());
+  EXPECT_FALSE(mount::allocate_of_mode(0x40).has_value());
+  EXPECT_FALSE(mount::allocate_of_mode(0x12).has_value());
+}
+
+// renameat2(2): no flag, or exactly one of NOREPLACE, EXCHANGE and WHITEOUT.
+TEST(MountMode, RenameFlagsAsTheProtocolCarriesThem) {
+  EXPECT_EQ(mount::rename_flag_of(0), meta::RenameFlag::none);
+  EXPECT_EQ(mount::rename_flag_of(1), meta::RenameFlag::noreplace);
+  EXPECT_EQ(mount::rename_flag_of(2), meta::RenameFlag::exchange);
+  EXPECT_EQ(mount::rename_flag_of(4), meta::RenameFlag::whiteout);
+  EXPECT_FALSE(mount::rename_flag_of(3).has_value());
+  EXPECT_FALSE(mount::rename_flag_of(8).has_value());
+}
+
 TEST_F(MountTest, AnEntryRaisesTheLookupCountAndHoldsTheInode) {  // N.1, N.3
   const meta::Ino ino = made("f");
   EXPECT_EQ(mount.lookups(ino), 1u);
