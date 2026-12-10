@@ -47,6 +47,24 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     - Left to the kernel's fallback until 3c-2 exposes extents: lseek's SEEK_DATA and SEEK_HOLE, and
       copy_file_range (ENOSYS). Locks are local (no lock ops) until step 7. ioctl, poll and bmap are ENOSYS (C.10).
     - statfs adds an injected capacity function to the engine's usage (F.1).
+    - Worked out since (2026-12-10, nothing written yet). Files: `ath/mount/{reply.h,errno.h,errno.cpp,
+      mount.h,mount.cpp}`, `ath/test/fakes/mount_fakes.h` (ReplyFake), `ath/test/mount_mount_test.cpp`.
+      - Each request is a `Pending`: reply, caller, answered and waiting flags, and a retry closure that holds
+        only a weak pointer. Its destructor lowers the in-flight count, which is atomic and checked at admission.
+      - Engine calls run on Mount's strand.
+      - A wait for the cluster: waiting requests sit in one list, and one `when_reachable` subscription
+        retries them all.
+      - An interrupt takes a waiting request off the list and answers EINTR.
+      - Inodes with an unsettled hold are re-reconciled on reachable.
+      - Retry policy, put to Tom: reads retry on unavailable and timed_out. Changes retry on unavailable only;
+        a change that timed out may have committed, so it answers EIO and logs WARN until Dannan gives an
+        idempotency key. A cancelled call (the filesystem stopped) answers EIO.
+      - Kernel caching: the design says caches are valid only under a delegation, and there are none yet. So the
+        3d-2 adapter sets entry and attr timeouts to 0 and opens files with direct_io. The timeouts live in
+        FuseReply, not in Mount.
+      - Mount takes open flags as an int (O_ACCMODE, O_APPEND, O_TRUNC). fallocate comes in as an enum that the
+        adapter maps from FALLOC_FL_*. forget takes no reply; the adapter answers none.
+      - Filesystem gains hold(ino) and let_go(ino), forwarding to `Metadata::hold` and `release` with its session.
   - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
     `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
     test on a build node (needs `/dev/fuse` and libfuse3-dev there; check before 3d-2). Then macFUSE's gaps.
