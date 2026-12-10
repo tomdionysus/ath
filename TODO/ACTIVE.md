@@ -123,7 +123,7 @@ Notes:
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
-| Head-tree limits for decision 40: keys per tree, key and value size, one delta's bound, range read and erase, the cost to heal and to start with millions of keys; the head clock's author bound (65,536, never removed; fixed after 0.8.4 and DurableStore) | Dagda | asked 2026-12-10, directly; Ath builds on a fake, no deploy before the answers |
+| Range erase in tree update and the delta (decision 41); the 128 MiB delta send fault (suspected, being tested) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions
@@ -267,3 +267,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     losing side's extents aside under the conflict, whole. It reuses Dagda's tree rather than writing a second one
     (the stack's third rule), and amends design 4.9: the large form is the head tree's keys, not a tree rooted in
     the inode. data::ExtentMap stays as the window an edit works on: the extents of one range.
+
+41. A large erase is atomic, through a range erase in Dagda's tree and delta (Tom, 2026-12-10, "Dagda range erase").
+    Dagda 0.8.2 erases key by key and a delta lists each key, so a truncate of a large file cannot be one bounded
+    commit. Dagda takes range erase to its maintainer (not promised); Ath builds on a fake that has it, and ships
+    large-file truncate only with Dagda's release. Meanwhile: unlink leaves the dead file's 'e' keys for later
+    collection (no record, so no reader sees them); a conflict set-aside builds the loser's extents into a child
+    object (tree nodes, not delta changes); a commit is bounded at 65,536 changes and 32 MiB (Dagda's advice: a
+    message is at most 128 MiB, and a larger delta may fail only at the send, which Dagda is checking).
