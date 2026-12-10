@@ -46,7 +46,8 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
   its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open but the feature/3c-1 squash ruling (Open items). Tags follow decision 25.
+- No question to Tom is open. Squash-merged branches are deleted after a check (Tom's ruling). Tags follow
+  decision 25.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
