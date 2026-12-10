@@ -34,6 +34,13 @@ In progress:
    - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file
      past 4,096 extents; the commit bound of 65,536 changes and 32 MiB.
    No deploy of large-file truncate before Dagda's range erase.
+   40-1 is under way, nothing yet written: `ExtentEntry` is Item's fifth alternative (tag 5, key 'e'), and its
+   references are its object as DATA with no child items (Dagda's TreeReferences: `items` counts child records);
+   `FileRecord::keyed` with the tree form `extents_keyed` (3) and a flat form byte; Values::encode and
+   write_flat_item end in an `else` taken as Conflict, so the new branch goes before it. Form version stays 1 (never
+   stored anywhere). Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core
+   claim (the hook blocks `git show` of code): `Tree::scan(root, store, from, visitor)` with next, stop and seek;
+   `update(root, store, changes)` costs the change.
 
 Then, in order:
 
@@ -65,7 +72,9 @@ Notes:
   afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
 - Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
   (0.17.0 at the earliest), so a cluster has founding nodes.
-- No question to Tom is open.
+- No question to Tom is open. The branches order (the coordinator, 2026-12-10) runs at every merge: compare
+  origin and forge refs, push what the forge lacks, delete fully merged branches on both after recording them;
+  feature/3c-1 waits on Tom's squash ruling.
 
 ## Standing orders
 
