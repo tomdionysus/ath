@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## GitHub CI (2026-12-10, decision 36)
+
+- `.github/workflows/ci.yml`: on pushes to develop and main, the release build and `ath_tests` on the arm64 runner
+  in debian:trixie, with Dannan 0.14.1 and Dagda 0.8.2 from apt. It gates nothing.
+- Its commands first ran in a trixie container on a build node: 229 tests, 224 passed, 5 skipped. The skips are
+  the FuseSessionTest cases, which mount for real and need root and /dev/fuse; they run in the node gate.
+- The first hosted run, 48642839956 for ea36c29: success in 1m40s. Its Node 20 warning is answered by moving to
+  actions/checkout@v5 (b28ead0).
+
 ## Branch feature/3c-1 deleted (2026-12-10, the branches order)
 
 - Tom's ruling on squash-merged branches: "Delete after a check", confirmed by Tom for this branch.

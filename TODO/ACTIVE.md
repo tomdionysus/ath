@@ -6,7 +6,7 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 **The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
-4a-1 to 4a-5, 3d-1, 3d-2 (`TODO/COMPLETED.md`).
+4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36) (`TODO/COMPLETED.md`).
 
 In progress:
 
@@ -14,16 +14,15 @@ In progress:
    COMPLETED.md on develop, the coordinator told; `feature/fuse` deleted. `tools/ci.sh check` takes
    clang-format-19 where a node has no unversioned name (jupiter). Develop is merged into
    `feature/extent-tree` (492f09d).
-2. **GitHub CI (decision 36)**: `.github/workflows/ci.yml` is drafted, untracked. `build/ci-container.sh <ip> <jobs>`
-   (local) runs its commands in debian:trixie on a node, from the working tree: run it from `develop`. A background
-   `claim-board wait --any --cores 2` is queued for it. Then commit on develop, push both, report to the coordinator
-   (a FUSE test the hosted container cannot run is reported before it is left out).
+2. **GitHub CI (decision 36) is done**: committed on develop, pushed to both; the first hosted run, 48642839956,
+   passed; checkout@v5 (b28ead0) answers its Node 20 warning, its run being watched. The coordinator is told.
 3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
-   before 4b. Committed, not yet built: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
+   before 4b. The first build found one test compile error, fixed (db0b39a); it waits for cores to build again.
+   Committed: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
    alternative, tag 5, key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed` and
    `stored`, tree form `extents_keyed` 3 and a flat byte; valid_key, valid_entry, record_fault, shape, references;
    tests in `merged_format_test.cpp`); fuzz seeds (509c3c2). Next:
-   build both on a node; then, each red first:
+   the build; then, each red first:
    - 40-2, the edit, written, not built (fda0be0): a record holding more than `held_extents_max` (64, to be
      measured) extents keys them; write, punch and setattr's size go through `Edit::change_content`, which for a
      keyed file scans `[from, to)` once from `extent_key(ino, from)` (an extent keyed by its end), rebuilds only
