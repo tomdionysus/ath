@@ -24,6 +24,7 @@ namespace {
 using meta::Attr;
 using meta::Caller;
 using meta::Error;
+using meta::extents_range_max;
 using meta::Ino;
 using meta::NewNode;
 using meta::RenameFlag;
@@ -408,7 +409,7 @@ TEST_F(NamespaceTest, SizeTruncatesOrAddsAHole) {  // T.4, D.4
   const auto longer = space.setattr(f, SetAttr{std::nullopt, std::nullopt, std::nullopt, 4096u, {}, {}}, alice);
   ASSERT_TRUE(longer.ok());
   EXPECT_EQ(longer.value.size, 4096u);
-  const auto segments = space.extents(f).value.read(0, 4096);
+  const auto segments = space.extents(f, 0, 4096).value.read(0, 4096);
   ASSERT_EQ(segments.size(), 2u);
   EXPECT_TRUE(segments[1].hole());
   EXPECT_EQ(segments[1].offset, 40u);
@@ -541,7 +542,7 @@ TEST_F(NamespaceTest, AWriteExtendsAndClearsTheSetIdBits) {  // D.5, D.6
   EXPECT_EQ(written.value.mtime, t);
   EXPECT_EQ(written.value.ctime, t);
   EXPECT_EQ(written.value.mode, 0755u);
-  const auto segments = space.extents(f).value.read(0, 120);
+  const auto segments = space.extents(f, 0, 120).value.read(0, 120);
   ASSERT_EQ(segments.size(), 2u);
   EXPECT_TRUE(segments[0].hole());
   EXPECT_EQ(segments[1].piece_offset, 10u);
@@ -560,10 +561,30 @@ TEST_F(NamespaceTest, APunchLeavesZerosAndKeepsTheSize) {  // D.9
   const auto punched = space.punch(f, 10, 20, alice);
   ASSERT_TRUE(punched.ok());
   EXPECT_EQ(punched.value.size, 100u);
-  const auto segments = space.extents(f).value.read(0, 100);
+  const auto segments = space.extents(f, 0, 100).value.read(0, 100);
   ASSERT_EQ(segments.size(), 3u);
   EXPECT_TRUE(segments[1].hole());
   EXPECT_EQ(space.punch(f, 0, 0, alice).error, Error::invalid);
+}
+
+TEST_F(NamespaceTest, ExtentsAnswerTheRangeAskedCutToTheLongestAnswer) {
+  const Ino f = make(root_ino, "f", file());
+  ASSERT_TRUE(space.write(f, 0, piece(100), 0, 100, alice).ok());
+  ASSERT_TRUE(space.write(f, 200, piece(100, 2), 0, 100, alice).ok());
+  ASSERT_TRUE(space.write(f, extents_range_max + 50, piece(10, 3), 0, 10, alice).ok());
+  // Mid-extent at each end: both whole.
+  const auto both = space.extents(f, 50, 200);
+  ASSERT_TRUE(both.ok());
+  EXPECT_EQ(both.value.size, extents_range_max + 60);
+  ASSERT_EQ(both.value.extents.size(), 2u);
+  EXPECT_EQ(both.value.extents[0].offset, 0u);
+  EXPECT_EQ(both.value.extents[1].offset, 200u);
+  // A hole alone holds none.
+  EXPECT_TRUE(space.extents(f, 100, 100).value.extents.empty());
+  // A range past the longest answer is cut: the far extent is not in it.
+  EXPECT_EQ(space.extents(f, 0, uint64_t{1} << 40).value.extents.size(), 2u);
+  EXPECT_EQ(space.extents(f, extents_range_max, 100).value.extents.size(), 1u);
+  EXPECT_EQ(space.extents(root_ino, 0, 1).error, Error::is_directory);
 }
 
 TEST_F(NamespaceTest, StatfsCountsInodesAndStoredBytes) {  // F.1

@@ -285,7 +285,8 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
     const meta::Ino ino = open->second.ino;
-    length = std::min(length, _limits.io_max);
+    // A read's plan is one extents answer, one snapshot (POSIX read atomicity).
+    length = std::min({length, _limits.io_max, meta::extents_range_max});
     if (offset >= data::max_file_size) length = 0;
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
     // What this session has written is taken now: the read sees every write answered before it.
@@ -300,9 +301,9 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     }
     const auto rest = left(due);
     if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
-    _metadata.extents(ino, *rest, _strand,
+    _metadata.extents(ino, offset, length, *rest, _strand,
                       [this, offset, length, flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, due, executor = std::move(executor),
-                       done = std::move(done)](Outcome<Reply<data::ExtentMap>> map) mutable {
+                       done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
                         if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
                         read_planned(map.value.value, offset, length, std::move(flushing), std::move(dirty), buffered_end, due, std::move(executor),
                                      std::move(done));
@@ -310,9 +311,9 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
   });
 }
 
-void Filesystem::read_planned(const data::ExtentMap& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end,
+void Filesystem::read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end,
                               Due due, Executor executor, Answer<data::Bytes> done) {
-  const uint64_t size = std::max(map.size(), buffered_end);
+  const uint64_t size = std::max(map.size, buffered_end);
   if (offset >= size || length == 0) return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success({})));
   length = std::min(length, size - offset);
   struct Gather {

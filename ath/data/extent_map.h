@@ -61,6 +61,20 @@ struct Segment {
   bool operator==(const Segment&) const = default;
 };
 
+// A file's extents over a range, as an engine answers a read: the file's size and every extent
+// overlapping the range, whole and in order. Not bounded by max_extents: the range bounds it, each
+// extent holding at least a byte.
+struct ExtentRange {
+  uint64_t size = 0;
+  std::vector<Extent> extents;
+
+  // The runs covering [offset, offset + length), cut at the size, in order: a read's plan. Exact
+  // for a range within the one the extents were taken over.
+  std::vector<Segment> read(uint64_t offset, uint64_t length) const;
+
+  bool operator==(const ExtentRange&) const = default;
+};
+
 class ExtentMap {
  public:
   ExtentMap() = default;
@@ -82,6 +96,9 @@ class ExtentMap {
 
   // The runs covering [offset, offset + length), cut at the size, in order: a read's plan.
   std::vector<Segment> read(uint64_t offset, uint64_t length) const;
+
+  // The size and the extents overlapping [offset, offset + length), cut at the size.
+  ExtentRange range(uint64_t offset, uint64_t length) const;
 
   // The whole file as runs, holes included: libath's extents(FileId).
   std::vector<Segment> segments() const { return read(0, _size); }

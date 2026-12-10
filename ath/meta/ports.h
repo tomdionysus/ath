@@ -46,6 +46,9 @@ inline constexpr size_t symlink_max = 4095;
 inline constexpr size_t xattr_name_max = 255;
 inline constexpr size_t xattr_value_max = 65536;
 inline constexpr uint32_t link_max = 65000;
+// The longest range one extents answer covers; an engine cuts a longer one to it. Each extent holds
+// a byte or more, so this bounds the answer too.
+inline constexpr uint64_t extents_range_max = uint64_t{1} << 20;
 // The most entries one readdir page carries.
 inline constexpr size_t readdir_page_max = 1024;
 
@@ -243,8 +246,9 @@ class Metadata {
   virtual void setxattr(Ino ino, std::string name, Bytes value, XattrFlag flag, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   virtual void removexattr(Ino ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
 
-  // A regular file's extent map: a read's plan, lseek (D.10), the extent list, a census.
-  virtual void extents(Ino ino, Deadline deadline, Executor executor, Answer<data::ExtentMap> done) = 0;
+  // A regular file's size and its extents over [offset, offset + length), the length cut to
+  // extents_range_max: a read's plan, in one snapshot however many extents the range holds.
+  virtual void extents(Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::ExtentRange> done) = 0;
   // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
   virtual void write(Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
                      Executor executor, Answer<Attr> done) = 0;

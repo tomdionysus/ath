@@ -406,7 +406,7 @@ TEST_F(MountTest, AFileIsCreatedWrittenReadAndReleased) {  // D.1, D.11, K.1
   EXPECT_EQ(got->bytes, text("hello"));
   const auto flushed = ask([&](auto r) { mount.flush(handle, r); });
   EXPECT_EQ(flushed->errnum, 0);
-  EXPECT_EQ(metadata.space().extents(ino).value.size(), 5u);
+  EXPECT_EQ(metadata.space().extents(ino, 0, 0).value.size, 5u);
   const auto released = ask([&](auto r) { mount.release(handle, r); });
   EXPECT_EQ(released->errnum, 0);
 }

@@ -208,9 +208,10 @@ void Engine::removexattr(meta::Ino ino, std::string name, meta::Caller caller, D
   });
 }
 
-void Engine::extents(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<data::ExtentMap> done) {
-  run<data::ExtentMap>(deadline, std::move(executor), std::move(done),
-                       [this, ino] { return on_inode<data::ExtentMap>(ino, false, [&](Edit& e) { return e.extents(ino); }); });
+void Engine::extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) {
+  run<data::ExtentRange>(deadline, std::move(executor), std::move(done), [this, ino, offset, length] {
+    return on_inode<data::ExtentRange>(ino, false, [&](Edit& e) { return e.extents(ino, offset, length); });
+  });
 }
 
 void Engine::write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,

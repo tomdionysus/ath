@@ -436,12 +436,12 @@ Reply<> Namespace::removexattr(Ino ino, const std::string& name, const Caller& c
   return Reply<>::success();
 }
 
-Reply<data::ExtentMap> Namespace::extents(Ino ino) const {
+Reply<data::ExtentRange> Namespace::extents(Ino ino, uint64_t offset, uint64_t length) const {
   const Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   if (node->attr.type == Type::directory) return refuse(Error::is_directory);
   if (node->attr.type != Type::regular) return refuse(Error::invalid);
-  return Reply<data::ExtentMap>::success(node->extents);
+  return Reply<data::ExtentRange>::success(node->extents.range(offset, std::min(length, extents_range_max)));
 }
 
 Reply<Attr> Namespace::write(Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller) {

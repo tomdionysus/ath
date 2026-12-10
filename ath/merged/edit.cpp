@@ -254,22 +254,29 @@ Reply<std::vector<std::string>> Edit::listxattr(Ino ino, const meta::Caller& cal
   return Reply<std::vector<std::string>>::success(std::move(names));
 }
 
-Reply<data::ExtentMap> Edit::extents(Ino ino) const {
+Reply<data::ExtentRange> Edit::extents(Ino ino, uint64_t offset, uint64_t length) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (node->type == Type::directory) return refuse(Error::is_directory);
   if (node->type != Type::regular) return refuse(Error::invalid);
-  if (!node->keyed) return Reply<data::ExtentMap>::success(node->extents);
-  const auto found = keyed_extents(ino, 0, node->extents.size(), data::max_extents);
-  if (!found) return refuse(Error::again);
-  data::ExtentMap whole = sized(node->extents.size());
+  length = std::min(length, meta::extents_range_max);
+  if (!node->keyed) return Reply<data::ExtentRange>::success(node->extents.range(offset, length));
+  data::ExtentRange out;
+  out.size = node->extents.size();
+  if (offset >= out.size || length == 0) return Reply<data::ExtentRange>::success(std::move(out));
+  const uint64_t to = offset + std::min(length, out.size - offset);
+  // Entries never overlap and each holds a byte, so the range bounds the scan (decision 42 leaves
+  // the file unbounded, never a read).
+  const auto found = keyed_extents(ino, offset, to, std::numeric_limits<size_t>::max());
   for (const auto& [key, entry] : *found) {
     const uint64_t end = extent_of_key(key)->second;
-    if (!whole.write(end - entry.length, entry.piece, entry.piece_offset, entry.length)) return refuse(Error::again);
+    const uint64_t start = end - entry.length;
+    // The scan takes the neighbours touching either end too.
+    if (end <= offset || start >= to) continue;
+    if (end > out.size) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
+    out.extents.push_back(data::Extent{start, entry.length, entry.piece, entry.piece_offset});
   }
-  // An entry the scan took as a neighbour lies inside the size, so the size is the record's.
-  if (whole.size() != node->extents.size()) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
-  return Reply<data::ExtentMap>::success(std::move(whole));
+  return Reply<data::ExtentRange>::success(std::move(out));
 }
 
 std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, uint64_t from, uint64_t to, size_t most) const {
