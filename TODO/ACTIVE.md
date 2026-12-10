@@ -23,8 +23,17 @@ In progress:
    ExtentMap.TheLargestFileIsOffTsLargestValue), not yet built. Next, red first, from design 4.9 and the operation
    tables: `'e' ino offset` keys over a head-tree port with a fake, small files inline, range edits, deltas
    carrying only changed extents, a content conflict moving the loser's extents aside, a file past 4,096
-   extents, the stored form's version, and a fuzz target. No deploy before Dagda answers the head-tree limits
-   (Open items).
+   extents, the stored form's version, and a fuzz target. Steps, each red first:
+   - 40-1, the format: key `'e' ino offset` (17 bytes) holding an `ExtentEntry` (piece name, object, length, piece
+     offset, piece size); a record's fourth extents form, `keyed` (its size only, the extents its keys);
+     valid_key and valid_entry for it, the tree and flat codecs, the fuzz target's corpus.
+   - 40-2, the edit: write, punch and extents read and change only their range's keys (`Tree::scan` from
+     `'e' ino offset`), turning a record keyed past the inline bound; setattr's truncate up is the size alone,
+     down erases the range (on the fake's range erase, decision 41); unlink leaves the keys for collection.
+   - 40-3, the merge: content judged whole-file by stamp (M.7), over the keys either side changed.
+   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file
+     past 4,096 extents; the commit bound of 65,536 changes and 32 MiB.
+   No deploy of large-file truncate before Dagda's range erase.
 
 Then, in order:
 
