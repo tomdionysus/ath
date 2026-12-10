@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## Branch feature/3c-1 deleted (2026-12-10, the branches order)
+
+- Tom's ruling on squash-merged branches: "Delete after a check", confirmed by Tom for this branch.
+- The check: its draft, 42f49da (Draft libath's file layer), is in develop by patch (`git cherry`); its tip,
+  196e4ae, only removed `.github/workflows/ci.yml` and `codeql.yml`, and develop holds neither on GitHub or the
+  forge. Deleted on both servers and locally.
+
 ## Step 3d-2: the FUSE adapter (2026-12-10)
 
 - `ath/adapters/fuse_session.{h,cpp}`: `FuseSession`, libfuse 3's low-level session over `mount::Mount`
