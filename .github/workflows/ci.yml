@@ -7,7 +7,9 @@
 # The release build and ath_tests on Debian 13 on arm64, as a build node builds them, on pushes to
 # develop and main. Dannan and Dagda are linked from their packages in the tomcully.com apt repository,
 # at the pinned releases. It gates nothing: every gate (the sanitizers, fuzzing, coverage, the matrix
-# and the release suites) runs on the build nodes. The FUSE tests are skipped here, with no /dev/fuse.
+# and the release suites) runs on the build nodes. The five FuseSessionTest cases mount for real, so
+# they skip themselves here, with no root and no /dev/fuse; they run in the node gate (tools/ci.sh
+# release on a build node), which every branch and step passes.
 name: CI
 
 on:
