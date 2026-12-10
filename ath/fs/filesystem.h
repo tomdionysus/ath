@@ -109,6 +109,11 @@ class Filesystem {
   void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
   void statfs(Deadline deadline, Executor executor, Answer<meta::StatFs> done);
 
+  // The session holds an inode while the kernel knows it (N.1, N.3, K.9): the mount holds it when its
+  // lookup count leaves 0 and lets it go when the count returns to 0. Holds count, apart from open's.
+  void hold(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void let_go(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done);
+
   // T.2 to T.5. A size flushes the file first, then drops what is buffered past it, then commits
   // (D.7, D.8).
   void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);

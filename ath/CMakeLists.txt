@@ -25,6 +25,8 @@ add_library(ath STATIC
   merged/space_heads.cpp
   meta/namespace.cpp
   meta/rules.cpp
+  mount/errno.cpp
+  mount/mount.cpp
   version.cpp
 )
 target_include_directories(ath

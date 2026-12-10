@@ -1,0 +1,183 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// The mount (design 4.12): the kernel's requests, as values, translated onto one session's
+// Filesystem, and answered through each request's Reply. It is plain code; the FUSE adapter
+// (ath/adapters/fuse_session.h) turns libfuse's low-level calls into these members and its replies
+// into Reply, and a test drives it with a fake reply.
+//
+// What the mount decides itself:
+// - The errno of every refusal (ath/mount/errno.h).
+// - Inode numbers pass through as the engine gives them: the kernel's root, 1, is meta::root_ino.
+// - Lookup counts (N.1, N.3, L.3): an entry answered raises the inode's count, except for "." and
+//   ".." in a readdirplus; forget lowers it. The session holds the inode while its count is above 0,
+//   one hold whatever the count, settled by one call at a time per inode.
+// - Extended attribute sizes (X.4): a size of 0 is answered with the length, a short buffer with ERANGE.
+// - The bound (C.8): at most Options::in_flight requests are answered at once; past it, EAGAIN at once.
+// - The cluster out of reach (C.7, decision 8): a request the engine did not decide waits, if the mount
+//   is set to wait, until the cluster is reachable again, then tries again; one subscription serves
+//   every waiting request. A mount set not to wait answers EIO. A change that timed out may have
+//   committed and is not tried again: it answers EIO. An interrupt answers EINTR only while the
+//   request waits; a call already made to the engine is left to end (C.5).
+// - Mode bits and ACLs are checked by the kernel (the session mounts with default_permissions, C.4),
+//   which also applies the umask (K.3).
+//
+// Thread safety: every member may be called from any thread. The engine answers on the strand given,
+// where the lookup counts and the waiting requests live; no lock is held. stop() answers every waiting
+// request with EIO and refuses later ones; the owner destroys a Mount only after stop() and once the
+// strand has stopped running.
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "ath/fs/filesystem.h"
+#include "ath/mount/reply.h"
+#include "dannan/contract/completion.h"
+#include "dannan/status/log.h"
+
+namespace ath::mount {
+
+struct Options {
+  // What each engine call is given; the kernel's request may take several.
+  dannan::contract::Deadline deadline{std::chrono::seconds(30)};
+  // C.7: wait for the cluster and try again, or answer EIO.
+  bool wait_for_cluster = true;
+  // C.8: requests answered at once.
+  size_t in_flight = 1024;
+};
+
+// Calls `reachable` once, from any thread, when the cluster can next be reached; the mount asks again
+// for each wait. A real one is told by the node's membership; a test's when it is told to.
+using WhenReachable = std::function<void(std::function<void()> reachable)>;
+// The bytes the filesystem may hold in all, for statfs (F.1): the cluster's capacity, or a quota.
+using Capacity = std::function<uint64_t()>;
+
+// fallocate, as the adapter reads its mode.
+enum class Allocate : uint8_t {
+  // PUNCH_HOLE with KEEP_SIZE.
+  punch,
+  // ZERO_RANGE: the range reads as zeros and the size covers it.
+  zero,
+  // ZERO_RANGE with KEEP_SIZE.
+  zero_keep_size,
+  // Mode 0, or KEEP_SIZE alone: space reserved. Not supported until the store reserves space.
+  reserve,
+};
+
+// A mode's file type (S_IFMT), or none for one Ath does not keep.
+std::optional<meta::Type> type_of_mode(uint32_t mode) noexcept;
+
+class Mount {
+ public:
+  using ReplyPtr = std::shared_ptr<Reply>;
+
+  Mount(fs::Filesystem& filesystem, dannan::contract::Executor strand, WhenReachable when_reachable, Capacity capacity, Options options,
+        dannan::status::ScopedLogger log);
+  Mount(const Mount&) = delete;
+  Mount& operator=(const Mount&) = delete;
+
+  void lookup(meta::Ino parent, std::string name, ReplyPtr reply);
+  // The kernel forgets `count` lookups of the inode; nothing is answered.
+  void forget(meta::Ino ino, uint64_t count);
+  void getattr(meta::Ino ino, ReplyPtr reply);
+  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply);
+  void readlink(meta::Ino ino, ReplyPtr reply);
+  // mknod, mkdir and symlink.
+  void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, ReplyPtr reply);
+  void link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply);
+  void unlink(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply);
+  void rmdir(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply);
+  void rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, ReplyPtr reply);
+
+  // `flags` as open(2) gives them: O_ACCMODE, O_APPEND, O_TRUNC.
+  void open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply);
+  void create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply);
+  void read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply);
+  void write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply);
+  // close's flush, fsync and fdatasync alike: the file's buffer is committed.
+  void flush(fs::Handle handle, ReplyPtr reply);
+  void release(fs::Handle handle, ReplyPtr reply);
+  void fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply);
+
+  void opendir(meta::Ino ino, ReplyPtr reply);
+  // Entries after the one whose cookie is `offset`, as many as `size` bytes of the kernel's buffer may
+  // take; with `plus`, with their attributes.
+  void readdir(meta::Ino ino, uint64_t offset, size_t size, bool plus, ReplyPtr reply);
+  // releasedir and fsyncdir: nothing is held, and a namespace change commits when answered.
+  void directory_done(ReplyPtr reply);
+
+  void statfs(ReplyPtr reply);
+  void setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, ReplyPtr reply);
+  void getxattr(meta::Ino ino, std::string name, size_t size, meta::Caller caller, ReplyPtr reply);
+  void listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply);
+  void removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply);
+
+  // Answers every waiting request with EIO and refuses every later one (EIO). The session's holds
+  // end with the Filesystem's stop, which is its owner's.
+  void stop();
+
+  // For a test or a health report; on the strand only.
+  uint64_t lookups(meta::Ino ino) const;
+  bool held(meta::Ino ino) const;
+  size_t waiting() const noexcept { return _waiting.size(); }
+  size_t in_flight() const noexcept { return _in_flight.load(); }
+
+ private:
+  struct Pending;
+  using PendingPtr = std::shared_ptr<Pending>;
+
+  // An inode the kernel knows.
+  struct Known {
+    uint64_t count = 0;
+    bool held = false;
+    // A hold or a let-go is under way.
+    bool busy = false;
+  };
+
+  // A new request, or none (answered EAGAIN or EIO) when it may not start.
+  PendingPtr admit(ReplyPtr reply, bool change);
+  // Calls `call(deadline, executor, answer)` until the engine decides, then `decided(pending, value)`
+  // on success or the errno of a refusal.
+  template <typename T, typename Call, typename Decided>
+  void attempt(PendingPtr pending, Call call, Decided decided);
+  void wait(PendingPtr pending);
+  void reachable();
+  void interrupted(const PendingPtr& pending);
+
+  // On the strand.
+  void raise(meta::Ino ino, uint64_t count);
+  void settle(meta::Ino ino);
+
+  fs::Filesystem& _filesystem;
+  const dannan::contract::Executor _strand;
+  const WhenReachable _when_reachable;
+  const Capacity _capacity;
+  const Options _options;
+  const dannan::status::ScopedLogger _log;
+
+  std::atomic<size_t> _in_flight{0};
+  std::atomic<bool> _stopped{false};
+  // On the strand.
+  std::map<meta::Ino, Known> _known;
+  std::vector<PendingPtr> _waiting;
+  // Inodes whose hold could not be settled; tried again when the cluster is reachable.
+  std::set<meta::Ino> _unsettled;
+  bool _subscribed = false;
+};
+
+}  // namespace ath::mount
