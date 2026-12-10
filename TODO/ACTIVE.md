@@ -42,7 +42,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     session). The session knows its own mount by device (`mounts_at`), and
     `ath/test/adapters_fuse_session_test.cpp` mounts for real (root and /dev/fuse, else skipped).
     `.github/workflows/ci.yml` (decision 36) is drafted, uncommitted until its commands pass in a trixie
-    container on a node. LLMS.yaml (standing order) is being written meanwhile. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
+    container on a node. LLMS.yaml is written, validated and committed (9746464), and sent to the LLMS.yaml session and the coordinator. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
     a fake Filesystem or the cluster of one); format; gate check then release; merge to develop; push origin
     then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
     The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
