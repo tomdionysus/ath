@@ -88,6 +88,18 @@ bool abort_connection(const mount::MountEntry& device) {
   return static_cast<bool>(abort.flush());
 }
 
+// Where this session's mount stands at its path: at the top, covered by another mount, or gone. Its
+// own mount is the one on its device; without the device, any mount of Ath's type at the top is taken.
+enum class Place : uint8_t { top, covered, gone };
+
+Place place_of(std::string_view table, const std::string& path, const std::optional<mount::MountEntry>& own) {
+  const auto all = mount::mounts_at(table, path);
+  if (all.empty()) return Place::gone;
+  if (!own) return all.back().type == ath_type ? Place::top : Place::covered;
+  if (all.back() == *own) return Place::top;
+  return std::find(all.begin(), all.end(), *own) != all.end() ? Place::covered : Place::gone;
+}
+
 mode_t type_bits(meta::Type type) noexcept {
   switch (type) {
     case meta::Type::regular:
@@ -637,13 +649,13 @@ void FuseSession::watch_table() {
   pollfd waits[2] = {{fd, POLLPRI, 0}, {_wake[0], POLLIN, 0}};
   while (!_stopping.load()) {
     if (const auto table = read_table(fd)) {
-      const auto top = mount::topmost_mount(*table, _options.path);
-      if (!top) {
+      const Place place = place_of(*table, _options.path, _device);
+      if (place == Place::gone) {
         // Our mount is gone: the kernel's channel ends the loop itself, which tells the root.
         _log.warn("the mount at " + _options.path + " is gone");
         break;
       }
-      if (top->type != ath_type) {
+      if (place == Place::covered) {
         // Covered by another filesystem: never unmount the path, which is not ours at its top. The
         // connection is ended, which ends the loop.
         _log.error(_options.path + " is covered by another filesystem; the mount is lost");
@@ -670,13 +682,13 @@ void FuseSession::ended() {
 void FuseSession::stop() {
   if (!_live || _stopping.exchange(true)) return;
   fuse_session_exit(_live->session);
-  // Unmounting wakes the threads blocked reading the channel. Only a mount that is ours at the top of
-  // the path is unmounted; one covered is ended through its connection, one gone needs nothing.
+  // Unmounting wakes the threads blocked reading the channel. Only this session's own mount, at the top
+  // of the path, is unmounted; one covered is ended through its connection, one gone needs nothing.
   const auto table = read_table();
-  const auto top = table ? mount::topmost_mount(*table, _options.path) : std::optional<mount::MountEntry>{};
-  if (top && top->type == ath_type) {
+  const Place place = table ? place_of(*table, _options.path, _device) : Place::gone;
+  if (place == Place::top) {
     fuse_session_unmount(_live->session);
-  } else if (top && _device && !abort_connection(*_device)) {
+  } else if (place == Place::covered && _device && !abort_connection(*_device)) {
     _log.error("the FUSE connection at " + _options.path + " cannot be ended");
   }
   if (_wake[1] >= 0) {

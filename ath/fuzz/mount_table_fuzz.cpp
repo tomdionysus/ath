@@ -6,7 +6,8 @@
 //
 
 // The mount table (/proc/self/mountinfo) over untrusted bytes: reading it never throws, a field never
-// grows when unescaped, and a path is ours only when the table, unescaped, names Ath's type at all.
+// grows when unescaped, the topmost mount is the last of those listed, and a path is ours only when
+// the table, unescaped, names Ath's type at all.
 
 #include <span>
 #include <stdexcept>
@@ -29,7 +30,10 @@ void read_table(std::span<const uint8_t> input) {
   for (const auto* path : {"/srv/ath/volume", "/", ""}) {
     const auto state = mount::mount_state(text, path, "fuse.ath");
     if (state == mount::MountState::ours && plain.find("fuse.ath") == std::string::npos) throw std::logic_error("ours with no type of ours");
-    if ((state == mount::MountState::missing) != !mount::topmost_mount(text, path).has_value()) throw std::logic_error("the state and the topmost mount disagree");
+    const auto top = mount::topmost_mount(text, path);
+    if ((state == mount::MountState::missing) != !top.has_value()) throw std::logic_error("the state and the topmost mount disagree");
+    const auto all = mount::mounts_at(text, path);
+    if (all.empty() != !top.has_value() || (top && all.back() != *top)) throw std::logic_error("the topmost mount is not the last listed");
   }
 }
 

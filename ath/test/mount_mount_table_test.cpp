@@ -14,6 +14,8 @@
 // - A path matches exactly: a prefix, or a longer path, is not it.
 // - A line not of the form, its device not major:minor among them, is skipped, never taken.
 // - The topmost mount's device is given, for the FUSE connection it names.
+// - Every mount at a path is listed bottom first, each with its device, so a session finds its own
+//   mount under another.
 
 #include "ath/mount/mount_table.h"
 
@@ -25,6 +27,8 @@ namespace ath {
 namespace {
 
 using mount::mount_state;
+using mount::MountEntry;
+using mount::mounts_at;
 using mount::topmost_mount;
 using mount::MountState;
 using mount::unescape_mount_field;
@@ -111,6 +115,18 @@ TEST(MountTable, UnescapeUndoesThreeOctalDigitsNamingAByte) {
   EXPECT_EQ(unescape_mount_field("a\\777"), "a\\777");
   EXPECT_EQ(unescape_mount_field("\\"), "\\");
   EXPECT_EQ(unescape_mount_field(""), "");
+}
+
+TEST(MountTable, EveryMountAtAPathIsListedBottomFirst) {
+  const std::string table = "40 35 0:51 / /srv/ath/volume rw shared:1 - fuse.ath ath:volume rw\n" + line("/srv", "ext4") +
+                            "41 40 0:52 / /srv/ath/volume rw shared:1 - tmpfs tmpfs rw\n" + "42 41 0:53 / /srv/ath/volume rw - fuse.ath ath:volume rw\n";
+  const auto all = mounts_at(table, "/srv/ath/volume");
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[0], (MountEntry{kType, 0, 51}));
+  EXPECT_EQ(all[1], (MountEntry{"tmpfs", 0, 52}));
+  EXPECT_EQ(all[2], (MountEntry{kType, 0, 53}));
+  EXPECT_EQ(topmost_mount(table, "/srv/ath/volume"), all.back());
+  EXPECT_TRUE(mounts_at(table, "/srv/ath").empty());
 }
 
 }  // namespace
