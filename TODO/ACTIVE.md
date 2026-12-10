@@ -8,7 +8,9 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-Nothing in progress; next is 4b. Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
+In progress: 4b (item 4 below), on `feature/athd-node` (local), started 2026-12-10 on the coordinator's word to
+continue: mapping what the root wires (engine, adapters, mount, FuseSession, Dannan's node program, dagda::Node).
+No file data into Dagda until G1 and the staged hold land (decision 33). Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
 
