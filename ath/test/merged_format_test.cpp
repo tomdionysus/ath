@@ -10,7 +10,7 @@
 //   prefixes as policy, which no ordinary commit moves, and each prefix's counter, which only rises;
 // - decision 30: one record per file under its inode number, a name index under (parent, name), a
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
-// - decision 40: a keyed file holds its size alone, and each extent is an entry under (inode, offset),
+// - decision 40: a keyed file holds its size and stored byte count alone, and each extent is an entry under (inode, offset),
 //   ordered by offset within the file, naming its piece; the largest file is 2^63 - 1 bytes;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
@@ -623,7 +623,17 @@ TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
   ASSERT_TRUE(f.extents.truncate(data::max_file_size));
+  f.stored = data::max_file_size;
   EXPECT_FALSE(record_fault(f).has_value());
+  // Its extents lie below its size, so it stores no more than its size.
+  f.extents = data::ExtentMap{};
+  ASSERT_TRUE(f.extents.truncate(100));
+  f.stored = 101;
+  EXPECT_TRUE(record_fault(f).has_value());
+  // A record holding its extents counts them itself.
+  auto held = file(make_ino(1, 1), "h", 2);
+  held.stored = 1;
+  EXPECT_TRUE(record_fault(held).has_value());
   auto g = file(make_ino(1, 1), "k", 1);
   g.keyed = true;
   EXPECT_TRUE(record_fault(g).has_value());
@@ -638,6 +648,7 @@ TEST_F(MergedFormatTest, ExtentEntriesAndKeyedRecordsRoundTrip) {
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
   ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 50));
+  f.stored = (uint64_t{1} << 40) + 3;
   EXPECT_EQ(round_trip(f), Item(f));
   // Read without children it is whole: it has none.
   EXPECT_EQ(round_trip(f, false), Item(f));
@@ -676,6 +687,7 @@ TEST(MergedFormatExtentTest, FlatItemsCarryEntriesAndKeyedRecords) {
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
   ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 45));
+  f.stored = 12345;
   for (const Item& item : {Item(entry(2, 77, 3, 100)), Item(f), Item(file(make_ino(1, 2), "i", 3))}) {
     Writer out;
     write_flat_item(out, item);
