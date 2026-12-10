@@ -117,6 +117,10 @@ Notes:
   path and link resolves; validate and commit it; the release report says it was done, or read and unchanged. No
   gate reruns for it. It names another project only if that project's repository is public on GitHub. The
   coordinator cleared 17909d7; before 3d-2's or the next tag, "not yet usable as a filesystem" is re-read.
+  At that update, at the latest before the next tag, move to LLMS.yaml 0.7.0 (the coordinator, 2026-12-10): links
+  between projects (`project.manifest`, `manifest` on dependencies, `provided_by`), `identifier` on standards,
+  `project.checked_against`, and its checker. The seven points close `../lir-develop-cluster/build/llms-yaml-order.md`;
+  the format is LLMS.yaml's `docs/specification.md`, section 5.6. Gaps go to the LLMS.yaml session.
 - amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
   Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
   `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
