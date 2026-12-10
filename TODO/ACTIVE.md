@@ -26,9 +26,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 - **In progress: 4a**, its last part, the data adapters to Dagda's store (PieceStore over `Context::Objects`), gated
   and committed. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for clang-format.
 - Then, toward the three-node volume (decision 32): the data adapters to Dagda's store; 3d (FUSE); 4b (athd, its
-  config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on macnessa,
-  inverbeg and dunfaire from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
-  repository there). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
+  config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
+  volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
+  repository there, read-only, and its uploads to `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and
+  gid below 1000 on all three nodes; it stays on Macha's mount until Ath says the volume is up). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
   adapter, 3d and athd's root are built and gated. The coordinator has given the three nodes' access (kept
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
@@ -91,6 +92,7 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
 | Extent cutting in G1 (large objects) | Dagda | its plan's item 7 (Aonbharr's asks, after 0.11.0), the design to the maintainer first; Ath cuts through a port with a fake meanwhile |
 | Heads converge up to about 120 s late after a split heals | Dagda | its 0.8.3 (`feature/heal-convergence`), alone; Ath moves to it when staged, before 4b's gate |
 | One domain per node (`domain_v1`), so a domain per filesystem (decision 7) waits; until then Ath registers no provider and Dagda frees nothing Ath writes (a leak, never a loss) | Dagda | its catalogue and item 8 |
+| A cluster of one never answers a read not_found (a lone node asks no peer, so an absent object ends try_later, which `ObjectPieceStore` maps to unavailable); a defect, Dagda confirms: not_found when the agreed roster holds only this node, never when peers are down, unreachable or undiscovered, a restart included. Until then unavailable means try again, never gone | Dagda | the first patch after 0.8.3 (with DurableStore's release, or alone); Ath's test proves not_found on two nodes and adds the one-node case at that repin |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
@@ -183,7 +185,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 31. The first deliverable is a working athd on the merged engine: 4a, 3d and 4b, ending in a FUSE mount shared by
     three nodes. The agreed (POSIX) engine and what only it needs (steps 5, 7 and 9) are deferred until that daemon
     works; nothing on the path waits for them (Tom, 2026-12-08).
-32. The volume is installed on macnessa, inverbeg and dunfaire, not on the build nodes, and every node of the
+32. The volume is installed on the three volume nodes of the online cluster, not on the build nodes, and every node of the
     cluster mounts it at `/srv/ath/<volume>`, root-owned 0755/0644, mounted by athd with allow_other (Tom,
     2026-12-08). The apt repository and the stack's other shared state move onto it from Macha's mount, where they
     sit only for now (Tom, 2026-12-10); no node's sources.list points at the mount, so installing Ath never needs
@@ -195,3 +197,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     against `fs::Cutter` and `fs::StagePins` with fakes (decisions 2 and 24 upheld; Tom, 2026-12-10). The deployment
     waits on both, asked of Dagda through the coordinator. Owners are numeric uid and gid with no name mapping, so a
     service user writing to the volume has one fixed id on every node (told to the tomcully.com session).
+34. A volume can use a smaller extent size than Dagda's default of 16 MiB: a 16 MiB transfer is not workable over an
+    unreliable network (Tom, 2026-12-10). The largest piece is a volume setting in athd's config, carried to the
+    cutter and to Dagda's store, and no write or transfer of the volume moves a unit larger than it. Dagda's
+    `DistributedStoreOptions::extent_size` is one figure per node today. Asked of Dagda through the coordinator: is
+    a smaller size per node supported and gated, must every node of a cluster agree on it, and does G1 cut to the
+    configured size? Ath adds no cutting rule of its own (decision 33). The default for the first volume is a
+    measured choice, at most Macha's 4 MiB pieces.
