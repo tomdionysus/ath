@@ -43,8 +43,9 @@ const dannan::fuzz::Registration mount_table("mount_table", read_table, [] {
   std::vector<data::Bytes> out;
   out.push_back(bytes(""));
   out.push_back(bytes("22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"));
-  out.push_back(bytes("22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"
-                      "36 22 0:42 / /srv/ath/volume rw,nosuid,nodev shared:9 - fuse.ath ath:volume rw,user_id=0,group_id=0\n"));
+  out.push_back(
+      bytes("22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"
+            "36 22 0:42 / /srv/ath/volume rw,nosuid,nodev shared:9 - fuse.ath ath:volume rw,user_id=0,group_id=0\n"));
   out.push_back(bytes("36 22 0:42 / /srv/ath/my\\040volume rw - fuse.ath ath:volume rw\n"));
   return out;
 });

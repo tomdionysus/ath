@@ -422,8 +422,7 @@ void op_fallocate(fuse_req_t request, fuse_ino_t ino, int mode, off_t offset, of
   const auto how = mount::allocate_of_mode(static_cast<uint32_t>(mode));
   if (!how) return static_cast<void>(fuse_reply_err(request, EOPNOTSUPP));
   if (offset < 0 || length <= 0) return static_cast<void>(fuse_reply_err(request, EINVAL));
-  session_of(request).mount().fallocate(ino, *how, static_cast<uint64_t>(offset), static_cast<uint64_t>(length), caller_of(request, false),
-                                        reply_of(request));
+  session_of(request).mount().fallocate(ino, *how, static_cast<uint64_t>(offset), static_cast<uint64_t>(length), caller_of(request, false), reply_of(request));
 }
 
 void op_opendir(fuse_req_t request, fuse_ino_t ino, fuse_file_info*) {
@@ -461,7 +460,9 @@ void op_getxattr(fuse_req_t request, fuse_ino_t ino, const char* name, size_t si
   session_of(request).mount().getxattr(ino, name, size, caller_of(request, false), reply_of(request));
 }
 
-void op_listxattr(fuse_req_t request, fuse_ino_t ino, size_t size) { session_of(request).mount().listxattr(ino, size, caller_of(request, false), reply_of(request)); }
+void op_listxattr(fuse_req_t request, fuse_ino_t ino, size_t size) {
+  session_of(request).mount().listxattr(ino, size, caller_of(request, false), reply_of(request));
+}
 
 void op_removexattr(fuse_req_t request, fuse_ino_t ino, const char* name) {
   session_of(request).mount().removexattr(ino, name, caller_of(request, false), reply_of(request));
