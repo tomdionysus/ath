@@ -29,8 +29,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on macnessa,
   inverbeg and dunfaire from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
   repository there). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
-  adapter, 3d and athd's root are built and gated. Access to the three nodes: asked of the coordinator (Tom,
-  2026-12-10).
+  adapter, 3d and athd's root are built and gated. The coordinator has given the three nodes' access (kept
+  outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
+  `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
+  its order, after 0.8.3 and DurableStore.
 - No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
   there is no hosted CI (decision 26).
 
