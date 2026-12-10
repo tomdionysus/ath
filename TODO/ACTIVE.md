@@ -104,6 +104,9 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   - README.md links it; the package does not install it.
   - After it is committed, the LLMS.yaml session gets its path and three answers: what the format could not say,
     what had to bend, and which sections were left out and why.
+  - Schema suggestions (Tom, 2026-12-10). Whenever Ath finds something the schema could usefully say, the LLMS.yaml
+    session is told what it is, a real example from Ath, and who would use it; that session collates them for Tom.
+    Until Tom has reviewed a suggestion, a field of Ath's own begins with `x-`. No work waits for an answer.
 
 ## Open items
 
