@@ -1,0 +1,33 @@
+#
+# Ath - The Distributed Filesystem
+#
+# Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+# Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+#
+# athd: this node of the cluster and its mount of the volume, under /srv/ath. It runs as root, which
+# mounting with allow_other needs. It has no mount namespace of its own: ProtectSystem, ProtectHome,
+# PrivateTmp, PrivateDevices and their kind would hide the mount from every other process
+# (ath/test/packaging_unit_test.cpp). A refusal of the settings exits 2 and is not restarted.
+
+[Unit]
+Description=Ath filesystem node and mount
+Documentation=https://github.com/tomdionysus/ath
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/athd --config /etc/ath/config.yaml
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+StateDirectory=ath
+StateDirectoryMode=0700
+# node.drain_ms, 30 s by default, and the stop after it.
+TimeoutStopSec=60
+KillMode=mixed
+NoNewPrivileges=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

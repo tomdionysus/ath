@@ -17,13 +17,17 @@ founding time from settings, identical on every node). `SpaceHeads(*spaces()->fi
 `merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
 `Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
 backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
-StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): done (60ea845); `release` 259 of 259, `check` passed. (2) settings
-and the SpaceSpec builder: done; `ath/node/settings.{h,cpp}` (athd's keys,
-listed in the header) and `ath/node/space.{h,cpp}` (`MergedParts`, `space_spec`), tests
-`node_settings_test.cpp` and `node_space_test.cpp`; `release` 272 of 272 on a build node. (3) the root in
-`tools/athd.cpp`: held until Dagda's G1 and staged hold (decision 46); it checks `Engine::volume` against the
-configured extent size before mounting, exit 2 on a mismatch. (4) the systemd mount unit: next. Dagda 0.8.2's and
-Dannan 0.14.1's headers are readable on a build node at `/home/tom/ath/deps/usr/include`.
+StagePins are Dagda's real adapters from the first (decision 46). Dagda 0.8.2's and Dannan 0.14.1's headers are
+readable on a build node at `/home/tom/ath/deps/usr/include`.
+
+Steps: (1) the volume record (decision 45): done, 60ea845. (2) settings and the SpaceSpec builder: done, 221e90a
+(`ath/node/settings.{h,cpp}`, `ath/node/space.{h,cpp}`). (3) the root in `tools/athd.cpp`: held until Dagda's G1
+and staged hold (decision 46); it checks `Engine::volume` against the configured extent size before mounting,
+exit 2 on a mismatch. (4) the systemd unit: done, `debian/athd.service` (root, no mount namespace of its own so
+the mount is the node's, exit 2 not restarted), proved by `ath/test/packaging_unit_test.cpp`; `release` 275 of
+275 on a build node; the rest of `debian/` comes with the deb (item 5). **Next:** the gate's pieces that need no
+root: Dannan's simulation harness with `check_convergence` over the merged engine across splits and heals, then
+Macha's 43 multi-node convergence cases.
 
 Then, in order:
 
