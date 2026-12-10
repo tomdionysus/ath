@@ -6,28 +6,10 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 **The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
-4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36) (`TODO/COMPLETED.md`).
+4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress:
-
-3. **Extents as tree keys and the full file size (decisions 37, 38, 40 to 43), on `feature/extent-tree`**
-   (local, unpushed), before 4b. Done and green: 38; 40-1, the `'e' ino end` key form; 40-2, the keyed
-   edit; 40-3, the merge over entries; 40-4's conflict entries, the `'y' ino kind dot end` form (decision
-   43, e278225, `release` 247 of 247). The format, edit and merge are recorded in `TODO/COMPLETED.md` when
-   the branch merges.
-   - 40-4, the ranged read, written and building (red tests with it): the port's `extents(ino, offset,
-     length, ...)` answers `data::ExtentRange { size, extents }`, every extent overlapping the range in one
-     snapshot (POSIX read atomicity: no paging), the length cut to `meta::extents_range_max` (1 MiB). No
-     4,096 cap and no `again`: a keyed file is one scan of its 'e' entries over the range. A read's plan is
-     `ExtentRange::read`; `ExtentMap::read` goes through `ExtentMap::range`. `Filesystem::read` cuts its
-     length to the lesser of io_max and `extents_range_max` (a cut, not a refusal at construction: a read
-     may return fewer bytes than asked). Tests: `MergedEditKeyedTest` reads range by range against the
-     model, a file of 4,106 extents in one answer, the cut; the namespace's range filter; a filesystem read
-     with io_max past the answer.
-   - Next: `docs/operations.md` states the keyed form, the 'y' conflict entries, the merge over entries
-     and the ranged read; then `tools/ci.sh check` and `release`; merge to develop, push origin then forge,
-     tell the coordinator, record in `TODO/COMPLETED.md`.
-   Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
+Done since: 3e, extents as tree keys and the full file size (decisions 37, 38, 40 to 43), merged to develop.
+Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
 

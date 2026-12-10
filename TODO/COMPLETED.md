@@ -2,6 +2,27 @@
 
 The record, newest first, with the gate counts.
 
+## Extents as tree keys and the full file size (2026-12-10, decisions 37, 38, 40 to 43)
+
+- 38: the largest file is 2^63 - 1 bytes.
+- 40-1, the format: `ExtentEntry`, Item's fifth alternative (tag 5); key `'e' ino end`, 17 bytes, an extent keyed
+  by its end offset; `FileRecord::keyed` and `stored`, tree form `extents_keyed` 3. valid_key, valid_entry and
+  record_fault check it; fuzz seeds added.
+- 40-2, the edit: a record holding more than `held_extents_max` (64) extents keys them. Write, punch and a size
+  change scan only their range from `extent_key(ino, from)` and rewrite only the entries the range's ends cut.
+  No change is refused for its size (decision 42). Unlink leaves the entries for collection (decision 41).
+- 40-3, the merge: content is whole-file by stamp (M.7). The side whose content stands brings its 'e' entries
+  where the heads differ, erasing what the primary has and it lacks, and claiming the pieces it brings.
+- 40-4, conflicts: a keyed loser's extents are `'y' ino kind dot end` entries under the conflict's 42-byte key
+  (decision 43). A conflict the merge makes copies them, one taken from the secondary brings them, and one dropped
+  erases them; remove_file erases a file's 'y' entries.
+- 40-4, the ranged read: the port's `extents(ino, offset, length)` answers `data::ExtentRange`, the size and every
+  extent overlapping the range in one snapshot, the length cut to `meta::extents_range_max` (1 MiB). There is no
+  4,096 cap and no `again`. A read is cut to that length. The mount sets max_read to 1 MiB on Linux in both its
+  mount option and init, since the kernel takes a short read as the end of the file.
+- `docs/operations.md` M.21 to M.25 state how a file's extents are held.
+- Gate on a build node: `tools/ci.sh check` passed and `release` passed 252 of 252.
+
 ## GitHub CI (2026-12-10, decision 36)
 
 - `.github/workflows/ci.yml`: on pushes to develop and main, the release build and `ath_tests` on the arm64 runner
