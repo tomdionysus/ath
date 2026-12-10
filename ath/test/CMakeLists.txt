@@ -22,6 +22,8 @@ add_executable(ath_tests
   meta_namespace_test.cpp
   mount_mount_test.cpp
   mount_mount_table_test.cpp
+  node_settings_test.cpp
+  node_space_test.cpp
   tools_athd_test.cpp
   version_test.cpp
 )

@@ -17,24 +17,13 @@ founding time from settings, identical on every node). `SpaceHeads(*spaces()->fi
 `merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
 `Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
 backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
-StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): committed on `feature/athd-node`
-(60ea845); `release` passed 259 of 259 (252 before) on a build node; `check` is queued (`claim-board wait`
-running), then step 1 is done. (2) settings and the SpaceSpec builder, in progress, nothing written yet. Plan:
-`ath/node/settings.{h,cpp}` (namespace `ath::node`, Ilmarinen's `node/settings.*` the template, but
-`program_reader(const Environment&)` with no default, the IoC check forbids `process_environment`) reads
-`volume.name` (required; the space is `ath/volume/<name>`), `volume.extent_size` (default 1 MiB, decision 39;
-`merged::volume_fault` checks it), `volume.founders` (required list of 32-hex Dannan NodeIds,
-`dannan::identity::NodeId::parse`), `volume.founded` (required, Unix seconds, the founding time),
-`volume.root.uid`/`gid` (default 0) and `volume.root.mode` (octal, default 0755, decision 32), `mount.path`
-(default `/srv/ath/<name>`), `storage.blocking_threads` (1 to 64, default 4) and `storage.data.*` (required, as
-Ilmarinen); `store_options` sets state `<cluster.state>/dagda`, key `StorageKey::derive_v1(node.key)`, heads
-on, the DATA backend and `store.extent_size`. `ath/node/space.{h,cpp}`: a shared holder of Values, Tree, Codec
-and Merge, and `space_spec(holder, VolumeSettings)` giving name, codec, merge, `replica_magics()`, the tree as
-an aliasing `shared_ptr<const TreeShape>`, policy every_node, majority off (M.1), and `founding` calling
-`merged::founding(tree, nodes, founders, root, Volume{extent}, founded_ns)`. Tests
-`ath/test/node_settings_test.cpp` (NoEnvironment, as Ilmarinen's) and `node_space_test.cpp`; add the sources to
-the two CMake lists. Dagda 0.8.2's headers are readable on a build node at `/home/tom/ath/deps/usr/include`. (3) the root; (4) the systemd mount unit.
-Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
+StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): done (60ea845); `release` 259 of 259, `check` passed. (2) settings
+and the SpaceSpec builder: done; `ath/node/settings.{h,cpp}` (athd's keys,
+listed in the header) and `ath/node/space.{h,cpp}` (`MergedParts`, `space_spec`), tests
+`node_settings_test.cpp` and `node_space_test.cpp`; `release` 272 of 272 on a build node. (3) the root in
+`tools/athd.cpp`: held until Dagda's G1 and staged hold (decision 46); it checks `Engine::volume` against the
+configured extent size before mounting, exit 2 on a mismatch. (4) the systemd mount unit: next. Dagda 0.8.2's and
+Dannan 0.14.1's headers are readable on a build node at `/home/tom/ath/deps/usr/include`.
 
 Then, in order:
 
@@ -66,7 +55,7 @@ Notes:
   can miss a register or count a forgotten promise); it waits 11 s before it reads, so its deadline is longer
   (Dannan, 2026-12-10). Ath calls none today.
 - `build/remote.sh <ip> <jobs> <step> <log>` runs a gate detached on a node; `build/remote-result.sh` reads it
-  afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
+  afterwards. `check` finds `clang-format-19` itself. basemind stays at 0.26.0.
 - Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
   (0.17.0 at the earliest), so a cluster has founding nodes.
 - No question to Tom is open (the commit bound was answered: decision 42). The branches order (the coordinator, 2026-12-10) runs at every merge: compare
@@ -319,3 +308,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     exit 2, and a founding without it is refused (Tom, 2026-12-10, "A volume record in the tree", over the
     head's application field, reserved for decision 12, or a node-local file, which checks no node against the
     volume).
+46. athd's root (4b step 3) is written only once Dagda ships G1 and the staged hold, so its Cutter and StagePins
+    are real adapters from the first: no refusing stand-ins and no start that checks and exits (Tom, 2026-12-10,
+    "Hold step 3 until G1"). Until then 4b does the systemd mount unit and the convergence gate's pieces.

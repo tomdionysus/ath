@@ -1,0 +1,34 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#include "ath/node/space.h"
+
+#include <utility>
+
+#include "ath/merged/engine.h"
+
+namespace ath::node {
+
+std::string space_name(const std::string& volume) { return "ath/volume/" + volume; }
+
+dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume) {
+  dagda::heads::SpaceSpec spec;
+  spec.name = space_name(volume.name);
+  // Each part shares the holder, so Dagda holding any of them holds all.
+  spec.codec = std::shared_ptr<const dagda::heads::Codec>(parts, &parts->codec);
+  spec.merge = std::shared_ptr<const dagda::heads::Merge>(parts, &parts->merge);
+  spec.tree = std::shared_ptr<const dagda::heads::TreeShape>(parts, &parts->tree);
+  spec.policy = dagda::heads::Policy::every_node();
+  spec.magics = merged::replica_magics();
+  // M.1: a commit is acknowledged once this node holds it; the merge converges the rest.
+  spec.majority = false;
+  spec.founding = [parts, founders = volume.founders, root = volume.root, extent = volume.extent_size, founded = volume.founded_ns](
+                      dagda::heads::TreeNodeStore& nodes) { return merged::founding(parts->tree, nodes, founders, root, merged::Volume{extent}, founded); };
+  return spec;
+}
+
+}  // namespace ath::node

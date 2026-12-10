@@ -1,0 +1,175 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// athd's own settings (ath/node/settings.h), read as the node-program helper reads them. What it
+// proves:
+//
+//   The volume    its name, founders and founding time are required, identical on every node; a
+//                 name is a short lowercase label; the founders are node ids, each named once and at
+//                 most prefix_max (decision 29); the founding time is Unix seconds.
+//   M.26          the extent size defaults to 1 MiB (decision 39) and is a power of two from 4 KiB
+//                 to 64 MiB, and it is the store's extent size.
+//   Decision 32   the root is root-owned 0755 unless set, its mode octal permission bits, and the
+//                 mount is /srv/ath/<volume> unless set.
+//   The store     its DATA directory and limit are required; its state is under the node's, its key
+//                 derived from the cluster key, heads on; a node needs its state and the key.
+//   Bounds        the blocking threads are 1 to 64.
+
+#include <gtest/gtest.h>
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ath/node/settings.h"
+
+namespace ath::node {
+namespace {
+
+namespace config = dannan::config;
+
+// No variables: the test process's environment never leaks into a read.
+class NoEnvironment : public config::Environment {
+ public:
+  std::optional<std::string> get(const std::string&) const override { return std::nullopt; }
+};
+
+const NoEnvironment no_environment;
+
+config::Settings read(const std::vector<std::string>& arguments) {
+  auto reader = program_reader(no_environment);
+  reader.default_path.clear();
+  return reader.read(arguments);
+}
+
+dannan::NodeConfig a_node() {
+  dannan::NodeConfig node;
+  node.state_path = "/var/lib/ath";
+  return node;
+}
+
+const std::string first(32, '1');
+const std::string second(32, 'b');
+
+// A volume's required settings, then `more`.
+std::vector<std::string> volume(std::vector<std::string> more = {}) {
+  std::vector<std::string> out{"--volume-name", "shared", "--volume-founders", second, "--volume-founders", first, "--volume-founded", "1765000000"};
+  out.insert(out.end(), more.begin(), more.end());
+  return out;
+}
+
+merged::NodeId id_of(char digit) {
+  merged::NodeId out;
+  const uint8_t nibble = static_cast<uint8_t>(digit >= 'a' ? digit - 'a' + 10 : digit - '0');
+  out.bytes.fill(static_cast<uint8_t>(nibble << 4 | nibble));
+  return out;
+}
+
+TEST(NodeSettings, AVolumesNameFoundersAndFoundingTimeAreRequired) {
+  EXPECT_THROW((void)volume_settings(read({})), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read({"--volume-founders", first, "--volume-founded", "1"})), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "shared", "--volume-founded", "1"})), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "shared", "--volume-founders", first})), config::ConfigError);
+  const auto got = volume_settings(read(volume()));
+  EXPECT_EQ(got.name, "shared");
+  EXPECT_EQ(got.founders, (std::vector<merged::NodeId>{id_of('b'), id_of('1')}));
+  EXPECT_EQ(got.founded_ns, int64_t{1765000000} * 1'000'000'000);
+}
+
+TEST(NodeSettings, AVolumeNameIsAShortLowercaseLabel) {
+  EXPECT_TRUE(valid_volume_name("shared"));
+  EXPECT_TRUE(valid_volume_name("a"));
+  EXPECT_TRUE(valid_volume_name("apt-2"));
+  EXPECT_TRUE(valid_volume_name(std::string(63, 'v')));
+  EXPECT_FALSE(valid_volume_name(""));
+  EXPECT_FALSE(valid_volume_name(std::string(64, 'v')));
+  EXPECT_FALSE(valid_volume_name("Shared"));
+  EXPECT_FALSE(valid_volume_name("-apt"));
+  EXPECT_FALSE(valid_volume_name("apt-"));
+  EXPECT_FALSE(valid_volume_name("a/b"));
+  EXPECT_FALSE(valid_volume_name("a.b"));
+  EXPECT_FALSE(valid_volume_name(".."));
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "a/b", "--volume-founders", first, "--volume-founded", "1"})), config::ConfigError);
+}
+
+TEST(NodeSettings, TheFoundersAreNodeIdsEachNamedOnce) {
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", "node-one", "--volume-founded", "1"})), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", std::string(31, '1'), "--volume-founded", "1"})), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", first, "--volume-founders", first, "--volume-founded", "1"})),
+               config::ConfigError);
+  // Either case, as Dannan prints and parses them.
+  const auto upper = volume_settings(read({"--volume-name", "v", "--volume-founders", std::string(32, 'B'), "--volume-founded", "1"}));
+  EXPECT_EQ(upper.founders, std::vector<merged::NodeId>{id_of('b')});
+}
+
+TEST(NodeSettings, TheExtentSizeDefaultsTo1MiBAndIsAPowerOfTwoInBounds) {
+  EXPECT_EQ(volume_settings(read(volume())).extent_size, uint64_t{1} << 20);
+  EXPECT_EQ(volume_settings(read(volume({"--volume-extent-size", "4096"}))).extent_size, 4096u);
+  EXPECT_EQ(volume_settings(read(volume({"--volume-extent-size", "67108864"}))).extent_size, uint64_t{64} << 20);
+  for (const char* refused : {"0", "2048", "3000", "1572864", "134217728"})
+    EXPECT_THROW((void)volume_settings(read(volume({"--volume-extent-size", refused}))), config::ConfigError) << refused;
+}
+
+TEST(NodeSettings, TheRootIsRootOwned0755UnlessSetAndItsModeIsOctal) {
+  const auto defaults = volume_settings(read(volume()));
+  EXPECT_EQ(defaults.root.uid, 0u);
+  EXPECT_EQ(defaults.root.gid, 0u);
+  EXPECT_EQ(defaults.root.mode, 0755u);
+  const auto set = volume_settings(read(volume({"--volume-root-uid", "990", "--volume-root-gid", "991", "--volume-root-mode", "0750"})));
+  EXPECT_EQ(set.root.uid, 990u);
+  EXPECT_EQ(set.root.gid, 991u);
+  EXPECT_EQ(set.root.mode, 0750u);
+  EXPECT_EQ(volume_settings(read(volume({"--volume-root-mode", "1777"}))).root.mode, 01777u);
+  for (const char* refused : {"", "8", "0789", "17777", "rwx", "-1"})
+    EXPECT_THROW((void)volume_settings(read(volume({"--volume-root-mode", refused}))), config::ConfigError) << refused;
+}
+
+TEST(NodeSettings, TheMountIsUnderSrvAthUnlessSet) {
+  EXPECT_EQ(volume_settings(read(volume())).mount, std::filesystem::path("/srv/ath/shared"));
+  EXPECT_EQ(volume_settings(read(volume({"--mount-path", "/mnt/shared"}))).mount, std::filesystem::path("/mnt/shared"));
+}
+
+TEST(NodeSettings, TheBlockingThreadsAreBounded) {
+  EXPECT_EQ(volume_settings(read(volume())).blocking_threads, 4u);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-blocking-threads", "1"}))).blocking_threads, 1u);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-blocking-threads", "64"}))).blocking_threads, 64u);
+  EXPECT_THROW((void)volume_settings(read(volume({"--storage-blocking-threads", "0"}))), config::ConfigError);
+  EXPECT_THROW((void)volume_settings(read(volume({"--storage-blocking-threads", "65"}))), config::ConfigError);
+}
+
+const std::vector<std::string> keyed{"--cluster-key", std::string(64, 'a')};
+
+std::vector<std::string> with(std::vector<std::string> more) {
+  auto out = keyed;
+  out.insert(out.end(), more.begin(), more.end());
+  return out;
+}
+
+TEST(NodeSettings, ANodeNeedsItsStateAndTheClusterKey) {
+  EXPECT_THROW(require_node(read({}), a_node()), config::ConfigError);
+  EXPECT_THROW(require_node(read(keyed), dannan::NodeConfig{}), config::ConfigError);
+  EXPECT_NO_THROW(require_node(read(keyed), a_node()));
+}
+
+TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsTheVolumes) {
+  VolumeSettings volume;
+  volume.extent_size = uint64_t{4} << 20;
+  EXPECT_THROW((void)store_options(read(with({})), a_node(), volume), config::ConfigError);
+  EXPECT_THROW((void)store_options(read(with({"--storage-data-path", "/srv/data"})), a_node(), volume), config::ConfigError);
+  EXPECT_THROW((void)store_options(read({"--storage-data-path", "/srv/data", "--storage-data-limit", "1000000"}), a_node(), volume), config::ConfigError);
+  const auto options = store_options(read(with({"--storage-data-path", "/srv/data", "--storage-data-limit", "1000000"})), a_node(), volume);
+  ASSERT_EQ(options.pool.backends.size(), 1u);
+  EXPECT_EQ(options.state, std::filesystem::path("/var/lib/ath/dagda"));
+  EXPECT_TRUE(options.heads);
+  ASSERT_TRUE(options.key);
+  EXPECT_EQ(options.store.extent_size, size_t{4} << 20);
+  EXPECT_EQ(options.server.extent_size, size_t{4} << 20);
+  EXPECT_EQ(options.repair.extent_size, size_t{4} << 20);
+}
+
+}  // namespace
+}  // namespace ath::node
