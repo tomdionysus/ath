@@ -6,6 +6,7 @@
 #
 
 add_executable(ath_tests
+  adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
   data_extent_map_test.cpp
   data_fakes_test.cpp
@@ -26,7 +27,7 @@ add_executable(ath_tests
 foreach(format ${ATH_FUZZ_TARGETS})
   target_sources(ath_tests PRIVATE ../fuzz/${format}_fuzz.cpp)
 endforeach()
-target_link_libraries(ath_tests PRIVATE ath dannan::testing GTest::gtest_main ath_warnings)
+target_link_libraries(ath_tests PRIVATE ath dannan::testing dagda::test_fixtures GTest::gtest_main ath_warnings)
 # The process tests run the real daemon.
 add_dependencies(ath_tests athd)
 target_compile_definitions(ath_tests PRIVATE ATHD_BINARY="$<TARGET_FILE:athd>"

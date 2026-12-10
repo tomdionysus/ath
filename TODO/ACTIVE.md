@@ -9,7 +9,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 (`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
 (decision 28). The work, in order: 4a, 3d, 4b below.
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 182 of 182, at 4a-4).
+- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 187 of 187, at 4a-5).
 - The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
   coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
   TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
@@ -21,12 +21,12 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
   keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1 and 4a-1 to 4a-4 (the stored form, Edit and EditMutation, the merge, the engine), 182 of 182
-  (`TODO/COMPLETED.md`).
-- **In progress: 4a**, its last part, the data adapters to Dagda's store (PieceStore over `Context::Objects`), gated
-  and committed. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for clang-format.
-- Then, toward the three-node volume (decision 32): the data adapters to Dagda's store; 3d (FUSE); 4b (athd, its
-  config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
+- Done: 3a, 3b, 3c-1 and 4a-1 to 4a-5 (the stored form, Edit and EditMutation, the merge, the engine, the
+  PieceStore over Dagda's objects), 187 of 187 (`TODO/COMPLETED.md`).
+- **Next: 3d**, the FUSE adapter (libfuse 3 low-level, macFUSE's gaps, the errno map). On jupiter, `check` needs
+  `/usr/lib/llvm-19/bin` on the PATH for clang-format.
+- Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
+  and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
   repository there, read-only, and its uploads to `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and
   gid below 1000 on all three nodes; it stays on Macha's mount until Ath says the volume is up). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore

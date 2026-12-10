@@ -12,6 +12,7 @@
 # gains an install and export target (find_package(ath), ath::ath) with its public interface
 # (TODO/ACTIVE.md, step 3).
 add_library(ath STATIC
+  adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
   data/extent_map.cpp
   fs/filesystem.cpp
