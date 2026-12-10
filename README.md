@@ -7,8 +7,8 @@ Ath is a distributed, general purpose POSIX filesystem. It is a C++20 library, l
 program links to connect to an Ath cluster and use a filesystem on it directly, and a daemon,
 `athd`, which is a store node of a cluster, a FUSE mount of one or more filesystems on Linux and
 macOS, or both. Every node is equal: there are no monitors, metadata servers or standby pairs to
-place, and a cluster heals itself after a node is lost or a split is mended. It runs on
-[Dannan](https://github.com/tomdionysus/dannan), the network, and keeps what it stores in
+place, and a cluster heals itself after a node is lost or a split is mended. It is part of the Tir
+stack: it runs on [Dannan](https://github.com/tomdionysus/dannan), the network, and keeps what it stores in
 [Dagda](https://github.com/tomdionysus/dagda), the store, with post-quantum cryptography
 throughout.
 

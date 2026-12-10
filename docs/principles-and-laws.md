@@ -4,7 +4,7 @@ These principles and laws govern every part of Ath: libath, `athd`, the `ath` co
 define the conceptual boundary of the product and the priority contract every component must preserve. They are
 constraints on design and implementation, not performance aspirations.
 
-The four scheduling laws and five self-healing disciplines keep the numbers and order every project in the stack
+The four scheduling laws and five self-healing disciplines keep the numbers and order every project in the Tir stack
 cites them by, so "law 2" or "discipline 5" means the same thing in Ath as in Dannan or Dagda. Each change that
 touches scheduling, admission, priority, retry or recovery says which law it serves and which discipline it follows.
 
