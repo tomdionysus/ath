@@ -2,6 +2,18 @@
 
 The record, newest first, with the gate counts.
 
+## Step 4a-5: the data adapter to Dagda's objects (2026-12-10)
+
+- `ath/adapters/object_piece_store.{h,cpp}`: `ObjectPieceStore`, `data::PieceStore` over `dagda::Context::Objects`. A
+  put writes at the replicated level in the work class's frame and answers Dagda's 32-byte object id; a get reads the
+  whole object and answers the range. Refusals known at once (empty bytes, control work, a bad id, a deadline that is
+  not positive) are posted, never inline; Dagda's throws and read ends map to faults, unavailable meaning try again,
+  never gone.
+- The first run's failure was the test's: a cluster of one never answers not_found (it asks no peer), so that case
+  runs on two nodes. Dagda confirms it a defect, fixed in the first patch after 0.8.3; the one-node case is added then.
+- Gate: `check` passed and `release` 187 of 187 (182 before; `adapters_object_piece_store_test` 5) on a build node,
+  against Dannan 0.14.1 and Dagda 0.8.2.
+
 ## Step 4a-4: the merged engine (2026-12-08)
 
 - `ath/merged/engine.{h,cpp}`: `merged::Engine`, `meta::Metadata` over the namespace's Heads space behind the `Heads`
