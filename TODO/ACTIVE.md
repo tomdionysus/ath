@@ -4,130 +4,59 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-**The goal (Tom, 2026-12-08, decisions 27 and 31): a working athd on the merged engine, a FUSE mount shared by three
-nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dannan, Dagda and Macha is done
-(`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
-(decision 28). The work, in order: 4a, 3d, 4b below.
+**The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
+The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
+4a-1 to 4a-5, 3d-1 (`TODO/COMPLETED.md`).
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 187 of 187, at 4a-5).
-- The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
-  coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
-  TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
-  (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
-  `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
-  the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have
-  OpenSSL 3.5.10 (checked 2026-12-08).
-  Dannan 0.15.0's `Nodes::partition()` counts votes: a member that drained, stopped cleanly, was stood down or
-  passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
-  keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
-  change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5 and 3d-1 (the mount over Filesystem), 211 of 211 (`TODO/COMPLETED.md`).
-- **In progress: 3d**, the FUSE adapter. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for
-  clang-format. `check` is the header and format check only; `release` builds and runs the suite.
-  - 3d-1 is done (`ath/mount/`, see the record). Its rules for 3d-2: the adapter sets entry and attr timeouts to 0
-    and opens files with direct_io (no delegations yet); it maps FALLOC_FL_* to `mount::Allocate` (mode 0 is
-    reserve, EOPNOTSUPP until Dagda's reservations); it answers forget with none; fsyncdir answers 0; lseek's
-    SEEK_DATA and SEEK_HOLE and copy_file_range fall back to the kernel (ENOSYS) until 3c-2; locks stay local
-    until step 7; ioctl, poll and bmap are ENOSYS (C.10). It mounts with `default_permissions` (C.4, K.3).
-  - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
-    `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
-    test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
-    (checked 2026-12-10). Then macFUSE's gaps.
-    **Under way on `feature/fuse`**: committed 6888079 (allocate_of_mode, rename_flag_of, decision 36).
-    Written, not yet built: `ath/mount/mount_table.{h,cpp}` (topmost_mount with its device, mount_state,
-    unescape), its test, fuzz target `mount_table` (in ATH_FUZZ_TARGETS, FuzzSmoke checks merged_format and
-    mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops), wired into
-    the lib (libfuse3 >= 3.17 through pkg-config, Linux only) and exempt in `kAdapters`. `release` passed on jupiter,
-    229 of 229, the five FuseSessionTest cases mounting for real (no skips, no warnings); formatted in 1413a0e.
-    Waiting in the claim queue for 2 cores for `check`. The session knows its own mount by device (`mounts_at`), and
-    `ath/test/adapters_fuse_session_test.cpp` mounts for real (root and /dev/fuse, else skipped).
-    `.github/workflows/ci.yml` (decision 36) is drafted, uncommitted until its commands pass in a trixie
-    container on a node. LLMS.yaml is written, validated and committed (9746464, 17909d7), and sent to the LLMS.yaml session and the coordinator. Next, in order: gate check; merge to develop; push origin
-    then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
-    The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
-    - Before mounting: a stale mount of Ath's at the path is detached (umount2 MNT_DETACH) and confirmed gone
-      if recover_stale; another filesystem at the path is refused; allow_other needs root or
-      user_allow_other.
-    - fail_closed (root only, else WARN): FS_IMMUTABLE_FL on the covered directory, stray entries warned of;
-      a clean stop gives the flags back, a lost or covered mount leaves it immutable.
-    - The loop (fuse_session_loop_mt, clone_fd, max and idle threads) and the watch (POLLPRI on
-      /proc/self/mountinfo plus a wake pipe, no polling) run on the adapter's threads. Gone: the dead channel
-      ends the loop. Covered by another filesystem: never unmount the path; end the connection through
-      fusectl (`/sys/fs/fuse/connections/<major<<20|minor>/abort`, device read from mountinfo after mount).
-      A loop that ends unasked posts `lost` once to the root's executor.
-    - stop(): fuse_session_exit, then unmount only if ours at the top (else abort the connection), wake and
-      join the watch and the loop. Replies hold the session (shared Live), so a late answer goes to a closed
-      channel, never freed memory; a reply dropped unanswered answers EIO.
-    - FUSE_USE_VERSION 317; options `fsname=<name>,subtype=ath,default_permissions[,allow_other]`; init
-      unsets WRITEBACK_CACHE, POSIX_ACL, POSIX_LOCKS, FLOCK_LOCKS, DONT_MASK and sets ATOMIC_O_TRUNC,
-      PARALLEL_DIROPS, READDIRPLUS, time_gran 1, max_write; timeouts 0, direct_io for files; FuseReply takes
-      back its interrupt function before answering; groups only for setattr; unserved ops answer ENOSYS.
-  - After 3d-2 reaches develop, put GitHub CI back (Tom via the coordinator, 2026-12-10,
-    `../lir-develop-cluster/build/github-ci-order.md`): build and test on the arm64 runner with the stack's
-    packages from apt, copied from Lugh's job, in an ordinary commit; a test needing FUSE that the hosted
-    container cannot run is reported to the coordinator before it is left out.
-  - `ioc_check_test` already lets only the FUSE adapter name fuse.
-- `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
-  `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
-  afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
-- **Next after 3d-2: extents as tree keys and the full file size (decisions 37, 38 and 40)**, on `feature/extent-tree`,
-  before 4b. Decision 38 is written on `feature/extent-tree` (the bound, and ExtentMap.TheLargestFileIsOffTsLargestValue), not yet built. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
-  offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
-  tree's node format.
-- Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
-  and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
-  volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
-  repository there, read-only, and its uploads to `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and
-  gid below 1000 on all three nodes; it stays on Macha's mount until Ath says the volume is up). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
-  adapter, 3d and athd's root are built and gated. The coordinator has given the three nodes' access (kept
-  outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
-  `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
-  its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. GitHub CI is decision 36:
-  Ath has no workflow on any branch now (the last ones, on feature/3c-1, removed in 196e4ae); one comes back after
-  3d-2, as above.
+In progress:
 
-The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
-below are where each stands.
+1. **3d-2, the FUSE adapter, on `feature/fuse`** (`ath/adapters/fuse_session.{h,cpp}`, `ath/mount/mount_table`,
+   fuzz target `mount_table`, LLMS.yaml). `release` passed on jupiter, 229 of 229, the five FuseSessionTest cases
+   mounting for real; formatted in 1413a0e. Waiting in the claim queue for 2 cores for `check` (background wait).
+   Then: re-read LLMS.yaml (standing order); merge to develop; push origin then forge; record in COMPLETED.md;
+   tell the coordinator.
+2. **GitHub CI (decision 36)**: `.github/workflows/ci.yml` is drafted, uncommitted, until its commands pass in a
+   trixie container on a node (`../lir-develop-cluster/build/github-ci-order.md`; a FUSE test the hosted
+   container cannot run is reported to the coordinator before it is left out).
+3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`**, before 4b.
+   Done there: decision 38 (775ea71: `max_file_size` is 2^63 - 1, test
+   ExtentMap.TheLargestFileIsOffTsLargestValue), not yet built. Next, red first, from design 4.9 and the operation
+   tables: `'e' ino offset` keys over a head-tree port with a fake, small files inline, range edits, deltas
+   carrying only changed extents, a content conflict moving the loser's extents aside, a file past 4,096
+   extents, the stored form's version, and a fuzz target. No deploy before Dagda answers the head-tree limits
+   (Open items).
 
-The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
-(`github.com/tomdionysus/ath`).
+Then, in order:
 
-The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
-patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only (hosted CI: decision 36). Membership is
-Dannan's and Dagda's (2026-12-08): Ath keeps none of its own and follows Dannan's placement; a node cannot join a
-running cluster before Dannan's placement with transfer (0.17.0 at the earliest), so a cluster has founding nodes.
+4. **4b, athd as a node**: `run_node_program` owns the Dannan node, `dagda::Node` on the same Context, three
+   founding nodes, the root builds every clock (ready for Dannan 0.15.0); config with one cluster extent size,
+   1 MiB (decision 39), refusing to start when it differs from the volume's founding size; a systemd mount unit.
+   Gate: Dannan's simulation harness with `check_convergence` across splits and heals, Macha's multi-node
+   convergence cases (43), and a write on one build node's mount read from the other two.
+5. **The deb** built on a build node (amd64 leg per the standing order); Tom publishes; install on the three volume
+   nodes from apt (`apt-get -s` first, pin what must not move, never restart two at once), mount
+   `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
+   `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
+   Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word.
+6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
+   lseek and copy_file_range on extents); macFUSE's gaps.
 
-Next, in order (each step ends in a gate):
+Deferred by decision 31 until the merged-engine daemon works: 5 the agreed engine's single-register operations
+(Dannan's linearizability checker); 6 the client protocol, capabilities, tickets and quota; 7 sessions,
+delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
+(pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
 
-3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
-   a fake, a `crypto::Hash` fake and a piece-cutter fake. 3a, 3b, 3c-1 done; 3c-2 (the
-   read observer, hint, idle_for, extents) follows 4b. Gate: a mount on one node passes the operation table on the
-   fake.
-4. **The merged engine and a three-node mount.**
-   - 4a, the engine: the namespace as Ath's own Dagda Heads space (`SpaceSpec`: Ath's tree codec, the merge with
-     decisions 20 and 21, `Mutation::introduced` naming the pieces a commit claims), behind the metadata port, from
-     Macha's tree, merge and namespace service as `macha/docs/ath-map.md` lands them in (a). Gate: Macha's tree,
-     entries, service and merge cases (72) and the operation table's Part 3, on Dagda in-process.
-   - 3d, the FUSE adapter (low-level API, macFUSE's gaps per operation, the errno map with ENFILE and EBADF), over
-     the fake, then the engine; adoption of a moved head by tree diff, invalidating the kernel's entries.
-   - 4b, athd as a node: `run_node_program` owns the Dannan node; `dagda::Node` on the same Context; three founding
-     nodes; the root builds every clock (ready for 0.15.0's Suite argument). Gate: Dannan's simulation harness with
-     `check_convergence` across splits and heals, Macha's multi-node convergence cases (43), and on three build
-     nodes a write on one mount read from the other two. Then the deb, published by Tom, installed on the three
-     volume nodes (decision 32).
-   - Then Macha's suite against libath and the measured comparison with Macha.
-Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (the agreed engine).
+Notes:
 
-5. **The agreed engine's single-register operations** on Dannan 0.14.0, the rest behind a port whose fake commits
-   several registers atomically; reads strict. Gate: the table on a simulated cluster with Dannan's
-   linearizability checker.
-6. **The client protocol, capabilities, tickets and quota.**
-7. **Sessions, delegations and locks.** Gate: the same checkers with delegations on, across splits, restarts and
-   clock skew.
-8. **Collection**, once Dagda's provider clock lands.
-9. **Atomic commit and the durable store**, when they land. Gate: pjdfstest and the generic part of xfstests.
-10. **Macha's cutover** (Macha's work) and **the measured comparison with CephFS**.
+- At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
+  `SteadyTimeSource` and `SystemWallClock`); `Nodes::partition()` counts votes, so a cleanly stopped peer reads
+  whole, not minority, and tests expecting a minority change. Ath has no listener yet, so its TLS policy changes
+  no code.
+- `build/remote.sh <ip> <jobs> <step> <log>` runs a gate detached on a node; `build/remote-result.sh` reads it
+  afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
+- Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
+  (0.17.0 at the earliest), so a cluster has founding nodes.
+- No question to Tom is open.
 
 ## Standing orders
 
