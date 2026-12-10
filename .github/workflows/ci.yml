@@ -45,7 +45,7 @@ jobs:
             libdannan-dev=0.14.1 libdagda-dev=0.8.2 \
             libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev libgmock-dev libfuse3-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: ath
 
