@@ -45,9 +45,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   adapter, 3d and athd's root are built and gated. The coordinator has given the three nodes' access (kept
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
-  its order, after 0.8.3 and DurableStore.
-- No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
-  there is no hosted CI (decision 26).
+  its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
+- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. There is no hosted CI
+  (decision 26). GitHub CI runs only on develop and main, and a failing workflow is switched off (Tom, 2026-12-10):
+  Ath has no workflow on any branch (the last ones, on feature/3c-1, removed in 196e4ae), and none is added.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.

@@ -12,7 +12,8 @@ stack: it runs on [Dannan](https://github.com/tomdionysus/dannan), the network, 
 [Dagda](https://github.com/tomdionysus/dagda), the store, with post-quantum cryptography
 throughout.
 
-Ath is at its start: the skeleton builds and tests, and serves nothing yet. The design is in
+Ath is in development: the filesystem engine, its store adapter and the mount layer build and
+test, and there is no daemon or FUSE mount yet. The design is in
 `TODO/2026-12-06-design.md` and the plan in `TODO/ACTIVE.md`.
 
 ## Building
