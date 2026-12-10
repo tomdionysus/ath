@@ -66,7 +66,8 @@ struct Limits {
   uint64_t dirty_bytes = uint64_t{64} << 20;
   // Files open at once (ENFILE past it).
   size_t handles = 4096;
-  // The most bytes one read or write moves.
+  // The most bytes one read or write moves; a read moves meta::extents_range_max at most, its plan
+  // being one extents answer.
   uint64_t io_max = uint64_t{1} << 20;
 };
 
@@ -184,7 +185,7 @@ class Filesystem {
   void flush_all(Due due, Answer<Nothing> done);
   void write_when_room(Handle handle, uint64_t offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
   void place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done);
-  void read_planned(const data::ExtentMap& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
+  void read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
                     Executor executor, Answer<data::Bytes> done);
   void size_change(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
 

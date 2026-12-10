@@ -440,8 +440,9 @@ class MergedMergeKeyedTest : public MergedMergeTest {
     }
   }
 
-  data::ExtentMap extents(const Branch& branch, Ino ino) {
-    const auto reply = reader(branch).extents(ino);
+  // The file's extents over its first range: every file these tests lay fits in one.
+  data::ExtentRange extents(const Branch& branch, Ino ino) {
+    const auto reply = reader(branch).extents(ino, 0, meta::extents_range_max);
     EXPECT_TRUE(reply.ok()) << meta::error_name(reply.error);
     return reply.value;
   }
@@ -530,7 +531,7 @@ TEST_F(MergedMergeKeyedTest, AKeyedWinnerReplacesAHeldMapAndAHeldWinnerClearsThe
   on(c, 2, [&](Edit& e) { return e.write(h.ino, 0, piece(5, 10), 0, 10, owner).error; });
   const Branch n = merged(merge(b, c));
   EXPECT_EQ(find(n, root_ino, "f")->ino, h.ino);
-  EXPECT_EQ(extents(n, h.ino).size(), 10u);
+  EXPECT_EQ(extents(n, h.ino).size, 10u);
   counts_agree(n);
 }
 

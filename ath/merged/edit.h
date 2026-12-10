@@ -80,8 +80,9 @@ class Edit {
   meta::Reply<> setxattr(meta::Ino ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller);
   meta::Reply<> removexattr(meta::Ino ino, const std::string& name, const meta::Caller& caller);
 
-  // The whole map; again for a keyed file past data::max_extents.
-  meta::Reply<data::ExtentMap> extents(meta::Ino ino) const;
+  // The size and the extents over [offset, offset + length), the length cut to
+  // meta::extents_range_max; for a keyed file one scan of its entries from offset + 1.
+  meta::Reply<data::ExtentRange> extents(meta::Ino ino, uint64_t offset, uint64_t length) const;
   // The piece's object id must be the store's (object_id_size bytes).
   meta::Reply<meta::Attr> write(meta::Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
                                 const meta::Caller& caller);

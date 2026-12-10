@@ -10,50 +10,24 @@ The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dag
 
 In progress:
 
-3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
-   before 4b. 38, 40-1 and 40-2 build and pass `release`, 240 of 240 (ec4fe2e). Committed: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
-   alternative, tag 5, key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed` and
-   `stored`, tree form `extents_keyed` 3 and a flat byte; valid_key, valid_entry, record_fault, shape, references;
-   tests in `merged_format_test.cpp`); fuzz seeds (509c3c2). Next:
-   each red first:
-   - 40-2, the edit, built (fda0be0): a record holding more than `held_extents_max` (64, to be
-     measured) extents keys them; write, punch and setattr's size go through `Edit::change_content`, which for a
-     keyed file scans `[from, to)` once from `extent_key(ino, from)` (an extent keyed by its end), rebuilds only
-     the entries the range's ends cut, erases those inside, and keeps `FileRecord::stored`. Growing is the record
-     alone. No range is refused for its size (decision 42): `range_extents_max` is removed; unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past
-     4,096: the ranged port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model
-     check against one map). No test named the removed bound.
-   - 40-3, the merge (f19540f), with the bound removed, passes `release`, 244 of 244: content is whole-file by stamp (M.7); the side whose content stands
-     brings its 'e' entries where the heads differ (`Version::content_secondary`, erasing the primary's it
-     lacks, claiming the pieces it brings); a file gone or agreed leaves them for collection. A concurrent
-     content change whose loser is keyed refuses the merge (the head set aside) until 40-4's child object.
-     Tests: `MergedMergeKeyedTest`, four cases.
-   - 40-4, conflict entries done (decision 43, release 247 of 247): the 'y' key form; a made conflict
-     copies the 'e' entries of the side its content came from, a taken one brings the secondary's 'y',
-     a dropped one erases the primary's; remove_file erases a file's 'y'. Next in 40-4: reading a file
-     past 4,096 extents, then docs/operations.md, the gate and the merge to develop.
-     The ranged read, as designed (not yet written): the port's `extents(ino, ...)` takes an offset and a
-     length and answers `meta::ExtentRange { size, std::vector<data::Extent> }`, every extent overlapping
-     the range, in one snapshot (POSIX read atomicity: no paging). No 4,096 cap: the bound is the
-     range's length, which the engine cuts at its own `extents_range_max` (1 MiB; each extent is at
-     least a byte); the filesystem refuses an io_max above it at construction. Read plans come from
-     a free function over the list (factored from ExtentMap::read). Both engines (Namespace filters
-     its map; Edit scans 'e' from offset + 1 with no `most`), the fake, Filesystem::read and their
-     tests change; Edit::extents stops returning again. Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
-     (`conflict_extent_key`, `_prefix`, `_of_key`; valid_key and valid_entry; a test beside the 'e' key tests
-     at `merged_format_test.cpp` 571 to 621). Merge: run() groups 'y' differences by conflict key; a conflict
-     made by settle (content loser, or a keyed name-clash loser in resolve_clashes) copies the whole entry set
-     of the side its content came from (scan of that root's `extent_prefix`) to 'y' and claims the pieces; a
-     conflict taken from the secondary brings its 'y' differences; an erased conflict erases the primary's 'y'
-     entries by prefix. Edit::remove_file erases the file's 'y' entries with its 'x' (so the merge is
-     order-free); 'e' entries stay left for collection (41). Tests (red first): rewrite
-     `ConcurrentContentOnAKeyedFileIsRefusedUntilItsConflictCanHoldIt` to expect the conflict with the loser's
-     entries in both orders, a second merge adding none; a keyed name-clash loser keeps its entries; a superseded
-     conflict takes its entries in both orders. Then reading a file past 4,096 extents (the ranged read).
-   Before the branch merges, `docs/operations.md` states the keyed form and the merge over entries (no doc says
-   them yet). Dagda 0.8.2's tree is read from
-   `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim: `Tree::scan(root, store, from, visitor)` with
-   next, stop and seek; `update(root, store, changes)` costs the change.
+3. **Extents as tree keys and the full file size (decisions 37, 38, 40 to 43), on `feature/extent-tree`**
+   (local, unpushed), before 4b. Done and green: 38; 40-1, the `'e' ino end` key form; 40-2, the keyed
+   edit; 40-3, the merge over entries; 40-4's conflict entries, the `'y' ino kind dot end` form (decision
+   43, e278225, `release` 247 of 247). The format, edit and merge are recorded in `TODO/COMPLETED.md` when
+   the branch merges.
+   - 40-4, the ranged read, written and building (red tests with it): the port's `extents(ino, offset,
+     length, ...)` answers `data::ExtentRange { size, extents }`, every extent overlapping the range in one
+     snapshot (POSIX read atomicity: no paging), the length cut to `meta::extents_range_max` (1 MiB). No
+     4,096 cap and no `again`: a keyed file is one scan of its 'e' entries over the range. A read's plan is
+     `ExtentRange::read`; `ExtentMap::read` goes through `ExtentMap::range`. `Filesystem::read` cuts its
+     length to the lesser of io_max and `extents_range_max` (a cut, not a refusal at construction: a read
+     may return fewer bytes than asked). Tests: `MergedEditKeyedTest` reads range by range against the
+     model, a file of 4,106 extents in one answer, the cut; the namespace's range filter; a filesystem read
+     with io_max past the answer.
+   - Next: `docs/operations.md` states the keyed form, the 'y' conflict entries, the merge over entries
+     and the ranged read; then `tools/ci.sh check` and `release`; merge to develop, push origin then forge,
+     tell the coordinator, record in `TODO/COMPLETED.md`.
+   Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
 

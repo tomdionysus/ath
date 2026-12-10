@@ -323,6 +323,10 @@ void op_init(void* userdata, fuse_conn_info* connection) {
   fuse_set_feature_flag(connection, FUSE_CAP_READDIRPLUS);
   connection->time_gran = 1;
   connection->max_write = session.options().max_write;
+#ifdef __linux__
+  // libfuse refuses an init that disagrees with the max_read mount option.
+  connection->max_read = session.options().max_read;
+#endif
 }
 
 void op_lookup(fuse_req_t request, fuse_ino_t parent, const char* name) { session_of(request).mount().lookup(parent, name, reply_of(request)); }
@@ -598,6 +602,9 @@ std::optional<std::string> FuseSession::start() {
 
   std::string options = "fsname=" + _options.fsname + ",subtype=ath,default_permissions";
   if (_options.allow_other) options += ",allow_other";
+#ifdef __linux__
+  options += ",max_read=" + std::to_string(_options.max_read);
+#endif
   std::vector<std::string> storage{"athd", "-o", options};
   std::vector<char*> argv;
   for (auto& arg : storage) argv.push_back(arg.data());

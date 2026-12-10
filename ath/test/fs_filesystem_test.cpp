@@ -124,7 +124,7 @@ class FilesystemTest : public ::testing::Test {
   Outcome<Reply<meta::Attr>> getattr(meta::Ino ino) {
     return await<meta::Attr>([&](auto done) { filesystem.getattr(ino, deadline, io.get_executor(), done); });
   }
-  uint64_t committed_size(meta::Ino ino) { return metadata.space().extents(ino).value.size(); }
+  uint64_t committed_size(meta::Ino ino) { return metadata.space().extents(ino, 0, 0).value.size; }
 
   boost::asio::io_context io;
   WallFake wall;
@@ -299,6 +299,29 @@ TEST_F(FilesystemTest, AReadIsBoundedByIoMax) {
   const auto got = read(handle, 0, fs::Limits{}.io_max * 2);
   ASSERT_TRUE(got.ok() && got.value.ok());
   EXPECT_EQ(got.value.value.size(), fs::Limits{}.io_max);
+}
+
+fs::Limits wide_limits() {
+  fs::Limits limits;
+  limits.io_max = 4 * meta::extents_range_max;
+  return limits;
+}
+
+class FilesystemWideTest : public FilesystemTest {
+ protected:
+  FilesystemWideTest() : FilesystemTest(wide_limits()) {}
+};
+
+// A read's plan is one extents answer, so an io_max past it still reads one answer's range.
+TEST_F(FilesystemWideTest, AReadIsBoundedByTheLongestExtentsAnswer) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(2 * meta::extents_range_max, 5);
+  ASSERT_TRUE(write(handle, 0, bytes).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  const auto got = read(handle, 100, 2 * meta::extents_range_max);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, data::Bytes(bytes.begin() + 100, bytes.begin() + 100 + meta::extents_range_max));
 }
 
 TEST_F(FilesystemBoundTest, AWritePastTheBoundFlushesFirst) {  // decision 15
