@@ -28,7 +28,10 @@ In progress:
      lacks, claiming the pieces it brings); a file gone or agreed leaves them for collection. A concurrent
      content change whose loser is keyed refuses the merge (the head set aside) until 40-4's child object.
      Tests: `MergedMergeKeyedTest`, four cases.
-   - 40-4, next, not yet written (decision 43). Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
+   - 40-4, conflict entries done (decision 43, release 247 of 247): the 'y' key form; a made conflict
+     copies the 'e' entries of the side its content came from, a taken one brings the secondary's 'y',
+     a dropped one erases the primary's; remove_file erases a file's 'y'. Next in 40-4: reading a file
+     past 4,096 extents (the ranged read), then docs/operations.md, the gate and the merge to develop. Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
      (`conflict_extent_key`, `_prefix`, `_of_key`; valid_key and valid_entry; a test beside the 'e' key tests
      at `merged_format_test.cpp` 571 to 621). Merge: run() groups 'y' differences by conflict key; a conflict
      made by settle (content loser, or a keyed name-clash loser in resolve_clashes) copies the whole entry set

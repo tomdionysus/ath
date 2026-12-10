@@ -12,6 +12,8 @@
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
 // - decision 40: a keyed file holds its size and stored byte count alone, and each extent is an entry under (inode, end),
 //   ordered within the file, naming its piece; the largest file is 2^63 - 1 bytes;
+// - decision 43: a conflict's keyed alternative holds its extents as entries of the same form under
+//   the conflict's key, ordered by end;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
 // - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
@@ -620,6 +622,49 @@ TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndStartAtOrAfterZero) {
   // Each form holds only its own value.
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), NameLink{ino}));
   EXPECT_FALSE(valid_entry(file_key(ino), entry(1, 10)));
+}
+
+TEST(MergedFormatExtentTest, AConflictsExtentsAreEntriesUnderItsKey) {
+  // Decision 43: a keyed alternative's extents are 'y' entries, the 'e' form under the conflict's key.
+  const Ino ino = make_ino(1, 7);
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(ino, "a", 0)};
+  content.alternative.keyed = true;
+  const std::string key = conflict_key(content);
+  const std::string prefix = conflict_extent_prefix(key);
+  EXPECT_EQ(prefix[0], 'y');
+  EXPECT_EQ(prefix.substr(1), key.substr(1));
+  // Every conflict of a file is under one prefix, after its 'e' entries' and apart from the next file's.
+  EXPECT_EQ(prefix.rfind(conflict_extents_prefix(ino), 0), 0u);
+  EXPECT_LT(conflict_extent_key(key, data::max_file_size), conflict_extents_prefix(ino + 1));
+  std::string last_key;
+  for (uint64_t end : {uint64_t{1}, uint64_t{256}, uint64_t{1} << 40, data::max_file_size}) {
+    const auto entry_key = conflict_extent_key(key, end);
+    EXPECT_EQ(entry_key.rfind(prefix, 0), 0u);
+    EXPECT_TRUE(valid_key(entry_key)) << end;
+    const auto back = conflict_extent_of_key(entry_key);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_EQ(back->first, key);
+    EXPECT_EQ(back->second, end);
+    EXPECT_FALSE(extent_of_key(entry_key).has_value());
+    if (!last_key.empty()) {
+      EXPECT_LT(last_key, entry_key) << end;
+    }
+    last_key = entry_key;
+  }
+  EXPECT_TRUE(valid_entry(conflict_extent_key(key, 10), entry(1, 10)));
+  EXPECT_FALSE(valid_entry(conflict_extent_key(key, 9), entry(1, 10)));
+  EXPECT_FALSE(valid_entry(conflict_extent_key(key, 10), content));
+  EXPECT_FALSE(valid_key(conflict_extent_key(key, 0)));
+  EXPECT_FALSE(valid_key(conflict_extent_key(key, data::max_file_size + 1)));
+  EXPECT_FALSE(valid_key(prefix));
+  EXPECT_FALSE(valid_key(conflict_extent_key(key, 10) + "x"));
+  // A kind no conflict has, and inode 0, are refused.
+  std::string odd = conflict_extent_key(key, 10);
+  odd[9] = 9;
+  EXPECT_FALSE(valid_key(odd));
+  EXPECT_FALSE(valid_key(conflict_extent_key(conflict_prefix(0) + key.substr(9), 10)));
+  EXPECT_FALSE(conflict_extent_of_key(extent_key(ino, 10)).has_value());
+  EXPECT_FALSE(conflict_extent_of_key(key).has_value());
 }
 
 TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {
