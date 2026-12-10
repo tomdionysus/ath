@@ -42,7 +42,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
     session). The session knows its own mount by device (`mounts_at`), and
     `ath/test/adapters_fuse_session_test.cpp` mounts for real (root and /dev/fuse, else skipped).
     `.github/workflows/ci.yml` (decision 36) is drafted, uncommitted until its commands pass in a trixie
-    container on a node. LLMS.yaml is written, validated and committed (9746464), and sent to the LLMS.yaml session and the coordinator. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
+    container on a node. LLMS.yaml is written, validated and committed (9746464, 17909d7), and sent to the LLMS.yaml session and the coordinator. Next, in order: build and fix on a claimed node (watch `<linux/fs.h>` beside `<sys/mount.h>`); a real mount test on a node (root,
     a fake Filesystem or the cluster of one); format; gate check then release; merge to develop; push origin
     then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
     The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
@@ -154,6 +154,19 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   - Schema suggestions (Tom, 2026-12-10). Whenever Ath finds something the schema could usefully say, the LLMS.yaml
     session is told what it is, a real example from Ath, and who would use it; that session collates them for Tom.
     Until Tom has reviewed a suggestion, a field of Ath's own begins with `x-`. No work waits for an answer.
+  - It states what holds now (the coordinator, 2026-12-10). The ML-KEM and ML-DSA standards entries are out, and
+    the constraint says the cluster connections are classical today, with post-quantum coming through Dannan;
+    `purpose` calls post-quantum throughout the aim. The entries come back, as plain statements of use, in the
+    release that builds on Dannan 0.15.0.
+  - Gaps it should point to and cannot yet, each written with the work it belongs to: libath's public API
+    reference (step 3), athd's settings reference (4b), a CHANGELOG (the first tag), the packaging document (the
+    deb). Distribution and libath's interface go in when they exist.
+- amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
+  Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
+  `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
+  in the package build and lintian fails it on an error or a warning. Only `*_amd64.deb` files are staged, in
+  `../tomcully-apt/incoming/ath/<version>/`, and the coordinator gets the run, its result and each sha256. Ath
+  has no package yet: the workflow is written with the first deb, and its amd64 leg runs straight after that tag.
 
 ## Open items
 
