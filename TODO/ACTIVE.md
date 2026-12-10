@@ -23,8 +23,36 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
 - Done: 3a, 3b, 3c-1 and 4a-1 to 4a-5 (the stored form, Edit and EditMutation, the merge, the engine, the
   PieceStore over Dagda's objects), 187 of 187 (`TODO/COMPLETED.md`).
-- **Next: 3d**, the FUSE adapter (libfuse 3 low-level, macFUSE's gaps, the errno map). On jupiter, `check` needs
-  `/usr/lib/llvm-19/bin` on the PATH for clang-format.
+- **In progress: 3d**, the FUSE adapter, in two parts. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH
+  for clang-format. Nothing is written yet; the shape (2026-12-10, within decisions 8, 14 and 15, not new ones):
+  - 3d-1, `ath/mount/` (`ath::mount`), plain code over `fs::Filesystem`, tested with a fake reply:
+    - `Mount` takes each kernel request as values plus a `std::shared_ptr<Reply>`. `Reply` is the port: error(errno),
+      entry, attr, open, create, write, data, readlink, statfs, xattr_size, directory(entries, plus) answering how
+      many fit, none, and on_interrupt. The real one wraps `fuse_req_t` (3d-2); the fake records.
+    - Inode numbers pass through unmapped (the FUSE root is 1, as `meta::root_ino` is), generation 0.
+    - Mode-bit and ACL checks: mount with `default_permissions`, so the kernel checks them (C.4); the kernel
+      applies the umask (K.3, no default ACLs yet).
+    - Lookup counts (N.1, N.3, L.3): entry replies raise them, excluding `.` and `..`; forget and forget_multi
+      lower them. A per-inode reconcile on Mount's strand holds the inode at 0 to 1 and releases it at 0, one
+      call in flight per inode. Filesystem gains hold and let_go, passing to `Metadata::hold` and `release`.
+    - The errno map: `meta::Error` to errno (ENODATA is ENOATTR on macOS). Fault unavailable or timed_out: a hard
+      mount waits on an injected `when_reachable` function (event-driven, no fixed retry interval) and retries;
+      a mount set to fail at the deadline answers EIO (C.7, decision 8). An interrupt answers EINTR only while
+      waiting to retry; an engine call already made is left to finish (C.5).
+    - Requests in flight are bounded per mount; past the bound EAGAIN (C.8).
+    - getxattr and listxattr answer size 0 with the length and a short buffer with ERANGE (X.4).
+    - opendir checks for a directory; fsyncdir answers 0, since a namespace change commits when answered.
+    - fallocate: PUNCH_HOLE with KEEP_SIZE is punch; ZERO_RANGE is punch, then extends the size without
+      KEEP_SIZE; mode 0 is EOPNOTSUPP until Dagda's reservations (decision 17, a recorded gap).
+    - Left to the kernel's fallback until 3c-2 exposes extents: lseek's SEEK_DATA and SEEK_HOLE, and
+      copy_file_range (ENOSYS). Locks are local (no lock ops) until step 7. ioctl, poll and bmap are ENOSYS (C.10).
+    - statfs adds an injected capacity function to the engine's usage (F.1).
+  - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
+    `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
+    test on a build node (needs `/dev/fuse` and libfuse3-dev there; check before 3d-2). Then macFUSE's gaps.
+  - `ioc_check_test` already lets only the FUSE adapter name fuse.
+- `build/remote.sh` holds its ssh session open for the whole job. basemind 0.34.0 means reopening the session, so
+  make the script run the job detached on the node, with a log file and an exit marker, before the next long gate.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
   and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
