@@ -1,0 +1,566 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#include "ath/mount/mount.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <boost/asio/post.hpp>
+#include <cerrno>
+#include <utility>
+
+#include "ath/mount/errno.h"
+
+namespace ath::mount {
+
+using dannan::contract::Deadline;
+using dannan::contract::Executor;
+using dannan::contract::Fault;
+using dannan::contract::Nothing;
+using dannan::contract::Outcome;
+
+namespace {
+
+fs::OpenFlags open_flags(int flags) {
+  const int access = flags & O_ACCMODE;
+  fs::OpenFlags out;
+  out.read = access == O_RDONLY || access == O_RDWR;
+  out.write = access == O_WRONLY || access == O_RDWR;
+  out.append = (flags & O_APPEND) != 0;
+  out.truncate = (flags & O_TRUNC) != 0;
+  return out;
+}
+
+// What a listxattr answer carries: each name followed by a NUL.
+data::Bytes name_list(const std::vector<std::string>& names) {
+  data::Bytes out;
+  for (const auto& name : names) {
+    out.insert(out.end(), name.begin(), name.end());
+    out.push_back(0);
+  }
+  return out;
+}
+
+// X.4: the length for a size of 0, ERANGE for a short buffer, else the bytes.
+void answer_sized(Reply& reply, const data::Bytes& value, size_t size) {
+  if (size == 0) return reply.xattr_size(value.size());
+  if (value.size() > size) return reply.error(ERANGE);
+  reply.data(value);
+}
+
+}  // namespace
+
+std::optional<meta::Type> type_of_mode(uint32_t mode) noexcept {
+  switch (mode & S_IFMT) {
+    case S_IFREG:
+      return meta::Type::regular;
+    case S_IFDIR:
+      return meta::Type::directory;
+    case S_IFLNK:
+      return meta::Type::symlink;
+    case S_IFIFO:
+      return meta::Type::fifo;
+    case S_IFSOCK:
+      return meta::Type::socket;
+    case S_IFCHR:
+      return meta::Type::char_device;
+    case S_IFBLK:
+      return meta::Type::block_device;
+    default:
+      return std::nullopt;
+  }
+}
+
+// One kernel request, from admission until it is answered and every call holding it has ended. Its
+// end lowers the in-flight count.
+struct Mount::Pending {
+  Pending(ReplyPtr reply_, bool change_, std::atomic<size_t>& in_flight_) : reply(std::move(reply_)), change(change_), in_flight(in_flight_) {}
+  ~Pending() { --in_flight; }
+  Pending(const Pending&) = delete;
+  Pending& operator=(const Pending&) = delete;
+
+  // The reply, marked answered: the caller answers through it now.
+  Reply& answer() {
+    answered = true;
+    return *reply;
+  }
+  void fail(int errnum) {
+    if (answered) return;
+    answered = true;
+    reply->error(errnum);
+  }
+
+  const ReplyPtr reply;
+  // A change that timed out may have committed, so it is not tried again.
+  const bool change;
+  std::atomic<size_t>& in_flight;
+  // On the strand, once the first engine call is made.
+  bool answered = false;
+  bool waiting = false;
+  // The next attempt, while waiting; it holds the request only weakly.
+  std::function<void()> retry;
+};
+
+Mount::Mount(fs::Filesystem& filesystem, Executor strand, WhenReachable when_reachable, Capacity capacity, Options options, dannan::status::ScopedLogger log)
+    : _filesystem(filesystem),
+      _strand(std::move(strand)),
+      _when_reachable(std::move(when_reachable)),
+      _capacity(std::move(capacity)),
+      _options(options),
+      _log(std::move(log)) {}
+
+Mount::PendingPtr Mount::admit(ReplyPtr reply, bool change) {
+  if (_stopped) {
+    reply->error(EIO);
+    return nullptr;
+  }
+  if (_in_flight.fetch_add(1) >= _options.in_flight) {
+    --_in_flight;
+    reply->error(EAGAIN);
+    return nullptr;
+  }
+  auto pending = std::make_shared<Pending>(std::move(reply), change, _in_flight);
+  std::weak_ptr<Pending> weak = pending;
+  pending->reply->on_interrupt([this, weak] {
+    boost::asio::post(_strand, [this, weak] {
+      if (auto held = weak.lock()) interrupted(held);
+    });
+  });
+  return pending;
+}
+
+template <typename T, typename Call, typename Decided>
+void Mount::attempt(PendingPtr pending, Call call, Decided decided) {
+  call(_options.deadline, _strand, [this, pending, call, decided](Outcome<meta::Reply<T>> out) mutable {
+    if (pending->answered) return;
+    if (out.ok()) {
+      if (!out.value.ok()) return pending->fail(errno_of(out.value.error));
+      return decided(pending, std::move(out.value.value));
+    }
+    // The engine did not decide. Unreached, it changed nothing; timed out, a change may have committed.
+    const bool again = out.fault == Fault::unavailable || (out.fault == Fault::timed_out && !pending->change);
+    if (!again || !_options.wait_for_cluster || _stopped) {
+      if (out.fault == Fault::timed_out && pending->change) _log.warn("a change timed out and may have committed; answered EIO: " + out.message);
+      return pending->fail(EIO);
+    }
+    std::weak_ptr<Pending> weak = pending;
+    pending->retry = [this, weak, call, decided]() mutable {
+      if (auto held = weak.lock()) attempt<T>(std::move(held), call, decided);
+    };
+    wait(std::move(pending));
+  });
+}
+
+void Mount::wait(PendingPtr pending) {
+  pending->waiting = true;
+  _waiting.push_back(std::move(pending));
+  if (_subscribed) return;
+  _subscribed = true;
+  _when_reachable([this] { boost::asio::post(_strand, [this] { reachable(); }); });
+}
+
+void Mount::reachable() {
+  _subscribed = false;
+  auto waiting = std::move(_waiting);
+  _waiting.clear();
+  for (auto& pending : waiting) {
+    pending->waiting = false;
+    auto retry = std::move(pending->retry);
+    pending->retry = nullptr;
+    if (_stopped) {
+      pending->fail(EIO);
+    } else if (retry) {
+      retry();
+    }
+  }
+  auto unsettled = std::move(_unsettled);
+  _unsettled.clear();
+  for (const meta::Ino ino : unsettled) settle(ino);
+}
+
+void Mount::interrupted(const PendingPtr& pending) {
+  if (!pending->waiting) return;
+  pending->waiting = false;
+  pending->retry = nullptr;
+  _waiting.erase(std::remove(_waiting.begin(), _waiting.end(), pending), _waiting.end());
+  pending->fail(EINTR);
+}
+
+void Mount::stop() {
+  _stopped = true;
+  boost::asio::post(_strand, [this] {
+    auto waiting = std::move(_waiting);
+    _waiting.clear();
+    for (auto& pending : waiting) {
+      pending->waiting = false;
+      pending->retry = nullptr;
+      pending->fail(EIO);
+    }
+  });
+}
+
+// Lookup counts.
+
+void Mount::raise(meta::Ino ino, uint64_t count) {
+  _known[ino].count += count;
+  settle(ino);
+}
+
+void Mount::forget(meta::Ino ino, uint64_t count) {
+  boost::asio::post(_strand, [this, ino, count] {
+    const auto it = _known.find(ino);
+    if (it == _known.end()) return;
+    it->second.count -= std::min(count, it->second.count);
+    settle(ino);
+  });
+}
+
+void Mount::settle(meta::Ino ino) {
+  const auto it = _known.find(ino);
+  if (it == _known.end() || it->second.busy) return;
+  Known& known = it->second;
+  const bool want = known.count > 0;
+  if (want == known.held) {
+    if (!want) _known.erase(it);
+    return;
+  }
+  if (_stopped) return;
+  known.busy = true;
+  auto settled = [this, ino, want](Outcome<meta::Reply<Nothing>> out) {
+    auto& entry = _known[ino];
+    entry.busy = false;
+    if (!out.ok()) {
+      // Tried again when the cluster is reachable; the count may have moved by then.
+      _unsettled.insert(ino);
+      if (!_subscribed) {
+        _subscribed = true;
+        _when_reachable([this] { boost::asio::post(_strand, [this] { reachable(); }); });
+      }
+      return;
+    }
+    // A refused hold is an inode the filesystem no longer has (stale), and a refused let-go one the
+    // session did not hold: either way, the session holds nothing.
+    entry.held = want && out.value.ok();
+    if (want && !entry.held) {
+      _log.debug("the kernel knows an inode the filesystem no longer has: " + std::to_string(ino));
+      return;
+    }
+    settle(ino);
+  };
+  if (want) {
+    _filesystem.hold(ino, _options.deadline, _strand, std::move(settled));
+  } else {
+    _filesystem.let_go(ino, _options.deadline, _strand, std::move(settled));
+  }
+}
+
+uint64_t Mount::lookups(meta::Ino ino) const {
+  const auto it = _known.find(ino);
+  return it == _known.end() ? 0 : it->second.count;
+}
+
+bool Mount::held(meta::Ino ino) const {
+  const auto it = _known.find(ino);
+  return it != _known.end() && it->second.held;
+}
+
+// The namespace.
+
+void Mount::lookup(meta::Ino parent, std::string name, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, parent, name](Deadline deadline, Executor executor, auto done) { _filesystem.lookup(parent, name, deadline, executor, std::move(done)); },
+      [this](const PendingPtr& pending, meta::Attr attr) {
+        raise(attr.ino, 1);
+        pending->answer().entry(attr);
+      });
+}
+
+void Mount::getattr(meta::Ino ino, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
+}
+
+void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, ino, set, caller](Deadline deadline, Executor executor, auto done) { _filesystem.setattr(ino, set, caller, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
+}
+
+void Mount::readlink(meta::Ino ino, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<std::string>(
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.readlink(ino, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, std::string target) { pending->answer().link_target(target); });
+}
+
+void Mount::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.make(parent, name, node, caller, deadline, executor, std::move(done));
+      },
+      [this](const PendingPtr& pending, meta::Attr attr) {
+        raise(attr.ino, 1);
+        pending->answer().entry(attr);
+      });
+}
+
+void Mount::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, ino, parent, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.link(ino, parent, name, caller, deadline, executor, std::move(done));
+      },
+      [this](const PendingPtr& pending, meta::Attr attr) {
+        raise(attr.ino, 1);
+        pending->answer().entry(attr);
+      });
+}
+
+void Mount::unlink(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.unlink(parent, name, caller, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::rmdir(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.rmdir(parent, name, caller, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, parent, name, new_parent, new_name, flag, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.rename(parent, name, new_parent, new_name, flag, caller, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+// Open files.
+
+void Mount::open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  const fs::OpenFlags how = open_flags(flags);
+  attempt<fs::Handle>(
+      std::move(request),
+      [this, ino, how, caller](Deadline deadline, Executor executor, auto done) { _filesystem.open(ino, how, caller, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, fs::Handle handle) { pending->answer().open(handle); });
+}
+
+void Mount::create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}};
+  const fs::OpenFlags how = open_flags(flags);
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.make(parent, name, node, caller, deadline, executor, std::move(done));
+      },
+      [this, how, caller](const PendingPtr& pending, meta::Attr attr) {
+        attempt<fs::Handle>(
+            pending,
+            [this, ino = attr.ino, how, caller](Deadline deadline, Executor executor, auto done) {
+              _filesystem.open(ino, how, caller, deadline, executor, std::move(done));
+            },
+            [this, attr](const PendingPtr& opened, fs::Handle handle) {
+              raise(attr.ino, 1);
+              opened->answer().create(attr, handle);
+            });
+      });
+}
+
+void Mount::read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<data::Bytes>(
+      std::move(request),
+      [this, handle, offset, size](Deadline deadline, Executor executor, auto done) {
+        _filesystem.read(handle, offset, size, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, data::Bytes bytes) { pending->answer().data(bytes); });
+}
+
+void Mount::write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<uint64_t>(
+      std::move(request),
+      [this, handle, offset, bytes = std::move(bytes)](Deadline deadline, Executor executor, auto done) {
+        _filesystem.write(handle, offset, bytes, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, uint64_t count) { pending->answer().written(count); });
+}
+
+void Mount::flush(fs::Handle handle, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.flush(handle, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::release(fs::Handle handle, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.release(handle, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply) {
+  if (mode == Allocate::reserve) return reply->error(EOPNOTSUPP);
+  if (length == 0) return reply->error(EINVAL);
+  if (offset > data::max_file_size || length > data::max_file_size - offset) return reply->error(EFBIG);
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request),
+      [this, ino, offset, length, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.punch(ino, offset, length, caller, deadline, executor, std::move(done));
+      },
+      [this, ino, mode, offset, length, caller](const PendingPtr& pending, meta::Attr attr) {
+        const uint64_t end = offset + length;
+        if (mode != Allocate::zero || attr.size >= end) return pending->answer().error(0);
+        meta::SetAttr grow;
+        grow.size = end;
+        attempt<meta::Attr>(
+            pending,
+            [this, ino, grow, caller](Deadline deadline, Executor executor, auto done) {
+              _filesystem.setattr(ino, grow, caller, deadline, executor, std::move(done));
+            },
+            [](const PendingPtr& grown, meta::Attr) { grown->answer().error(0); });
+      });
+}
+
+// Directories.
+
+void Mount::opendir(meta::Ino ino, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<meta::Attr>(
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, meta::Attr attr) {
+        if (attr.type != meta::Type::directory) return pending->fail(ENOTDIR);
+        pending->answer().open(0);
+      });
+}
+
+void Mount::readdir(meta::Ino ino, uint64_t offset, size_t size, bool plus, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  // An entry takes at least 32 bytes of the kernel's buffer; the reply sends as many as fit.
+  const size_t max = std::clamp<size_t>(size / 32, 1, meta::readdir_page_max);
+  attempt<meta::DirPage>(
+      std::move(request),
+      [this, ino, offset, max](Deadline deadline, Executor executor, auto done) { _filesystem.readdir(ino, offset, max, deadline, executor, std::move(done)); },
+      [this, plus](const PendingPtr& pending, meta::DirPage page) {
+        const size_t sent = pending->answer().directory(page.entries, plus);
+        if (!plus) return;
+        for (size_t i = 0; i < sent && i < page.entries.size(); ++i) {
+          const auto& entry = page.entries[i];
+          if (entry.name != "." && entry.name != "..") raise(entry.attr.ino, 1);
+        }
+      });
+}
+
+void Mount::directory_done(ReplyPtr reply) { reply->error(0); }
+
+// The filesystem and extended attributes.
+
+void Mount::statfs(ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<meta::StatFs>(
+      std::move(request), [this](Deadline deadline, Executor executor, auto done) { _filesystem.statfs(deadline, executor, std::move(done)); },
+      [this](const PendingPtr& pending, meta::StatFs stat) {
+        Usage usage;
+        const uint64_t used = (stat.bytes + usage.block_size - 1) / usage.block_size;
+        usage.blocks = std::max(_capacity() / usage.block_size, used);
+        usage.blocks_free = usage.blocks - used;
+        // No inode table to fill: a file needs at least a block.
+        usage.files_free = usage.blocks_free;
+        usage.files = stat.inodes + usage.files_free;
+        usage.max_name = stat.max_name;
+        pending->answer().usage(usage);
+      });
+}
+
+void Mount::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, ino, name, value = std::move(value), flag, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.setxattr(ino, name, value, flag, caller, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::getxattr(meta::Ino ino, std::string name, size_t size, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<data::Bytes>(
+      std::move(request),
+      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.getxattr(ino, name, caller, deadline, executor, std::move(done));
+      },
+      [size](const PendingPtr& pending, data::Bytes value) { answer_sized(pending->answer(), value, size); });
+}
+
+void Mount::listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<std::vector<std::string>>(
+      std::move(request),
+      [this, ino, caller](Deadline deadline, Executor executor, auto done) { _filesystem.listxattr(ino, caller, deadline, executor, std::move(done)); },
+      [size](const PendingPtr& pending, std::vector<std::string> names) { answer_sized(pending->answer(), name_list(names), size); });
+}
+
+void Mount::removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.removexattr(ino, name, caller, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+}  // namespace ath::mount
