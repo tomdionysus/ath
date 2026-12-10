@@ -28,8 +28,17 @@ In progress:
      lacks, claiming the pieces it brings); a file gone or agreed leaves them for collection. A concurrent
      content change whose loser is keyed refuses the merge (the head set aside) until 40-4's child object.
      Tests: `MergedMergeKeyedTest`, four cases.
-   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count, then 40-3's
-     refusal lifted; reading a file past 4,096 extents. No commit bound (decision 42).
+   - 40-4, next, not yet written (decision 43). Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
+     (`conflict_extent_key`, `_prefix`, `_of_key`; valid_key and valid_entry; a test beside the 'e' key tests
+     at `merged_format_test.cpp` 571 to 621). Merge: run() groups 'y' differences by conflict key; a conflict
+     made by settle (content loser, or a keyed name-clash loser in resolve_clashes) copies the whole entry set
+     of the side its content came from (scan of that root's `extent_prefix`) to 'y' and claims the pieces; a
+     conflict taken from the secondary brings its 'y' differences; an erased conflict erases the primary's 'y'
+     entries by prefix. Edit::remove_file erases the file's 'y' entries with its 'x' (so the merge is
+     order-free); 'e' entries stay left for collection (41). Tests (red first): rewrite
+     `ConcurrentContentOnAKeyedFileIsRefusedUntilItsConflictCanHoldIt` to expect the conflict with the loser's
+     entries in both orders, a second merge adding none; a keyed name-clash loser keeps its entries; a superseded
+     conflict takes its entries in both orders. Then reading a file past 4,096 extents (the ranged read).
    Before the branch merges, `docs/operations.md` states the keyed form and the merge over entries (no doc says
    them yet). Dagda 0.8.2's tree is read from
    `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim: `Tree::scan(root, store, from, visitor)` with
@@ -305,3 +314,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     about 64 GiB, and Dagda withdrew the delta-loss warning it partly rested on (a delta not smaller than the full
     record is sent as the record, and a peer fetches the nodes). Until Dagda's range erase, a huge truncate is
     slower and heavier on Dagda (per-page rework, the fold), never refused.
+43. A keyed file's content conflict keeps the loser's extents as entries of their own, `'y' ino kind dot end`,
+    the 'e' entry's form under the conflict's prefix, not as a child object (Tom, 2026-12-10; supersedes that
+    part of 41). It reuses the extent entry, the ranged read, the merge and the references unchanged, and a
+    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.
