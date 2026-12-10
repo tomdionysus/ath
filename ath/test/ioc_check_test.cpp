@@ -100,6 +100,8 @@ std::vector<Pattern> patterns() {
 // Exempt from every pattern: the composition root, and the adapters, whose job is to be the one
 // place that names the real thing. Add each adapter here as it is written.
 const std::set<std::string> kAdapters = {
+    "ath/adapters/fuse_session.cpp",
+    "ath/adapters/fuse_session.h",
     "tools/athd.cpp",
 };
 
