@@ -16,6 +16,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
   `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
   the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
+  Dannan 0.15.0's `Nodes::partition()` counts votes: a member that drained, stopped cleanly, was stood down or
+  passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
+  keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
+  change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
 - 3a, 3b, 3c-1, 4a-1 (the stored form), 4a-2 (Edit and EditMutation), 4a-3 (the merge) and 4a-4 (the engine) are done (`TODO/COMPLETED.md`,
   182 of 182).
 - **In progress: 4a**, its remaining parts, each gated and committed:
@@ -24,7 +28,9 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 - Then, toward the three-node volume (decision 32): the data adapters to Dagda's store; 3d (FUSE); 4b (athd, its
   config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on macnessa,
   inverbeg and dunfaire from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
-  repository there).
+  repository there). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
+  adapter, 3d and athd's root are built and gated. Access to the three nodes: asked of the coordinator (Tom,
+  2026-12-10).
 - No question to Tom is open (4a's inode numbers and tree keys are decisions 29 and 30). Tags follow decision 25;
   there is no hosted CI (decision 26).
 
@@ -175,9 +181,15 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 31. The first deliverable is a working athd on the merged engine: 4a, 3d and 4b, ending in a FUSE mount shared by
     three nodes. The agreed (POSIX) engine and what only it needs (steps 5, 7 and 9) are deferred until that daemon
     works; nothing on the path waits for them (Tom, 2026-12-08).
-32. The three-node volume is installed on macnessa, inverbeg and dunfaire, not on the build nodes, for the apt
-    repository the tomcully.com session moves onto it (mount `/srv/ath/<volume>`, the repository in `apt/` there,
-    root-owned 0755/0644, mounted by athd with allow_other; EC2 stays its fallback, and no node's sources.list points
-    at the mount) (Tom, 2026-12-08). Nothing is built on those nodes: Ath is built and gated on the build nodes into
-    a deb package, Tom publishes it to the apt repository, and the nodes install it from there (Tom, 2026-12-08).
-    That service is told when the volume is mounted on all three, with the name of athd's mount unit.
+32. The volume is installed on macnessa, inverbeg and dunfaire, not on the build nodes, and every node of the
+    cluster mounts it at `/srv/ath/<volume>`, root-owned 0755/0644, mounted by athd with allow_other (Tom,
+    2026-12-08). The apt repository and the stack's other shared state move onto it from Macha's mount, where they
+    sit only for now (Tom, 2026-12-10); no node's sources.list points at the mount, so installing Ath never needs
+    Ath. Nothing is built on those nodes: Ath is built and gated on the build nodes into a deb package, Tom publishes
+    it to the apt repository, and the nodes install it from there (Tom, 2026-12-08). The tomcully.com session is
+    told when the volume is mounted on all three, with the name of athd's mount unit.
+33. The deployed athd puts no file data into Dagda before two things land: Dagda's extent cutting for large objects
+    (G1), and its staged hold (Next item 2). Ath writes no cutting rule and no hold of its own; until then it builds
+    against `fs::Cutter` and `fs::StagePins` with fakes (decisions 2 and 24 upheld; Tom, 2026-12-10). The deployment
+    waits on both, asked of Dagda through the coordinator. Owners are numeric uid and gid with no name mapping, so a
+    service user writing to the volume has one fixed id on every node (told to the tomcully.com session).
