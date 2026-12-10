@@ -17,13 +17,12 @@ In progress:
 2. **GitHub CI (decision 36) is done**: committed on develop, pushed to both; the first hosted run, 48642839956,
    passed; checkout@v5 (b28ead0) answers its Node 20 warning, its run being watched. The coordinator is told.
 3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
-   before 4b. The first build found one test compile error, fixed (db0b39a); it waits for cores to build again.
-   Committed: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
+   before 4b. 38, 40-1 and 40-2 build and pass `release`, 240 of 240 (ec4fe2e). Committed: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
    alternative, tag 5, key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed` and
    `stored`, tree form `extents_keyed` 3 and a flat byte; valid_key, valid_entry, record_fault, shape, references;
    tests in `merged_format_test.cpp`); fuzz seeds (509c3c2). Next:
-   the build; then, each red first:
-   - 40-2, the edit, written, not built (fda0be0): a record holding more than `held_extents_max` (64, to be
+   each red first:
+   - 40-2, the edit, built (fda0be0): a record holding more than `held_extents_max` (64, to be
      measured) extents keys them; write, punch and setattr's size go through `Edit::change_content`, which for a
      keyed file scans `[from, to)` once from `extent_key(ino, from)` (an extent keyed by its end), rebuilds only
      the entries the range's ends cut, erases those inside, and keeps `FileRecord::stored`. Growing is the record
