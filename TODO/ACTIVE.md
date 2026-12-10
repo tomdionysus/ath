@@ -15,16 +15,16 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
   (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
   `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
-  the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have OpenSSL 3.5.10 (checked 2026-12-08).
+  the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have
+  OpenSSL 3.5.10 (checked 2026-12-08).
   Dannan 0.15.0's `Nodes::partition()` counts votes: a member that drained, stopped cleanly, was stood down or
   passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
   keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- 3a, 3b, 3c-1, 4a-1 (the stored form), 4a-2 (Edit and EditMutation), 4a-3 (the merge) and 4a-4 (the engine) are done (`TODO/COMPLETED.md`,
-  182 of 182).
-- **In progress: 4a**, its remaining parts, each gated and committed:
-  - 4a-4, the engine, is done (182 of 182). Next in 4a: the data adapters to Dagda's store. On jupiter, `check`
-    needs `/usr/lib/llvm-19/bin` on the PATH for clang-format.
+- Done: 3a, 3b, 3c-1 and 4a-1 to 4a-4 (the stored form, Edit and EditMutation, the merge, the engine), 182 of 182
+  (`TODO/COMPLETED.md`).
+- **In progress: 4a**, its last part, the data adapters to Dagda's store (PieceStore over `Context::Objects`), gated
+  and committed. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for clang-format.
 - Then, toward the three-node volume (decision 32): the data adapters to Dagda's store; 3d (FUSE); 4b (athd, its
   config and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on macnessa,
   inverbeg and dunfaire from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
