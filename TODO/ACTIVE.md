@@ -8,9 +8,18 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress: 4b (item 4 below), on `feature/athd-node` (local), started 2026-12-10 on the coordinator's word to
-continue: mapping what the root wires (engine, adapters, mount, FuseSession, Dannan's node program, dagda::Node).
-No file data into Dagda until G1 and the staged hold land (decision 33). Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
+In progress: 4b (item 4 below), on `feature/athd-node` (local); its three-node gate waits on G1 (decision 44).
+The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
+`dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
+an io thread), `opts.store.extent_size` the one size, `opts.spaces` the merged SpaceSpec (name, Codec, Merge,
+replica_magics, the Tree as TreeShape, founding over `merged::founding`; founders, root owner and mode and the
+founding time from settings, identical on every node). `SpaceHeads(*spaces()->find(id))` feeds
+`merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
+`Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
+backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
+StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45), red first, in merged/format and
+founding; (2) settings and the SpaceSpec builder, tested; (3) the root; (4) the systemd mount unit.
+Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
 
@@ -285,4 +294,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 43. A keyed file's content conflict keeps the loser's extents as entries of their own, `'y' ino kind dot end`,
     the 'e' entry's form under the conflict's prefix, not as a child object (Tom, 2026-12-10; supersedes that
     part of 41). It reuses the extent entry, the ranged read, the merge and the references unchanged, and a
-    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.
+    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.44. No three-node gate with file data until Dagda ships G1 and the staged hold: 4b builds athd's root and its
+    tests on fakes, and its three-node gate waits for them, with no date (Tom, 2026-12-10, "Wait for G1
+    entirely", over a metadata-only athd or a build-node-only data setting). Decision 33 stands as it was.
+45. The volume's founding extent size is a volume record in the filesystem's head tree: a new versioned key,
+    written once at founding, read at start before mounting; a mismatch with the configured size refuses with
+    exit 2, and a founding without it is refused (Tom, 2026-12-10, "A volume record in the tree", over the
+    head's application field, reserved for decision 12, or a node-local file, which checks no node against the
+    volume).
