@@ -1,0 +1,58 @@
+#
+# Ath - The Distributed Filesystem
+#
+# Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+# Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+#
+# The release build and ath_tests on Debian 13 on arm64, as a build node builds them, on pushes to
+# develop and main. Dannan and Dagda are linked from their packages in the tomcully.com apt repository,
+# at the pinned releases. It gates nothing: every gate (the sanitizers, fuzzing, coverage, the matrix
+# and the release suites) runs on the build nodes. The FUSE tests are skipped here, with no /dev/fuse.
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore: ['TODO/**', 'docs/**', '**/*.md']
+
+# A newer push to the same branch cancels the run it makes stale.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: gcc (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates
+          curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
+          apt-get update
+          # The pinned releases exactly: apt would otherwise take the newest.
+          apt-get install -y --no-install-recommends \
+            g++ cmake ninja-build pkg-config git openssl \
+            libdannan-dev=0.14.1 libdagda-dev=0.8.2 \
+            libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev libgmock-dev libfuse3-dev
+
+      - uses: actions/checkout@v4
+        with:
+          path: ath
+
+      - name: Build
+        working-directory: ath
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DATH_BUILD_TESTING=ON -DATH_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j "$(nproc)"
+
+      - name: Test
+        working-directory: ath
+        run: build/ath_tests --gtest_brief=1
