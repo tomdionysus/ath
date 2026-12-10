@@ -71,7 +71,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
-- **Next after 3d-2: the extent map's tree and the full file size (decisions 37 and 38)**, on `feature/extent-tree`,
+- **Next after 3d-2: extents as tree keys and the full file size (decisions 37, 38 and 40)**, on `feature/extent-tree`,
   before 4b. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
   offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
   tree's node format.
@@ -165,6 +165,12 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   - Gaps it should point to and cannot yet, each written with the work it belongs to: libath's public API
     reference (step 3), athd's settings reference (4b), a CHANGELOG (the first tag), the packaging document (the
     deb). Distribution and libath's interface go in when they exist.
+- LLMS.yaml before every release (Tom, 2026-12-10, verbatim: "Before any release, LLMS.yaml MUST be updated and
+  rationalised."). No tag, a patch's included, until it is done: read it whole against the code, documents and
+  packages as the release has them; correct, add and remove; cut what repeats a document it could point to; every
+  path and link resolves; validate and commit it; the release report says it was done, or read and unchanged. No
+  gate reruns for it. It names another project only if that project's repository is public on GitHub. The
+  coordinator cleared 17909d7; before 3d-2's or the next tag, "not yet usable as a filesystem" is re-read.
 - amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
   Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
   `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
@@ -317,3 +323,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     bound of 2^62 is raised to it, with every offset plus length checked for overflow rather than kept clear of it
     by headroom.
 39. The first volume's largest piece starts at 1 MiB, then is measured (decision 34; Tom, 2026-12-10).
+40. A file's extents are keys of the filesystem's Dagda head tree, `'e' ino offset`, not a map held whole in its
+    record (Tom, 2026-12-10). A read or a write touches only the extents of its range, a delta carries only the
+    extents that changed, and nothing caps a file's extent count. A small file keeps its few extents inline in its
+    record. Content stays one unit for a merge: the content stamp decides, and a content conflict (M.7) moves the
+    losing side's extents aside under the conflict, whole. It reuses Dagda's tree rather than writing a second one
+    (the stack's third rule), and amends design 4.9: the large form is the head tree's keys, not a tree rooted in
+    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range.
