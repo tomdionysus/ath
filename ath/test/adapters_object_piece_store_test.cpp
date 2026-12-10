@@ -53,19 +53,21 @@ class Caller {
   struct Answer {
     Outcome<data::Bytes> outcome;
     bool posted = false;       // Arrived on the caller's executor's thread.
-    bool inline_call = false;  // Arrived before the call returned.
+    bool inline_call = false;  // Arrived on the calling thread, inside the call.
   };
 
-  // Runs `call` with the caller's executor and a done, and waits for the one answer.
+  // Runs `call` with the caller's executor and a done, and waits for the one answer. An answer made
+  // inline runs on the calling thread; a flag set after the call returns would race a posted answer
+  // that the caller's thread runs first.
   template <class Call>
   Answer await(Call call) {
     auto promise = std::make_shared<std::promise<Answer>>();
-    auto returned = std::make_shared<std::atomic_bool>(false);
     const auto io_thread = _thread.get_id();
-    call(_io.get_executor(), [promise, returned, io_thread](Outcome<data::Bytes> outcome) {
-      promise->set_value(Answer{std::move(outcome), std::this_thread::get_id() == io_thread, !returned->load()});
+    const auto calling_thread = std::this_thread::get_id();
+    call(_io.get_executor(), [promise, io_thread, calling_thread](Outcome<data::Bytes> outcome) {
+      const auto here = std::this_thread::get_id();
+      promise->set_value(Answer{std::move(outcome), here == io_thread, here == calling_thread});
     });
-    returned->store(true);
     auto future = promise->get_future();
     EXPECT_EQ(future.wait_for(kDeadline + std::chrono::seconds(5)), std::future_status::ready) << "no answer by the deadline";
     return future.get();

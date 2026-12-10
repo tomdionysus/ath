@@ -22,6 +22,8 @@
 //   was not opened for (EBADF); fallocate punches, zeroes and refuses a reservation (EOPNOTSUPP).
 // - Every request is answered exactly once.
 
+#include "ath/mount/mount.h"
+
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -36,7 +38,6 @@
 
 #include "ath/fs/filesystem.h"
 #include "ath/mount/errno.h"
-#include "ath/mount/mount.h"
 #include "ath/test/fakes/data_fakes.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
@@ -64,8 +65,7 @@ class MountTest : public ::testing::Test {
         strand(boost::asio::make_strand(io)),
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, fs::Limits{},
                    dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")),
-        mount(filesystem, strand, reach.port(), [] { return capacity_bytes; }, options,
-              dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
+        mount(filesystem, strand, reach.port(), [] { return capacity_bytes; }, options, dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
 
   void run() {
     io.restart();
