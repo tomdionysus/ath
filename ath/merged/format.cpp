@@ -44,11 +44,14 @@ constexpr uint8_t tag_file = 1;
 constexpr uint8_t tag_name = 2;
 constexpr uint8_t tag_listed = 3;
 constexpr uint8_t tag_conflict = 4;
+constexpr uint8_t tag_extent = 5;
 
 // How a record holds its extents in the tree.
 constexpr uint8_t extents_none = 0;
 constexpr uint8_t extents_inline = 1;
 constexpr uint8_t extents_child = 2;
+// Decision 40: the size alone; the extents are 'e' entries.
+constexpr uint8_t extents_keyed = 3;
 
 // One extent as a child sequence or a record holds it: offset, piece name, object id, length,
 // piece offset, piece size. The boundary is the offset and piece name; the DATA, the object id.
@@ -60,6 +63,8 @@ constexpr char key_file = 'f';
 constexpr char key_name = 'n';
 constexpr char key_listing = 'l';
 constexpr char key_conflict = 'x';
+constexpr char key_extent = 'e';
+constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
 
 void put_be64(std::string& out, uint64_t value) {
@@ -94,6 +99,38 @@ Stamp read_stamp(Reader& in) {
   stamp.dot.author.bytes = in.fixed<16>();
   stamp.dot.sequence = in.u64();
   return stamp;
+}
+
+// Why an extent entry cannot be stored whatever its offset, or nothing when it can.
+std::optional<std::string> entry_fault(const ExtentEntry& entry) {
+  if (entry.piece.name.size() != data::piece_name_size) return "a piece name that is not a digest";
+  if (entry.piece.object.size() != object_id_size) return "a piece's object id that is not Dagda's";
+  if (entry.length == 0) return "an empty extent";
+  if (entry.piece_offset > entry.piece.size || entry.length > entry.piece.size - entry.piece_offset) return "an extent past its piece";
+  if (entry.length > data::max_file_size) return "an extent past the largest file";
+  return std::nullopt;
+}
+
+void write_entry(Writer& out, const ExtentEntry& entry) {
+  if (const auto fault = entry_fault(entry)) throw std::invalid_argument("merged format: " + *fault);
+  out.u64(entry.length);
+  out.u64(entry.piece_offset);
+  out.u64(entry.piece.size);
+  out.raw(entry.piece.name);
+  out.raw(entry.piece.object);
+}
+
+ExtentEntry read_entry(Reader& in) {
+  ExtentEntry entry;
+  entry.length = in.u64();
+  entry.piece_offset = in.u64();
+  entry.piece.size = in.u64();
+  const auto name = in.view(data::piece_name_size);
+  entry.piece.name.assign(name.begin(), name.end());
+  const auto object = in.view(object_id_size);
+  entry.piece.object.assign(object.begin(), object.end());
+  if (const auto fault = entry_fault(entry)) throw DecodeError("merged format: " + *fault);
+  return entry;
 }
 
 // The extents as fixed records. Throws std::invalid_argument for an object id that is not Dagda's.
@@ -209,6 +246,7 @@ struct ExtentsSection {
   uint64_t count = 0;
   std::span<const uint8_t> records;
   std::optional<ObjectId> root;
+  bool keyed = false;
 };
 
 ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
@@ -222,6 +260,9 @@ ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
       section.count = in.u32();
       if (section.count == 0 || section.count > inline_max) throw DecodeError("merged format: an inline extent count out of its form");
       section.records = in.view(section.count * extent_record_bytes);
+      break;
+    case extents_keyed:
+      section.keyed = true;
       break;
     case extents_child:
       section.count = in.u64();
@@ -238,7 +279,9 @@ void write_tree_extents(Writer& out, const FileRecord& record, TreeChildWriter& 
   const auto records = extent_records(record.extents);
   const size_t count = record.extents.extent_count();
   out.u64(record.extents.size());
-  if (count == 0) {
+  if (record.keyed) {
+    out.u8(extents_keyed);
+  } else if (count == 0) {
     out.u8(extents_none);
   } else if (count <= children.inline_max()) {
     out.u8(extents_inline);
@@ -267,6 +310,7 @@ FileRecord read_tree_record(Reader& in, const TreeChildReader& children, bool wi
   } else {
     record.extents = section.count == 0 ? size_only(section.size) : rebuild(section.size, section.records, section.count);
   }
+  record.keyed = section.keyed;
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
@@ -274,6 +318,7 @@ FileRecord read_tree_record(Reader& in, const TreeChildReader& children, bool wi
 void write_flat_record(Writer& out, const FileRecord& record) {
   write_fields(out, record);
   out.u64(record.extents.size());
+  out.u8(record.keyed ? 1 : 0);
   out.u32(static_cast<uint32_t>(record.extents.extent_count()));
   out.raw(extent_records(record.extents));
 }
@@ -282,10 +327,13 @@ FileRecord read_flat_record(Reader& in) {
   auto record = read_fields(in);
   const uint64_t size = in.u64();
   if (size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
+  const uint8_t keyed = in.u8();
+  if (keyed > 1) throw DecodeError("merged format: an extent form not known");
   const uint32_t count = in.u32();
   if (count > data::max_extents) throw DecodeError("merged format: more extents than a map holds");
   const auto records = in.view(count * extent_record_bytes);
   record.extents = count == 0 ? size_only(size) : rebuild(size, records, count);
+  record.keyed = keyed == 1;
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
@@ -467,6 +515,23 @@ std::string conflict_key(const Conflict& conflict) {
   return key;
 }
 
+std::string extent_prefix(Ino ino) {
+  std::string key(1, key_extent);
+  put_be64(key, ino);
+  return key;
+}
+
+std::string extent_key(Ino ino, uint64_t offset) {
+  auto key = extent_prefix(ino);
+  put_be64(key, offset);
+  return key;
+}
+
+std::optional<std::pair<Ino, uint64_t>> extent_of_key(std::string_view key) {
+  if (key.size() != extent_key_bytes || key[0] != key_extent) return std::nullopt;
+  return std::make_pair(get_be64(key, 1), get_be64(key, 9));
+}
+
 std::optional<Ino> listed_ino(std::string_view key) {
   if (key.size() != 17 || key[0] != key_listing) return std::nullopt;
   return get_be64(key, 9);
@@ -486,6 +551,8 @@ bool valid_key(std::string_view key) {
       const auto kind = static_cast<uint8_t>(key[9]);
       return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle);
     }
+    case key_extent:
+      return key.size() == extent_key_bytes && get_be64(key, 1) != 0 && get_be64(key, 9) < data::max_file_size;
     default:
       return false;
   }
@@ -507,6 +574,10 @@ bool valid_entry(std::string_view key, const Item& item) {
     case key_conflict: {
       const auto* conflict = std::get_if<Conflict>(&item);
       return conflict != nullptr && conflict_key(*conflict) == key;
+    }
+    case key_extent: {
+      const auto* entry = std::get_if<ExtentEntry>(&item);
+      return entry != nullptr && !entry_fault(*entry) && entry->length <= data::max_file_size - get_be64(key, 9);
     }
     default:
       return false;
@@ -536,6 +607,8 @@ std::optional<std::string> record_fault(const FileRecord& record) {
     return "entry counts on a file that is not a directory";
   }
   if (record.type != meta::Type::regular && (record.extents.size() != 0 || record.extents.extent_count() != 0)) return "contents on a file that is not regular";
+  if (record.keyed && record.type != meta::Type::regular) return "keyed extents on a file that is not regular";
+  if (record.keyed && record.extents.extent_count() != 0) return "a keyed record holding extents of its own";
   if (record.xattrs.size() > xattr_count_max) return "too many extended attributes";
   size_t bytes = 0;
   for (const auto& [name, value] : record.xattrs) {
@@ -559,6 +632,9 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
     out.u64(link->ino);
   } else if (std::holds_alternative<Listed>(item)) {
     out.u8(tag_listed);
+  } else if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
+    out.u8(tag_extent);
+    write_entry(out, *entry);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -587,6 +663,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       conflict.alternative = read_tree_record(in, children, with_children, _inline_max);
       return conflict;
     }
+    case tag_extent:
+      return read_entry(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -594,6 +672,14 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
 
 TreeReferences Values::references(const Item& item, TreeChildWriter& children) const {
   if (const auto* record = record_of(item)) return record_references(*record, children);
+  if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
+    if (const auto fault = entry_fault(*entry)) throw std::invalid_argument("merged format: " + *fault);
+    TreeReferences out;
+    ObjectId id;
+    std::copy(entry->piece.object.begin(), entry->piece.object.end(), id.bytes.begin());
+    out.data.push_back(id);
+    return out;
+  }
   return {};
 }
 
@@ -615,6 +701,13 @@ TreeRecordShape Values::shape(Reader& in) const {
       (void)read_stamp(in);
       shape_record(in, out, _inline_max);
       break;
+    case tag_extent: {
+      const auto entry = read_entry(in);
+      ObjectId id;
+      std::copy(entry.piece.object.begin(), entry.piece.object.end(), id.bytes.begin());
+      out.data.push_back(id);
+      break;
+    }
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -644,6 +737,9 @@ void write_flat_item(Writer& out, const Item& item) {
     out.u64(link->ino);
   } else if (std::holds_alternative<Listed>(item)) {
     out.u8(tag_listed);
+  } else if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
+    out.u8(tag_extent);
+    write_entry(out, *entry);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -671,6 +767,8 @@ Item read_flat_item(Reader& in) {
       conflict.alternative = read_flat_record(in);
       return conflict;
     }
+    case tag_extent:
+      return read_entry(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
