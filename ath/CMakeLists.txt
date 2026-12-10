@@ -27,6 +27,7 @@ add_library(ath STATIC
   meta/rules.cpp
   mount/errno.cpp
   mount/mount.cpp
+  mount/mount_table.cpp
   version.cpp
 )
 target_include_directories(ath
