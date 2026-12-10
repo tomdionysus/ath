@@ -17,9 +17,23 @@ founding time from settings, identical on every node). `SpaceHeads(*spaces()->fi
 `merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
 `Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
 backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
-StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): written, uncommitted, not yet
-built (format 'v' item, `Edit::found_volume`/`volume`, `founding(..., Volume, time)`, `Engine::volume`, the
-merge refuses two volumes, M.26, tests in the four merged test files); next, the build and the suite; (2) settings and the SpaceSpec builder, tested; (3) the root; (4) the systemd mount unit.
+StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): committed on `feature/athd-node`
+(60ea845); `release` passed 259 of 259 (252 before) on a build node; `check` is queued (`claim-board wait`
+running), then step 1 is done. (2) settings and the SpaceSpec builder, in progress, nothing written yet. Plan:
+`ath/node/settings.{h,cpp}` (namespace `ath::node`, Ilmarinen's `node/settings.*` the template, but
+`program_reader(const Environment&)` with no default, the IoC check forbids `process_environment`) reads
+`volume.name` (required; the space is `ath/volume/<name>`), `volume.extent_size` (default 1 MiB, decision 39;
+`merged::volume_fault` checks it), `volume.founders` (required list of 32-hex Dannan NodeIds,
+`dannan::identity::NodeId::parse`), `volume.founded` (required, Unix seconds, the founding time),
+`volume.root.uid`/`gid` (default 0) and `volume.root.mode` (octal, default 0755, decision 32), `mount.path`
+(default `/srv/ath/<name>`), `storage.blocking_threads` (1 to 64, default 4) and `storage.data.*` (required, as
+Ilmarinen); `store_options` sets state `<cluster.state>/dagda`, key `StorageKey::derive_v1(node.key)`, heads
+on, the DATA backend and `store.extent_size`. `ath/node/space.{h,cpp}`: a shared holder of Values, Tree, Codec
+and Merge, and `space_spec(holder, VolumeSettings)` giving name, codec, merge, `replica_magics()`, the tree as
+an aliasing `shared_ptr<const TreeShape>`, policy every_node, majority off (M.1), and `founding` calling
+`merged::founding(tree, nodes, founders, root, Volume{extent}, founded_ns)`. Tests
+`ath/test/node_settings_test.cpp` (NoEnvironment, as Ilmarinen's) and `node_space_test.cpp`; add the sources to
+the two CMake lists. Dagda 0.8.2's headers are readable on a build node at `/home/tom/ath/deps/usr/include`. (3) the root; (4) the systemd mount unit.
 Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
@@ -296,7 +310,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 43. A keyed file's content conflict keeps the loser's extents as entries of their own, `'y' ino kind dot end`,
     the 'e' entry's form under the conflict's prefix, not as a child object (Tom, 2026-12-10; supersedes that
     part of 41). It reuses the extent entry, the ranged read, the merge and the references unchanged, and a
-    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.44. No three-node gate with file data until Dagda ships G1 and the staged hold: 4b builds athd's root and its
+    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.
+44. No three-node gate with file data until Dagda ships G1 and the staged hold: 4b builds athd's root and its
     tests on fakes, and its three-node gate waits for them, with no date (Tom, 2026-12-10, "Wait for G1
     entirely", over a metadata-only athd or a build-node-only data setting). Decision 33 stands as it was.
 45. The volume's founding extent size is a volume record in the filesystem's head tree: a new versioned key,
