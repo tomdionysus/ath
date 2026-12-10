@@ -31,7 +31,9 @@ In progress:
      alone. A range past `range_extents_max` (65,536) entries is refused with again until Dagda's range erase;
      unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past 4,096: the ranged
      port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model check against one map).
-     Not yet: the merge sees a keyed record's size alone (40-3).
+     Not yet: the merge sees a keyed record's size alone (40-3). Dagda is testing whether a delta over 128 MiB
+     can commit and never reach a peer (the coordinator): every extent-tree commit stays well below it. A
+     65,536-entry range is about 7 MiB of delta; 40-4's bound is 32 MiB.
    - 40-3, the merge: content judged whole-file by stamp (M.7), over the keys either side changed.
    - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file past
      4,096 extents; the commit bound of 65,536 changes and 32 MiB.
@@ -71,7 +73,7 @@ Notes:
   (0.17.0 at the earliest), so a cluster has founding nodes.
 - No question to Tom is open. The branches order (the coordinator, 2026-12-10) runs at every merge: compare
   origin and forge refs, push what the forge lacks, delete fully merged branches on both after recording them;
-  feature/3c-1 waits on Tom's squash ruling.
+  a squash-merged branch is deleted after a check (Tom's ruling; feature/3c-1 deleted, 444bf9b).
 
 ## Standing orders
 
