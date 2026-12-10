@@ -73,6 +73,9 @@ class Merging {
         if (difference.after) version.secondary = std::get<FileRecord>(*difference.after);
       } else if (key[0] == 'x') {
         conflicts.emplace(key, difference);
+      } else if (key == volume_key()) {
+        // One volume's heads hold one record from founding on (decision 45).
+        return "the heads are of two volumes";
       } else if (const auto extent = extent_of_key(key)) {
         _entries[extent->first].emplace_back(key, difference);
       } else if (const auto held = conflict_extent_of_key(key)) {

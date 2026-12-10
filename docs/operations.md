@@ -247,3 +247,6 @@ P.1 and P.5, and these additions.
   and they go with it when it is resolved or dropped.
 - **M.25** An unlinked file's extent entries are left for collection rather than removed in the commit that
   unlinks it.
+- **M.26** A volume holds one record, written at founding and never changed: its extent size, the largest piece and
+  every node's store extent size, a power of two from 4 KiB to 64 MiB. A node whose configured extent size differs
+  from the record refuses to start, and two heads holding different records are of two volumes and never merge.

@@ -58,6 +58,11 @@ class Edit {
   };
   // Makes the root directory: exists when there is one.
   meta::Reply<meta::Attr> found(const Root& root);
+  // Writes the volume's record, at founding only (decision 45): exists when there is one, invalid
+  // when it cannot be stored (volume_fault).
+  meta::Reply<> found_volume(const Volume& volume);
+  // The volume's record: no_entry when the tree has none.
+  meta::Reply<Volume> volume() const;
 
   meta::Reply<meta::Attr> getattr(meta::Ino ino) const;
   meta::Reply<meta::Attr> lookup(meta::Ino parent, const std::string& name) const;

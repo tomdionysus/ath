@@ -14,6 +14,8 @@
 //   ordered within the file, naming its piece; the largest file is 2^63 - 1 bytes;
 // - decision 43: a conflict's keyed alternative holds its extents as entries of the same form under
 //   the conflict's key, ordered by end;
+// - decision 45: the volume's record is one entry under 'v', holding the extent size, a power of two
+//   within its bounds, in a layout of its own version, and names no piece;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
 // - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
@@ -744,6 +746,68 @@ TEST(MergedFormatExtentTest, FlatItemsCarryEntriesAndKeyedRecords) {
     EXPECT_EQ(read_flat_item(in), item);
     in.finish();
   }
+}
+
+// ---- The volume's record (decision 45) ------------------------------------------
+
+TEST(MergedFormatVolumeTest, TheRecordIsOneKeyHoldingABoundedSize) {
+  EXPECT_EQ(volume_key(), "v");
+  EXPECT_TRUE(valid_key(volume_key()));
+  EXPECT_FALSE(valid_key("vv"));
+  for (uint64_t size : {volume_extent_min, uint64_t{1} << 20, uint64_t{16} << 20, volume_extent_max}) {
+    EXPECT_FALSE(volume_fault(Volume{size}).has_value()) << size;
+    EXPECT_TRUE(valid_entry(volume_key(), Volume{size})) << size;
+  }
+  for (uint64_t size : {uint64_t{0}, volume_extent_min / 2, volume_extent_max * 2, (uint64_t{1} << 20) + 4096, ~uint64_t{0}}) {
+    EXPECT_TRUE(volume_fault(Volume{size}).has_value()) << size;
+    EXPECT_FALSE(valid_entry(volume_key(), Volume{size})) << size;
+  }
+  // Each form holds only its own value.
+  EXPECT_FALSE(valid_entry(volume_key(), root()));
+  EXPECT_FALSE(valid_entry(file_key(meta::root_ino), Volume{1 << 20}));
+}
+
+TEST_F(MergedFormatTest, TheRecordRoundTripsAndNamesNoPiece) {
+  const Volume volume{1 << 20};
+  EXPECT_EQ(round_trip(volume), Item(volume));
+  EXPECT_EQ(round_trip(volume, false), Item(volume));
+  const auto refs = references(volume);
+  EXPECT_TRUE(refs.data.empty());
+  EXPECT_EQ(refs.items, 0u);
+  Writer flat;
+  write_flat_item(flat, volume);
+  const Bytes bytes = flat.take();
+  Reader in(bytes);
+  EXPECT_EQ(read_flat_item(in), Item(volume));
+  in.finish();
+  // Nothing out of its bounds is written.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, Volume{3}, writer), std::invalid_argument);
+}
+
+TEST_F(MergedFormatTest, TheRecordsReaderRefusesWhatItDoesNotKnow) {
+  TreeChildWriter writer(store, form, values);
+  const TreeChildReader children(store, form);
+  Writer out;
+  values.encode(out, Volume{1 << 20}, writer);
+  const Bytes good = out.take();
+  // The item's tag, then the record's own version.
+  ASSERT_EQ(good.size(), 1u + 1u + 8u);
+  Bytes later = good;
+  later[1] = 2;
+  Reader later_in(later);
+  EXPECT_THROW((void)values.decode(later_in, children, true), DecodeError);
+  // A size not a power of two.
+  Bytes odd = good;
+  odd.back() = 1;
+  Reader odd_in(odd);
+  EXPECT_THROW((void)values.decode(odd_in, children, true), DecodeError);
+  Reader shape_in(odd);
+  EXPECT_THROW((void)values.shape(shape_in), DecodeError);
+  // Cut short.
+  Reader short_in(std::span<const uint8_t>(good).first(5));
+  EXPECT_THROW((void)values.decode(short_in, children, true), DecodeError);
 }
 
 }  // namespace

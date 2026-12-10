@@ -20,7 +20,9 @@
 // - a head behind the other changes nothing of the other's;
 // - the heads' order changes nothing but the merge parent;
 // - the delta, applied to the primary, gives the merged head; the claims name the pieces brought;
-// - two nodes for one prefix refuse the merge.
+// - two nodes for one prefix refuse the merge;
+// - decision 45: heads of one volume merge, their one record left alone; heads holding two volume
+//   records are of two volumes, and refuse the merge.
 
 #include "ath/merged/merge.h"
 
@@ -606,6 +608,32 @@ TEST_F(MergedMergeKeyedTest, AConflictResolvedTakesItsEntriesWhicheverHeadIsPrim
     EXPECT_FALSE(find(n, root_ino, "f").has_value()) << flip;
     EXPECT_TRUE(conflicts(n).empty()) << flip;
     EXPECT_TRUE(conflict_entries(n, f.ino).empty()) << flip;
+  }
+}
+
+TEST_F(MergedMergeTest, HeadsOfTwoVolumesRefuseTheMerge) {
+  on(base, 1, [](Edit& e) { return e.found_volume(Volume{1 << 20}).error; });
+  Branch a = base;
+  Branch b = base;
+  make(a, 1, root_ino, "a", regular());
+  make(b, 2, root_ino, "b", regular());
+  // One volume: the record stays as it was.
+  const Branch n = merged(merge(a, b));
+  const auto volume = reader(n).volume();
+  ASSERT_TRUE(volume.ok());
+  EXPECT_EQ(volume.value.extent_size, uint64_t{1} << 20);
+
+  // Two foundings, each its own record.
+  Branch one;
+  Branch two;
+  on(one, 1, [](Edit& e) { return e.found(Edit::Root{0, 0, 0777}).error; });
+  on(two, 1, [](Edit& e) { return e.found(Edit::Root{0, 0, 0777}).error; });
+  on(one, 1, [](Edit& e) { return e.found_volume(Volume{1 << 20}).error; });
+  on(two, 1, [](Edit& e) { return e.found_volume(Volume{64 << 10}).error; });
+  for (const bool flip : {false, true}) {
+    const auto result = flip ? merge(two, one) : merge(one, two);
+    EXPECT_FALSE(result.state) << flip;
+    EXPECT_FALSE(result.why.empty()) << flip;
   }
 }
 

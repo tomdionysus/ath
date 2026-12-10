@@ -21,6 +21,7 @@
 //   (inode, end) each; a keyed write, punch or truncate reads and changes only its range's entries
 //   and its neighbours', and answers as the same change to one whole map would; growing a keyed
 //   file changes its record alone; unlink leaves its entries for collection (decision 41);
+// - decision 45: the volume's record is written once, never over another, and read back;
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
 
@@ -183,6 +184,18 @@ TEST_F(MergedEditTest, FoundingMakesTheRootOnce) {
   EXPECT_EQ(r.nlink, 2u);
   EXPECT_EQ(r.size, 0u);
   EXPECT_EQ(edit().found(Edit::Root{}).error, Error::exists);
+}
+
+TEST_F(MergedEditTest, TheVolumeRecordIsWrittenOnceAndReadBack) {
+  // Decision 45: none before founding writes it; one, once; nothing out of its bounds.
+  EXPECT_EQ(edit().volume().error, Error::no_entry);
+  EXPECT_EQ(run([](Edit& e) { return e.found_volume(Volume{3}); }).error, Error::invalid);
+  EXPECT_FALSE(has(volume_key()));
+  EXPECT_TRUE(run([](Edit& e) { return e.found_volume(Volume{1 << 20}); }).ok());
+  EXPECT_EQ(run([](Edit& e) { return e.found_volume(Volume{64 << 10}); }).error, Error::exists);
+  const auto volume = edit().volume();
+  ASSERT_TRUE(volume.ok());
+  EXPECT_EQ(volume.value.extent_size, uint64_t{1} << 20);
 }
 
 TEST_F(MergedEditTest, MakeNumbersByPrefixAndCounter) {

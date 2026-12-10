@@ -426,6 +426,21 @@ Reply<Attr> Edit::found(const Root& root) {
   return Reply<Attr>::success(attr_of(node));
 }
 
+Reply<> Edit::found_volume(const Volume& volume) {
+  if (item(volume_key(), false)) return refuse(Error::exists);
+  if (volume_fault(volume)) return refuse(Error::invalid);
+  put(volume_key(), volume);
+  return Reply<>::success();
+}
+
+Reply<Volume> Edit::volume() const {
+  const auto held = item(volume_key(), false);
+  if (!held) return refuse(Error::no_entry);
+  const auto* volume = std::get_if<Volume>(&*held);
+  if (volume == nullptr) return refuse(Error::no_entry);
+  return Reply<Volume>::success(*volume);
+}
+
 Reply<Attr> Edit::make(Ino parent, const std::string& name, const meta::NewNode& made, const meta::Caller& caller) {
   const auto dir = record(parent);
   if (!dir) return refuse(Error::stale);

@@ -17,8 +17,9 @@ founding time from settings, identical on every node). `SpaceHeads(*spaces()->fi
 `merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
 `Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
 backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
-StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45), red first, in merged/format and
-founding; (2) settings and the SpaceSpec builder, tested; (3) the root; (4) the systemd mount unit.
+StagePins stay fakes (decision 33). Steps: (1) the volume record (decision 45): written, uncommitted, not yet
+built (format 'v' item, `Edit::found_volume`/`volume`, `founding(..., Volume, time)`, `Engine::volume`, the
+merge refuses two volumes, M.26, tests in the four merged test files); next, the build and the suite; (2) settings and the SpaceSpec builder, tested; (3) the root; (4) the systemd mount unit.
 Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
 Then, in order:
@@ -27,7 +28,8 @@ Then, in order:
    founding nodes, the root builds every clock (ready for Dannan 0.15.0); config with one cluster extent size,
    1 MiB (decision 39), refusing to start when it differs from the volume's founding size; a systemd mount unit.
    Gate: Dannan's simulation harness with `check_convergence` across splits and heals, Macha's multi-node
-   convergence cases (43), and a write on one build node's mount read from the other two.
+   convergence cases (43), and a write on one build node's mount read from the other two; the three-node part
+   waits on Dagda's G1 and staged hold (decision 44).
 5. **The deb** built on a build node (amd64 leg per the standing order); Tom publishes; install on the three volume
    nodes from apt (`apt-get -s` first, pin what must not move, never restart two at once), mount
    `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to

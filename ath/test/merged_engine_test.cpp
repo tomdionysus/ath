@@ -9,6 +9,8 @@
 //
 //   Decision 29  founding gives the founders prefixes 1..N in NodeId order, a root and no counter,
 //                the same head from the same configuration; a node with no prefix makes nothing.
+//   Decision 45  founding writes the volume's record, refusing one out of its bounds, and the
+//                engine reads it back; a head without one answers no_entry.
 //   M.1          a change is answered once it is committed here, and this node's reads see it.
 //   The port     a refusal commits nothing; a space that throws answers unavailable; an answer is
 //                posted, never inline; a deadline that passes first answers timed_out, and work
@@ -66,7 +68,7 @@ constexpr std::chrono::milliseconds deadline{1000};
 class MergedEngineTest : public ::testing::Test {
  protected:
   MergedEngineTest()
-      : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, 1'000'000'000), node(1), node(101), wall),
+      : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101), wall),
         engine(tree, heads, work.get_executor(), schedule, wall, Engine::Limits{4}) {}
 
   // Calls `call` with the caller's executor and an answer that keeps what it is given, runs the
@@ -128,7 +130,7 @@ TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
   EXPECT_TRUE(head.counters.empty());
   // The same configuration, in any order, is the same head.
   MemoryTreeNodeStore other;
-  const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, 1'000'000'000);
+  const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000);
   EXPECT_EQ(Codec::head_of(again), head);
 
   const Reply<Attr> root = getattr(root_ino);
@@ -140,8 +142,36 @@ TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
 
 TEST_F(MergedEngineTest, FoundingRefusesABadFounderSet) {
   MemoryTreeNodeStore other;
-  EXPECT_THROW(founding(tree, other, {}, Edit::Root{}, 0), std::invalid_argument);
-  EXPECT_THROW(founding(tree, other, {node(1), node(1)}, Edit::Root{}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, {}, Edit::Root{}, Volume{1 << 20}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, {node(1), node(1)}, Edit::Root{}, Volume{1 << 20}, 0), std::invalid_argument);
+}
+
+TEST_F(MergedEngineTest, FoundingWritesTheVolumeRecordAndTheEngineReadsIt) {
+  const auto got = ask<Volume>([&](auto executor, auto done) { engine.volume(deadline, executor, done); });
+  ASSERT_TRUE(got.ok());
+  ASSERT_TRUE(got.value.ok()) << meta::error_name(got.value.error);
+  EXPECT_EQ(got.value.value.extent_size, uint64_t{1} << 20);
+  // Another size is another head: nodes configured apart found two volumes.
+  MemoryTreeNodeStore other;
+  const auto small = founding(tree, other, {node(1), node(2), node(3)}, Edit::Root{0, 0, 0777}, Volume{64 << 10}, 1'000'000'000);
+  EXPECT_NE(Codec::head_of(small).root, Codec::head_of(heads.head()).root);
+  // A size out of its bounds founds nothing.
+  EXPECT_THROW(founding(tree, other, {node(1)}, Edit::Root{}, Volume{0}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, {node(1)}, Edit::Root{}, Volume{3 << 20}, 0), std::invalid_argument);
+}
+
+TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {
+  MemoryTreeNodeStore bare_store;
+  Edit made(tree, std::nullopt, bare_store, Stamp{1, NodeId{}, dagda::heads::Dot{}}, 0, 0);
+  ASSERT_TRUE(made.found(Edit::Root{0, 0, 0777}).ok());
+  Head head;
+  head.root = tree.update(tree.build({}, bare_store), bare_store, made.changes());
+  head.prefixes[node(1)] = 1;
+  test::HeadsFake bare(bare_store, std::make_shared<const Head>(std::move(head)), node(1), node(101), wall);
+  Engine without(tree, bare, work.get_executor(), schedule, wall, Engine::Limits{4});
+  const auto got = ask<Volume>([&](auto executor, auto done) { without.volume(deadline, executor, done); });
+  ASSERT_TRUE(got.ok());
+  EXPECT_EQ(got.value.error, Error::no_entry);
 }
 
 TEST_F(MergedEngineTest, AChangeIsCommittedHereAndReadHere) {

@@ -25,15 +25,18 @@ using dannan::contract::Outcome;
 using meta::Error;
 using meta::Reply;
 
-dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, int64_t time_ns) {
+dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, const Volume& volume,
+                             int64_t time_ns) {
   std::sort(founders.begin(), founders.end());
   if (founders.empty()) throw std::invalid_argument("merged founding: no founder");
   if (std::adjacent_find(founders.begin(), founders.end()) != founders.end()) throw std::invalid_argument("merged founding: a founder named twice");
   if (founders.size() > prefix_max) throw std::invalid_argument("merged founding: more founders than prefixes");
+  if (const auto fault = volume_fault(volume)) throw std::invalid_argument("merged founding: " + *fault);
 
   // The root is inode 1, under prefix 0: founding numbers nothing.
   Edit made(tree, std::nullopt, nodes, Stamp{time_ns, NodeId{}, dagda::heads::Dot{}}, 0, 0);
   if (!made.found(root).ok()) throw std::logic_error("merged founding: the root was not made");
+  if (!made.found_volume(volume).ok()) throw std::logic_error("merged founding: the volume record was not made");
   Head head;
   head.root = tree.update(tree.build({}, nodes), nodes, made.changes());
   uint16_t prefix = 0;
@@ -283,6 +286,10 @@ void Engine::end_session(meta::SessionId session, Deadline deadline, Executor ex
 void Engine::statfs(Deadline deadline, Executor executor, meta::Answer<meta::StatFs> done) {
   run<meta::StatFs>(deadline, std::move(executor), std::move(done),
                     [this] { return read<meta::StatFs>([&](Edit& e) { return Reply<meta::StatFs>::success(e.statfs()); }); });
+}
+
+void Engine::volume(Deadline deadline, Executor executor, meta::Answer<Volume> done) {
+  run<Volume>(deadline, std::move(executor), std::move(done), [this] { return read<Volume>([&](Edit& e) { return e.volume(); }); });
 }
 
 }  // namespace ath::merged

@@ -47,10 +47,12 @@
 namespace ath::merged {
 
 // The head a space of these founders starts from (SpaceSpec::founding, decision 29): the root
-// directory, owned as `root` says, with its times at `time_ns`, and prefixes 1..N to the founders in
-// NodeId order. A function of its arguments alone, so founders configured alike build one head.
-// Throws std::invalid_argument for no founder, a founder named twice, or more than prefix_max.
-dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, int64_t time_ns);
+// directory, owned as `root` says, with its times at `time_ns`, the volume's record (decision 45),
+// and prefixes 1..N to the founders in NodeId order. A function of its arguments alone, so founders
+// configured alike build one head. Throws std::invalid_argument for no founder, a founder named
+// twice, more than prefix_max, or a volume record that cannot be stored.
+dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, const Volume& volume,
+                             int64_t time_ns);
 
 // The namespace's Heads space, as the engine uses it: the port, so a test runs the engine on a fake.
 class Heads {
@@ -107,6 +109,10 @@ class Engine final : public meta::Metadata {
   void end_session(meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
 
   void statfs(Deadline deadline, Executor executor, meta::Answer<meta::StatFs> done) override;
+
+  // The volume's record on this node's head (decision 45), which the root compares with its
+  // configuration before it mounts: no_entry when the head has none.
+  void volume(Deadline deadline, Executor executor, meta::Answer<Volume> done);
 
  private:
   // A file kept for its holds: a tree of its record alone, in memory.

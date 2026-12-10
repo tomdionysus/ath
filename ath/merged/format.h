@@ -24,6 +24,7 @@
 //   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
 //   'e' ino end              one extent of a keyed file (decision 40), by its end offset
 //   'y' ino kind dot end     one extent of a conflict's keyed alternative (decision 43)
+//   'v'                      the volume's record (decision 45)
 //
 // A regular file holds its extents in its record while they are few (the tree form's
 // child_inline_max). Past that the record is keyed: it holds its size alone, and each extent is an
@@ -33,6 +34,10 @@
 // `offset`, so a range is one forward scan. A conflict whose alternative is keyed holds that
 // alternative's extents the same way under its own key, 'y' for 'x', since the file's 'e' entries
 // are the winner's.
+//
+// The volume's record holds what every node of the volume must agree on, fixed at founding: the
+// cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
+// two heads holding different records is refused: they are of two volumes.
 //
 // Inode numbers are a node's 16-bit prefix above its own 48-bit counter (decision 29). The head
 // holds the prefixes, which only founding sets, and each prefix's counter.
@@ -185,8 +190,21 @@ struct ExtentEntry {
   bool operator==(const ExtentEntry&) const = default;
 };
 
+// The volume's record (decision 45), under 'v'.
+struct Volume {
+  // The largest piece, and every node's Dagda extent size: a power of two from volume_extent_min to
+  // volume_extent_max.
+  uint64_t extent_size = 0;
+
+  bool operator==(const Volume&) const = default;
+};
+inline constexpr uint64_t volume_extent_min = 4 * 1024;
+inline constexpr uint64_t volume_extent_max = 64 * 1024 * 1024;
+// Why a volume record cannot be stored, or nothing when it can.
+std::optional<std::string> volume_fault(const Volume& volume);
+
 // What a tree entry holds; the key's first byte says which.
-using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry>;
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume>;
 
 // The keys.
 std::string file_key(Ino ino);
@@ -218,11 +236,13 @@ std::string conflict_extent_key(const std::string& conflict_key, uint64_t end);
 std::string conflict_extent_prefix(const std::string& conflict_key);
 std::string conflict_extents_prefix(Ino ino);
 std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::string_view key);
+// The volume record's key.
+std::string volume_key();
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);
 // The longest key: a name entry's.
 inline constexpr size_t key_max_bytes = 1 + 8 + meta::name_max;
-// Whether `key` is one of the six forms above, and `item` the value that form holds, agreeing
+// Whether `key` is one of the seven forms above, and `item` the value that form holds, agreeing
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);
