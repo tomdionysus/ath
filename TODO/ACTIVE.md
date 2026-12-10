@@ -29,13 +29,19 @@ In progress:
      alone. A range past `range_extents_max` (65,536) entries is refused with again until Dagda's range erase;
      unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past 4,096: the ranged
      port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model check against one map).
-     Not yet: the merge sees a keyed record's size alone (40-3). Dagda is testing whether a delta over 128 MiB
-     can commit and never reach a peer (the coordinator): every extent-tree commit stays well below it. A
-     65,536-entry range is about 7 MiB of delta; 40-4's bound is 32 MiB.
-   - 40-3, the merge: content judged whole-file by stamp (M.7), over the keys either side changed.
+     A 65,536-entry range is about 7 MiB of delta. Dagda withdrew its 128 MiB warning (2026-12-10): a delta
+     not smaller than the full record is sent as the record, the head alone in a register space, and a peer
+     fetches the nodes, so a large commit is not lost. Decision 41's 32 MiB bound rested partly on that
+     warning; whether it stays (it still bounds Space::changed's per-page rework and the fold) is for Tom.
+   - 40-3, the merge, written, not built: content is whole-file by stamp (M.7); the side whose content stands
+     brings its 'e' entries where the heads differ (`Version::content_secondary`, erasing the primary's it
+     lacks, claiming the pieces it brings); a file gone or agreed leaves them for collection. A concurrent
+     content change whose loser is keyed refuses the merge (the head set aside) until 40-4's child object.
+     Tests: `MergedMergeKeyedTest`, four cases.
    - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file past
      4,096 extents; the commit bound of 65,536 changes and 32 MiB.
-   No deploy of large-file truncate before Dagda's range erase. Dagda 0.8.2's tree is read from
+   Before the branch merges, `docs/operations.md` states the keyed form, the bounds and the merge over entries
+   (no doc says them yet). No deploy of large-file truncate before Dagda's range erase. Dagda 0.8.2's tree is read from
    `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim: `Tree::scan(root, store, from, visitor)` with
    next, stop and seek; `update(root, store, changes)` costs the change.
 
@@ -144,7 +150,7 @@ Notes:
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
-| Range erase in tree update and the delta (decision 41); the 128 MiB delta send fault (suspected, being tested) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
+| Range erase in tree update and the delta (decision 41); the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions

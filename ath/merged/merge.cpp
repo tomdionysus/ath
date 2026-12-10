@@ -40,6 +40,9 @@ struct Version {
   std::optional<FileRecord> primary;
   std::optional<FileRecord> secondary;
   std::optional<FileRecord> settled;
+  // Set when the settled content is the secondary's: a keyed file then takes the secondary's 'e'
+  // entries, the primary's tree holding its own.
+  bool content_secondary = false;
 };
 
 // A name a merge gives a directory holding entries that gave way to another (M.11b): its own, cut
@@ -70,6 +73,8 @@ class Merging {
         if (difference.after) version.secondary = std::get<FileRecord>(*difference.after);
       } else if (key[0] == 'x') {
         conflicts.emplace(key, difference);
+      } else if (const auto extent = extent_of_key(key)) {
+        _entries[extent->first].emplace_back(key, difference);
       }
     }
     for (auto& [ino, version] : _files) {
@@ -131,7 +136,10 @@ class Merging {
     if (version.secondary && !version.primary) {
       const auto& record = *version.secondary;
       const bool seen = clock_covers(_p.clock, record.name_stamp.dot) && clock_covers(_p.clock, record.content_stamp.dot);
-      if (!seen) version.settled = record;
+      if (!seen) {
+        version.settled = record;
+        version.content_secondary = true;
+      }
       return std::nullopt;
     }
     const auto& primary = *version.primary;
@@ -140,7 +148,13 @@ class Merging {
     bool concurrent = false;
     const Side content = pick(primary.content_stamp, secondary.content_stamp, concurrent);
     FileRecord settled = content == Side::primary ? primary : secondary;
+    version.content_secondary = content == Side::secondary;
     if (concurrent) {
+      // The loser of a keyed file holds its extents as entries, which the conflict cannot carry
+      // until they are built into a child object (decision 41): until then the merge is refused,
+      // and the head set aside, rather than lose that content.
+      const FileRecord& loser = content == Side::primary ? secondary : primary;
+      if (loser.keyed) return "a keyed file's concurrent content cannot yet be kept as a conflict";
       Conflict conflict;
       conflict.kind = Conflict::Kind::content;
       conflict.installed = settled.content_stamp;
@@ -417,13 +431,15 @@ class Merging {
     }
   }
 
+  void claim(const data::PieceRef& piece) {
+    std::array<uint8_t, object_id_size> raw{};
+    if (piece.object.size() != raw.size()) throw dannan::net::DecodeError("merged merge: a piece id of the wrong size");
+    std::copy(piece.object.begin(), piece.object.end(), raw.begin());
+    _claimed.insert(ObjectId{raw});
+  }
+
   void claim(const FileRecord& record) {
-    for (const auto& piece : record.extents.pieces()) {
-      std::array<uint8_t, object_id_size> raw{};
-      if (piece.object.size() != raw.size()) throw dannan::net::DecodeError("merged merge: a piece id of the wrong size");
-      std::copy(piece.object.begin(), piece.object.end(), raw.begin());
-      _claimed.insert(ObjectId{raw});
-    }
+    for (const auto& piece : record.extents.pieces()) claim(piece);
   }
 
   // The settled files and conflicts as changes to the primary's tree: erasures first, so a name
@@ -443,6 +459,22 @@ class Merging {
       if (!was || *now != *was) {
         put[file_key(ino)] = *now;
         claim(*now);
+      }
+      // Content is whole-file (M.7): a file whose content is the secondary's takes the secondary's
+      // extent entries where the heads differ; where they agree, the primary's tree holds them
+      // already. Entries of a file gone, or whose record the heads agree on, are left for
+      // collection (decision 41).
+      if (version.content_secondary) {
+        if (const auto entries = _entries.find(ino); entries != _entries.end()) {
+          for (const auto& [key, difference] : entries->second) {
+            if (!difference.after) {
+              erase[key] = std::nullopt;
+              continue;
+            }
+            claim(std::get<ExtentEntry>(*difference.after).piece);
+            put[key] = *difference.after;
+          }
+        }
       }
       if (now->parent != 0 && (!was || now->parent != was->parent || now->name != was->name)) {
         put[name_key(now->parent, now->name)] = NameLink{ino};
@@ -467,6 +499,8 @@ class Merging {
   const dagda::heads::TreeNodeStore& _reader;
   const dagda::heads::TreePause& _pause;
   std::map<Ino, Version> _files;
+  // The extent entries the heads differ on, by file.
+  std::map<Ino, std::vector<std::pair<std::string, Tree::Difference>>> _entries;
   std::map<Ino, std::optional<FileRecord>> _agreed;
   std::vector<Conflict> _made;
   std::map<std::string, std::optional<Conflict>> _conflicts;
