@@ -19,6 +19,8 @@ The record, newest first, with the gate counts.
 - `tools/ci.sh check` now takes clang-format-19 where a node has no unversioned clang-format.
 - Gate: `check` passed and `release` 229 of 229 (211 before), the five FuseSessionTest cases mounting for real on a
   build node, against Dannan 0.14.1 and Dagda 0.8.2.
+- Merged to develop in f63b757 and pushed to both remotes. Branch `feature/fuse` (tip d75bc25, local only, merged
+  whole) deleted under the branches order.
 
 ## Step 3d-1: the mount over Filesystem (2026-12-10)
 
