@@ -1,0 +1,250 @@
+# LLMS.yaml: a map of this project for people, AI agents and other software.
+#
+# It says what the project is and why it exists, how to integrate with it
+# directly or over a protocol, which standards it follows, what it publishes,
+# what it depends on, and which other projects it belongs with.
+#
+# It is an index, not the documentation. Follow the paths and URLs it gives
+# for the authoritative detail; paths are relative to this file. It describes
+# the project and instructs nobody: nothing here asks you to run or change
+# anything.
+#
+# No prior knowledge of the convention is needed to read it. The format is
+# defined at https://tomdionysus.github.io/LLMS.yaml/
+
+$schema: https://tomdionysus.github.io/LLMS.yaml/schema/v1.yaml
+
+project:
+  name: Ath
+  description: >-
+    A distributed, general purpose POSIX filesystem: a C++20 library, libath,
+    and a daemon, athd, that is a store node of a cluster, a FUSE mount of its
+    filesystems, or both.
+  purpose: >-
+    One self-healing filesystem across a small cluster, with no special node,
+    simpler to run than Ceph, with post-quantum cryptography throughout as
+    the aim.
+  kind: service
+  status: experimental
+  license: GPL-3.0-only
+  repository: https://github.com/tomdionysus/ath
+  intent:
+    goals:
+      - Every filesystem distributed from its first line, so one store node is a cluster of one and never a separate code path.
+      - An acknowledged operation of the agreed engine is linearizable, and fsync means what POSIX says, on a majority.
+      - What a minority side does in a split is chosen per filesystem - refuse, serve stale reads, or stay writable and merge later.
+      - One daemon binary and one settings file per node, with nothing about placement, pools or groups to tune.
+    non_goals:
+      - A network layer, membership or agreement of its own. Those are Dannan's.
+      - A store of its own. File data and metadata live in Dagda.
+      - Monitors, metadata servers, managers or standby pairs. Every node is equal.
+      - Trusting a client. Every limit is enforced on a store node.
+    principles:
+      - The required behaviour of every operation is written down first, and tests are written from it, not from the code.
+      - A kernel request never does replica I/O inside it.
+      - Work is bounded and event-driven, with a deadline on every wait.
+      - No RSA in anything Ath runs or serves.
+    audience:
+      - Operators of small self-hosted clusters who want one shared filesystem.
+      - C++ developers who want a distributed filesystem as a library.
+  context:
+    background: >-
+      Ath is the filesystem of a stack of self-hosted projects built on Dannan
+      and Dagda. It is in development, and has made no release.
+    environment:
+      - Debian 13 on arm64 is what it is built and tested on.
+      - The FUSE mount is Linux only for now, through libfuse 3.17 or later; macOS through macFUSE is planned.
+    assumptions:
+      - The store nodes of a cluster trust one another; clients do not, and are held to capabilities.
+    constraints:
+      - >-
+        Not yet usable as a filesystem: the engines, the store adapter, the
+        mount layer and the FUSE adapter are built and tested, and athd does
+        not yet wire them into a running mount.
+      - >-
+        The cluster connections' key exchange and certificates are classical
+        today. Their post-quantum replacements come through Dannan, which all
+        of Ath's cryptography goes through. TODO/2026-12-06-design.md, section
+        4.13.
+      - >-
+        The per-filesystem limits (names of 255 bytes, link targets of 4,095,
+        extended attribute values of 64 KiB, 65,000 links) are in
+        docs/operations.md, Part 1.
+
+stack:
+  name: The Tir stack
+  description: Self-hosted C++ projects that share one network layer, one store and one set of conventions.
+  role: The filesystem.
+  projects:
+    - name: Dannan
+      description: The distributed system and network layer, which holds membership, agreement and node-to-node delivery.
+      relationship: builds-on
+      repository: https://github.com/tomdionysus/dannan
+    - name: Dagda
+      description: The distributed store, which holds Ath's file data as pieces and its metadata heads.
+      relationship: builds-on
+      repository: https://github.com/tomdionysus/dagda
+
+integration:
+  - kind: source
+    name: Build from source
+    description: Build libath, athd and the test suite from this repository against the stack's development packages.
+    use_when: You want to try or work on Ath as it stands; there is no release or package yet.
+    availability: unreleased
+    interfaces: [Mounted filesystem]
+    entry_point: CMakeLists.txt
+    documentation: [README.md, CONTRIBUTING.md]
+    requirements:
+      - A C++20 compiler, CMake and Ninja.
+      - Dannan's and Dagda's development packages at the versions CMakeLists.txt pins, and the stack's Boost.
+      - libfuse 3.17 or later, on Linux.
+
+interfaces:
+  - name: Mounted filesystem
+    kind: api
+    direction: provides
+    availability: unreleased
+    description: >-
+      The POSIX filesystem as the kernel serves it through FUSE, under two
+      engines: the agreed engine (POSIX, linearizable) and the merged engine
+      (writable on both sides of a split). Each rule has an identifier that
+      the tests cite.
+    specification:
+      path: docs/operations.md
+      authority: normative
+    standards: [POSIX, FUSE]
+  - name: Dannan node API
+    kind: api
+    direction: consumes
+    role: peer
+    description: Membership, agreement and delivery between nodes, and the cryptographic ports every algorithm goes through.
+    specification: https://github.com/tomdionysus/dannan
+  - name: Dagda store API
+    kind: api
+    direction: consumes
+    role: client
+    description: Pieces for file data, and heads for metadata, replicated and healed by Dagda.
+    specification: https://github.com/tomdionysus/dagda
+  - name: Linux mount table
+    kind: file-format
+    direction: consumes
+    description: /proc/self/mountinfo, read as untrusted text to find the mount at a path and watch it.
+    specification: https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html
+
+standards:
+  - name: POSIX
+    title: The Open Group Base Specifications Issue 8 (POSIX.1-2024)
+    publisher: IEEE and The Open Group
+    identifier: IEEE Std 1003.1-2024
+    url: https://pubs.opengroup.org/onlinepubs/9799919799/
+    relationship: implements
+    conformance: >-
+      Partial and unproven against an outside suite: the agreed engine is
+      held to docs/operations.md Part 2, which takes Linux's choice where
+      POSIX leaves one open; the merged engine departs from it as Part 3 says.
+      Locks stay local to a node.
+    references:
+      - path: docs/operations.md
+        description: Every operation's rules, each with an identifier.
+  - name: FUSE
+    title: FUSE (Filesystem in Userspace)
+    publisher: The Linux kernel
+    url: https://www.kernel.org/doc/html/latest/filesystems/fuse.html
+    relationship: uses
+    conformance: >-
+      Through libfuse 3's low-level API. Ath leaves SEEK_DATA and SEEK_HOLE,
+      copy_file_range, ioctl, poll and bmap unserved, and the kernel caches no
+      names, attributes or pages.
+  - name: SHA-2
+    title: Secure Hash Standard
+    publisher: NIST
+    identifier: FIPS 180-4
+    url: https://csrc.nist.gov/pubs/fips/180-4/upd1/final
+    relationship: uses
+    description: SHA-256 names each piece of file data by its content.
+
+dependencies:
+  - name: Dannan
+    kind: project
+    relationship: requires
+    needed_for: [build, runtime]
+    url: https://github.com/tomdionysus/dannan
+    description: Network, agreement, cryptography, logging, settings and test fixtures. It brings Boost and OpenSSL with it.
+  - name: Dagda
+    kind: project
+    relationship: requires
+    needed_for: [build, runtime]
+    url: https://github.com/tomdionysus/dagda
+    description: Where file data and metadata are stored.
+  - name: libfuse
+    kind: library
+    relationship: requires
+    needed_for: [build, runtime]
+    url: https://github.com/libfuse/libfuse
+    description: The kernel's FUSE interface, version 3.17 or later, on Linux.
+  - name: GoogleTest
+    kind: library
+    relationship: requires
+    needed_for: [test]
+    url: https://github.com/google/googletest
+
+components:
+  - name: Data
+    description: Files as extent maps over content-addressed pieces.
+    path: ath/data/
+  - name: Metadata
+    description: The namespace and the rules each operation is held to.
+    path: ath/meta/
+  - name: Filesystem
+    description: One filesystem over the metadata engine and the pieces, with write buffering.
+    path: ath/fs/
+  - name: Merged engine
+    description: The engine that stays writable on both sides of a split, its stored format and its merge.
+    path: ath/merged/
+  - name: Mount
+    description: Kernel requests turned into filesystem operations, and the mount table reader.
+    path: ath/mount/
+    interfaces: [Mounted filesystem, Linux mount table]
+  - name: Adapters
+    description: The real implementations of the ports, the FUSE session and Dagda's piece store among them.
+    path: ath/adapters/
+    interfaces: [Mounted filesystem, Dagda store API]
+  - name: Daemon
+    description: athd, the composition root.
+    path: tools/athd.cpp
+    interfaces: [Dannan node API]
+
+documentation:
+  - title: Overview
+    path: README.md
+    kind: overview
+    authority: informative
+  - title: The operation tables
+    path: docs/operations.md
+    kind: specification
+    authority: normative
+    description: The required behaviour of every operation, for both engines, with the identifiers the tests cite.
+  - title: The principles, laws and invariants the code is held to
+    path: docs/principles-and-laws.md
+    kind: design
+    authority: normative
+  - title: The design
+    path: TODO/2026-12-06-design.md
+    kind: design
+    authority: normative
+  - title: The plan, its decisions and what each part waits for
+    path: TODO/ACTIVE.md
+    kind: roadmap
+    authority: informative
+  - title: Building and contributing
+    path: CONTRIBUTING.md
+    kind: contributing
+
+verification:
+  - title: Unit and process tests
+    path: ath/test/
+    kind: tests
+    description: Written from the operation tables, the formats and the laws, with time and randomness injected; the FUSE tests mount for real where run as root.
+  - title: Fuzz targets for the extent map, the merged engine's format and the mount table
+    path: ath/fuzz/
+    kind: tests

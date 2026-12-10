@@ -27,6 +27,7 @@ add_library(ath STATIC
   meta/rules.cpp
   mount/errno.cpp
   mount/mount.cpp
+  mount/mount_table.cpp
   version.cpp
 )
 target_include_directories(ath
@@ -39,3 +40,10 @@ target_link_libraries(ath
   PUBLIC dannan::dannan dagda::dagda OpenSSL::SSL OpenSSL::Crypto Threads::Threads
   PRIVATE ath_warnings
 )
+# The FUSE adapter: libfuse 3 on Linux. macFUSE is a later item; elsewhere libath builds without it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(FUSE3 REQUIRED IMPORTED_TARGET fuse3>=3.17)
+  target_sources(ath PRIVATE adapters/fuse_session.cpp)
+  target_link_libraries(ath PRIVATE PkgConfig::FUSE3)
+endif()

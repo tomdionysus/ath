@@ -54,7 +54,46 @@ void answer_sized(Reply& reply, const data::Bytes& value, size_t size) {
   reply.data(value);
 }
 
+// Linux's numbers, which the protocol carries on every platform.
+constexpr uint32_t falloc_keep_size = 0x01;
+constexpr uint32_t falloc_punch_hole = 0x02;
+constexpr uint32_t falloc_zero_range = 0x10;
+constexpr uint32_t rename_noreplace = 1u << 0;
+constexpr uint32_t rename_exchange = 1u << 1;
+constexpr uint32_t rename_whiteout = 1u << 2;
+
 }  // namespace
+
+std::optional<Allocate> allocate_of_mode(uint32_t mode) noexcept {
+  switch (mode) {
+    case 0:
+    case falloc_keep_size:
+      return Allocate::reserve;
+    case falloc_punch_hole | falloc_keep_size:
+      return Allocate::punch;
+    case falloc_zero_range:
+      return Allocate::zero;
+    case falloc_zero_range | falloc_keep_size:
+      return Allocate::zero_keep_size;
+    default:
+      return std::nullopt;
+  }
+}
+
+std::optional<meta::RenameFlag> rename_flag_of(uint32_t flags) noexcept {
+  switch (flags) {
+    case 0:
+      return meta::RenameFlag::none;
+    case rename_noreplace:
+      return meta::RenameFlag::noreplace;
+    case rename_exchange:
+      return meta::RenameFlag::exchange;
+    case rename_whiteout:
+      return meta::RenameFlag::whiteout;
+    default:
+      return std::nullopt;
+  }
+}
 
 std::optional<meta::Type> type_of_mode(uint32_t mode) noexcept {
   switch (mode & S_IFMT) {

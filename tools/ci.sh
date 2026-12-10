@@ -5,8 +5,8 @@
 # Copyright (C) 2026 Tom Cully <mail@tomcully.com>
 # Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
 #
-# One CI step on Debian 13, on a build node (arm64) or a local container. There is no hosted CI:
-# every gate runs on the build nodes.
+# One CI step on Debian 13, on a build node (arm64) or a local container. Every gate runs on the build
+# nodes; GitHub's CI (.github/workflows/ci.yml) builds and runs the suite and gates nothing.
 #
 #   tools/ci.sh boost      the stack's Boost, by the pinned Dannan's own step (every build needs it)
 #   tools/ci.sh check      the header block on every source, and clang-format (committed or not)
@@ -23,8 +23,8 @@
 # never built here: libdannan-dev and libdagda-dev at the versions CMakeLists.txt pins, from the
 # stack's apt repository, or a sibling's install prefix named by ATH_PREFIX_PATH. The asan, tsan and
 # fuzz steps need their instrumented packages, under ATH_ASAN_PREFIX and ATH_TSAN_PREFIX. Needs g++
-# cmake ninja-build libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev openssl, the stack's Boost
-# (dannan-boost1.92-dev), and for its step clang, clang-format or lcov.
+# cmake ninja-build pkg-config libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev libfuse3-dev openssl,
+# the stack's Boost (dannan-boost1.92-dev), and for its step clang, clang-format or lcov.
 
 set -eu
 
@@ -71,7 +71,9 @@ case "$step" in
       fi
     done
     [ "$missing" = 0 ]
-    git ls-files --cached --others --exclude-standard '*.h' '*.cpp' | xargs clang-format --dry-run -Werror
+    # Debian's clang-format-19 package alone installs no unversioned name.
+    format=$(command -v clang-format || command -v clang-format-19) || { echo "no clang-format"; exit 1; }
+    git ls-files --cached --others --exclude-standard '*.h' '*.cpp' | xargs "$format" --dry-run -Werror
     ;;
   release)
     configure release -DCMAKE_BUILD_TYPE=Release
