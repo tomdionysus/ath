@@ -39,6 +39,17 @@ uint64_t stored_bytes(const data::ExtentMap& extents) {
   return stored;
 }
 
+uint64_t stored_bytes(const FileRecord& record) { return record.keyed ? record.stored : stored_bytes(record.extents); }
+
+// A size and nothing else: a keyed record's map.
+data::ExtentMap sized(uint64_t size) {
+  data::ExtentMap out;
+  if (!out.truncate(size)) throw std::logic_error("merged edit: a size past the largest file");
+  return out;
+}
+
+ExtentEntry entry_of(const data::Extent& extent) { return ExtentEntry{extent.length, extent.piece_offset, extent.piece}; }
+
 // The kept fields of an Attr, back into the record.
 void take_attr(FileRecord& record, const Attr& attr) {
   record.mode = attr.mode;
@@ -72,7 +83,7 @@ Attr Edit::attr_of(const FileRecord& record) {
     case Type::regular:
       attr.nlink = 1;
       attr.size = record.extents.size();
-      attr.blocks = (stored_bytes(record.extents) + 511) / 512;
+      attr.blocks = (stored_bytes(record) + 511) / 512;
       break;
     case Type::symlink:
       attr.nlink = 1;
@@ -248,7 +259,100 @@ Reply<data::ExtentMap> Edit::extents(Ino ino) const {
   if (!node) return refuse(Error::stale);
   if (node->type == Type::directory) return refuse(Error::is_directory);
   if (node->type != Type::regular) return refuse(Error::invalid);
-  return Reply<data::ExtentMap>::success(node->extents);
+  if (!node->keyed) return Reply<data::ExtentMap>::success(node->extents);
+  const auto found = keyed_extents(ino, 0, node->extents.size(), data::max_extents);
+  if (!found) return refuse(Error::again);
+  data::ExtentMap whole = sized(node->extents.size());
+  for (const auto& [key, entry] : *found) {
+    const uint64_t end = extent_of_key(key)->second;
+    if (!whole.write(end - entry.length, entry.piece, entry.piece_offset, entry.length)) return refuse(Error::again);
+  }
+  // An entry the scan took as a neighbour lies inside the size, so the size is the record's.
+  if (whole.size() != node->extents.size()) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
+  return Reply<data::ExtentMap>::success(std::move(whole));
+}
+
+std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, uint64_t from, uint64_t to, size_t most) const {
+  const std::string prefix = extent_prefix(ino);
+  const std::string start = extent_key(ino, from);
+  std::map<std::string, ExtentEntry> found;
+  bool over = false;
+  // Entries end in key order and never overlap, so their starts ascend too: the first starting past
+  // `to` ends the scan.
+  const auto take = [&](const std::string& key, const Item& value) {
+    const auto* entry = std::get_if<ExtentEntry>(&value);
+    const auto at = extent_of_key(key);
+    if (entry == nullptr || !at) throw dannan::net::DecodeError("merged edit: an extent key holding something else");
+    if (at->second - entry->length > to) return false;
+    if (found.size() == most) {
+      over = true;
+      return false;
+    }
+    found.emplace(key, *entry);
+    return true;
+  };
+  if (_root) {
+    _tree.walk_from(*_root, _store, start, [&](Tree::Item&& item) {
+      if (!has_prefix(item.first, prefix)) return false;
+      // The change set's word on this key is taken below.
+      if (_changes.count(item.first) != 0) return true;
+      return take(item.first, item.second);
+    });
+  }
+  for (auto it = _changes.lower_bound(start); !over && it != _changes.end() && has_prefix(it->first, prefix); ++it) {
+    if (it->second && !take(it->first, *it->second)) break;
+  }
+  if (over) return std::nullopt;
+  return found;
+}
+
+bool Edit::change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(data::ExtentMap&)>& change) {
+  if (!node.keyed) {
+    if (!change(node.extents)) return false;
+    if (node.extents.extent_count() <= held_extents_max) return true;
+    for (const auto& extent : node.extents.extents()) put(extent_key(node.ino, extent.offset + extent.length), entry_of(extent));
+    node.stored = stored_bytes(node.extents);
+    node.extents = sized(node.extents.size());
+    node.keyed = true;
+    return true;
+  }
+
+  const auto old = keyed_extents(node.ino, from, to, range_extents_max);
+  if (!old) return false;
+  // The window: the size, and the entries the range's ends cut or touch. An entry wholly inside
+  // the range is left out, since the change replaces all it covers, and is erased below.
+  data::ExtentMap window = sized(node.extents.size());
+  uint64_t before = 0;
+  for (const auto& [key, entry] : *old) {
+    before += entry.length;
+    const uint64_t end = extent_of_key(key)->second;
+    const uint64_t start = end - entry.length;
+    if (start >= from && end <= to) continue;
+    if (!window.write(start, entry.piece, entry.piece_offset, entry.length)) throw std::logic_error("merged edit: a window that would not hold its edges");
+  }
+  if (!change(window)) return false;
+
+  std::map<std::string, ExtentEntry> now;
+  uint64_t after = 0;
+  for (const auto& extent : window.extents()) {
+    now.emplace(extent_key(node.ino, extent.offset + extent.length), entry_of(extent));
+    after += extent.length;
+  }
+  for (const auto& [key, entry] : *old) {
+    if (const auto it = now.find(key); it != now.end() && it->second == entry) continue;
+    // An entry this change set made, and the tree lacks, is simply dropped from the set.
+    if (_changes.count(key) != 0 && !(_root && _tree.lookup(*_root, key, _store, false))) {
+      _changes.erase(key);
+    } else {
+      erase(key);
+    }
+  }
+  for (const auto& [key, entry] : now) {
+    if (const auto it = old->find(key); it == old->end() || !(it->second == entry)) put(key, entry);
+  }
+  node.extents = sized(window.size());
+  node.stored = node.stored - before + after;
+  return true;
 }
 
 meta::StatFs Edit::statfs() const {
@@ -258,7 +362,7 @@ meta::StatFs Edit::statfs() const {
     const auto* file = std::get_if<FileRecord>(&value);
     if (file == nullptr) return;
     ++usage.inodes;
-    usage.bytes += stored_bytes(file->extents);
+    usage.bytes += stored_bytes(*file);
   };
   if (_root) {
     _tree.for_each_with_prefix(*_root, _store, prefix, [&](const std::string& key, const Item& value) {
@@ -493,8 +597,13 @@ Reply<Attr> Edit::setattr(Ino ino, const meta::SetAttr& set, const meta::Caller&
   if (const Error e = meta::setattr_refusal(attr, set, caller); e != Error::none) return refuse(e);
   const bool times = set.atime.kind != meta::TimeSet::Kind::omit || set.mtime.kind != meta::TimeSet::Kind::omit;
   if (!set.mode && !set.uid && !set.gid && !set.size && !times) return Reply<Attr>::success(attr);
-  const bool size_changed = set.size && *set.size != node->extents.size();
-  if (size_changed && !node->extents.truncate(*set.size)) return refuse(Error::file_too_big);
+  const uint64_t old_size = node->extents.size();
+  const bool size_changed = set.size && *set.size != old_size;
+  if (size_changed && *set.size > data::max_file_size) return refuse(Error::file_too_big);
+  if (size_changed &&
+      !change_content(*node, std::min(*set.size, old_size), std::max(*set.size, old_size), [&](data::ExtentMap& map) { return map.truncate(*set.size); })) {
+    return refuse(Error::again);
+  }
   meta::apply_setattr(attr, set, caller, size_changed, _stamp.time);
   take_attr(*node, attr);
   node->content_stamp = _stamp;
@@ -542,7 +651,9 @@ Reply<Attr> Edit::write(Ino ino, uint64_t offset, const data::PieceRef& piece, u
   if (offset > data::max_file_size || length > data::max_file_size - offset) return refuse(Error::file_too_big);
   if (piece_offset > piece.size || length > piece.size - piece_offset) return refuse(Error::invalid);
   if (piece.object.size() != object_id_size || piece.name.size() != data::piece_name_size) return refuse(Error::invalid);
-  if (!node->extents.write(offset, piece, piece_offset, length)) return refuse(Error::again);
+  if (!change_content(*node, offset, offset + length, [&](data::ExtentMap& map) { return map.write(offset, piece, piece_offset, length); })) {
+    return refuse(Error::again);
+  }
   Attr attr = attr_of(*node);
   meta::apply_write(attr, caller, _stamp.time);
   take_attr(*node, attr);
@@ -558,7 +669,7 @@ Reply<Attr> Edit::punch(Ino ino, uint64_t offset, uint64_t length, const meta::C
   if (node->type == Type::directory) return refuse(Error::is_directory);
   if (node->type != Type::regular) return refuse(Error::invalid);
   if (length == 0 || offset > data::max_file_size || length > data::max_file_size - offset) return refuse(Error::invalid);
-  if (!node->extents.punch(offset, length)) return refuse(Error::again);
+  if (!change_content(*node, offset, offset + length, [&](data::ExtentMap& map) { return map.punch(offset, length); })) return refuse(Error::again);
   node->mtime = node->ctime = _stamp.time;
   node->content_stamp = _stamp;
   put_record(*node);
