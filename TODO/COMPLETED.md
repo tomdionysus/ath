@@ -2,6 +2,24 @@
 
 The record, newest first, with the gate counts.
 
+## Step 3d-1: the mount over Filesystem (2026-12-10)
+
+- `ath/mount/`: `mount::Mount` takes each kernel request as values and a `Reply` port (`reply.h`), and answers it
+  once through one session's `fs::Filesystem`. `errno_of` maps every `meta::Error` to its own errno (ENFILE, EBADF;
+  ENOATTR where the platform has it).
+- Lookup counts (N.1, N.3, L.3): an entry raises the inode's count, readdirplus every entry it sent but `.` and `..`;
+  forget lowers it. The session holds an inode while its count is above 0, one hold or let-go in flight per inode,
+  through the new `Filesystem::hold` and `let_go`; a file with no names goes with its last count (K.9).
+- A request the engine did not decide waits for the cluster on one `when_reachable` subscription and is tried again
+  (C.7), or answers EIO on a mount set not to wait; under decision 35 a change that timed out answers EIO. An interrupt
+  while waiting answers EINTR (C.5); past the in-flight bound a request answers EAGAIN (C.8). X.4's size 0 and ERANGE,
+  fallocate's punch, zero and zero_keep_size, statfs with an injected capacity (F.1).
+- The gate's first run failed on GCC's `-Wshadow` (callback parameters named as the enclosing request). It also found a
+  race in the 4a-5 test fixture: an answer posted to the caller's thread could run before the call returned and read as
+  inline. Inline is now told by the calling thread's id.
+- Gate: `check` passed and `release` 211 of 211 (187 before; `mount_mount_test` 24) on a build node, against Dannan
+  0.14.1 and Dagda 0.8.2.
+
 ## Step 4a-5: the data adapter to Dagda's objects (2026-12-10)
 
 - `ath/adapters/object_piece_store.{h,cpp}`: `ObjectPieceStore`, `data::PieceStore` over `dagda::Context::Objects`. A

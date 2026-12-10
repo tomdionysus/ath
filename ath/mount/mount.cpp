@@ -107,8 +107,7 @@ struct Mount::Pending {
   std::function<void()> retry;
 };
 
-Mount::Mount(fs::Filesystem& filesystem, Executor strand, WhenReachable when_reachable, Capacity capacity, Options options,
-             dannan::status::ScopedLogger log)
+Mount::Mount(fs::Filesystem& filesystem, Executor strand, WhenReachable when_reachable, Capacity capacity, Options options, dannan::status::ScopedLogger log)
     : _filesystem(filesystem),
       _strand(std::move(strand)),
       _when_reachable(std::move(when_reachable)),
@@ -234,8 +233,8 @@ void Mount::settle(meta::Ino ino) {
   if (_stopped) return;
   known.busy = true;
   auto settled = [this, ino, want](Outcome<meta::Reply<Nothing>> out) {
-    auto& known = _known[ino];
-    known.busy = false;
+    auto& entry = _known[ino];
+    entry.busy = false;
     if (!out.ok()) {
       // Tried again when the cluster is reachable; the count may have moved by then.
       _unsettled.insert(ino);
@@ -247,8 +246,8 @@ void Mount::settle(meta::Ino ino) {
     }
     // A refused hold is an inode the filesystem no longer has (stale), and a refused let-go one the
     // session did not hold: either way, the session holds nothing.
-    known.held = want && out.value.ok();
-    if (want && !known.held) {
+    entry.held = want && out.value.ok();
+    if (want && !entry.held) {
       _log.debug("the kernel knows an inode the filesystem no longer has: " + std::to_string(ino));
       return;
     }
@@ -274,10 +273,11 @@ bool Mount::held(meta::Ino ino) const {
 // The namespace.
 
 void Mount::lookup(meta::Ino parent, std::string name, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending), [this, parent, name](Deadline deadline, Executor executor, auto done) { _filesystem.lookup(parent, name, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, parent, name](Deadline deadline, Executor executor, auto done) { _filesystem.lookup(parent, name, deadline, executor, std::move(done)); },
       [this](const PendingPtr& pending, meta::Attr attr) {
         raise(attr.ino, 1);
         pending->answer().entry(attr);
@@ -285,35 +285,35 @@ void Mount::lookup(meta::Ino parent, std::string name, ReplyPtr reply) {
 }
 
 void Mount::getattr(meta::Ino ino, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
 }
 
 void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending),
+      std::move(request),
       [this, ino, set, caller](Deadline deadline, Executor executor, auto done) { _filesystem.setattr(ino, set, caller, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
 }
 
 void Mount::readlink(meta::Ino ino, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<std::string>(
-      std::move(pending), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.readlink(ino, deadline, executor, std::move(done)); },
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.readlink(ino, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, std::string target) { pending->answer().link_target(target); });
 }
 
 void Mount::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending),
+      std::move(request),
       [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.make(parent, name, node, caller, deadline, executor, std::move(done));
       },
@@ -324,10 +324,10 @@ void Mount::make(meta::Ino parent, std::string name, meta::NewNode node, meta::C
 }
 
 void Mount::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending),
+      std::move(request),
       [this, ino, parent, name, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.link(ino, parent, name, caller, deadline, executor, std::move(done));
       },
@@ -338,29 +338,32 @@ void Mount::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller
 }
 
 void Mount::unlink(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending),
-      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) { _filesystem.unlink(parent, name, caller, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.unlink(parent, name, caller, deadline, executor, std::move(done));
+      },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
 void Mount::rmdir(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending),
-      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) { _filesystem.rmdir(parent, name, caller, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.rmdir(parent, name, caller, deadline, executor, std::move(done));
+      },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
-void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
-                   ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, ReplyPtr reply) {
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending),
+      std::move(request),
       [this, parent, name, new_parent, new_name, flag, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.rename(parent, name, new_parent, new_name, flag, caller, deadline, executor, std::move(done));
       },
@@ -370,22 +373,22 @@ void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std
 // Open files.
 
 void Mount::open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   const fs::OpenFlags how = open_flags(flags);
   attempt<fs::Handle>(
-      std::move(pending),
+      std::move(request),
       [this, ino, how, caller](Deadline deadline, Executor executor, auto done) { _filesystem.open(ino, how, caller, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, fs::Handle handle) { pending->answer().open(handle); });
 }
 
 void Mount::create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}};
   const fs::OpenFlags how = open_flags(flags);
   attempt<meta::Attr>(
-      std::move(pending),
+      std::move(request),
       [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.make(parent, name, node, caller, deadline, executor, std::move(done));
       },
@@ -395,27 +398,29 @@ void Mount::create(meta::Ino parent, std::string name, uint32_t mode, int flags,
             [this, ino = attr.ino, how, caller](Deadline deadline, Executor executor, auto done) {
               _filesystem.open(ino, how, caller, deadline, executor, std::move(done));
             },
-            [this, attr](const PendingPtr& pending, fs::Handle handle) {
+            [this, attr](const PendingPtr& opened, fs::Handle handle) {
               raise(attr.ino, 1);
-              pending->answer().create(attr, handle);
+              opened->answer().create(attr, handle);
             });
       });
 }
 
 void Mount::read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<data::Bytes>(
-      std::move(pending),
-      [this, handle, offset, size](Deadline deadline, Executor executor, auto done) { _filesystem.read(handle, offset, size, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, handle, offset, size](Deadline deadline, Executor executor, auto done) {
+        _filesystem.read(handle, offset, size, deadline, executor, std::move(done));
+      },
       [](const PendingPtr& pending, data::Bytes bytes) { pending->answer().data(bytes); });
 }
 
 void Mount::write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<uint64_t>(
-      std::move(pending),
+      std::move(request),
       [this, handle, offset, bytes = std::move(bytes)](Deadline deadline, Executor executor, auto done) {
         _filesystem.write(handle, offset, bytes, deadline, executor, std::move(done));
       },
@@ -423,18 +428,18 @@ void Mount::write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPt
 }
 
 void Mount::flush(fs::Handle handle, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.flush(handle, deadline, executor, std::move(done)); },
+      std::move(request), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.flush(handle, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
 void Mount::release(fs::Handle handle, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.release(handle, deadline, executor, std::move(done)); },
+      std::move(request), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.release(handle, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
@@ -442,10 +447,10 @@ void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t le
   if (mode == Allocate::reserve) return reply->error(EOPNOTSUPP);
   if (length == 0) return reply->error(EINVAL);
   if (offset > data::max_file_size || length > data::max_file_size - offset) return reply->error(EFBIG);
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending),
+      std::move(request),
       [this, ino, offset, length, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.punch(ino, offset, length, caller, deadline, executor, std::move(done));
       },
@@ -456,18 +461,20 @@ void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t le
         grow.size = end;
         attempt<meta::Attr>(
             pending,
-            [this, ino, grow, caller](Deadline deadline, Executor executor, auto done) { _filesystem.setattr(ino, grow, caller, deadline, executor, std::move(done)); },
-            [](const PendingPtr& pending, meta::Attr) { pending->answer().error(0); });
+            [this, ino, grow, caller](Deadline deadline, Executor executor, auto done) {
+              _filesystem.setattr(ino, grow, caller, deadline, executor, std::move(done));
+            },
+            [](const PendingPtr& grown, meta::Attr) { grown->answer().error(0); });
       });
 }
 
 // Directories.
 
 void Mount::opendir(meta::Ino ino, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<meta::Attr>(
-      std::move(pending), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
+      std::move(request), [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(ino, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, meta::Attr attr) {
         if (attr.type != meta::Type::directory) return pending->fail(ENOTDIR);
         pending->answer().open(0);
@@ -475,12 +482,12 @@ void Mount::opendir(meta::Ino ino, ReplyPtr reply) {
 }
 
 void Mount::readdir(meta::Ino ino, uint64_t offset, size_t size, bool plus, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   // An entry takes at least 32 bytes of the kernel's buffer; the reply sends as many as fit.
   const size_t max = std::clamp<size_t>(size / 32, 1, meta::readdir_page_max);
   attempt<meta::DirPage>(
-      std::move(pending),
+      std::move(request),
       [this, ino, offset, max](Deadline deadline, Executor executor, auto done) { _filesystem.readdir(ino, offset, max, deadline, executor, std::move(done)); },
       [this, plus](const PendingPtr& pending, meta::DirPage page) {
         const size_t sent = pending->answer().directory(page.entries, plus);
@@ -497,10 +504,10 @@ void Mount::directory_done(ReplyPtr reply) { reply->error(0); }
 // The filesystem and extended attributes.
 
 void Mount::statfs(ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<meta::StatFs>(
-      std::move(pending), [this](Deadline deadline, Executor executor, auto done) { _filesystem.statfs(deadline, executor, std::move(done)); },
+      std::move(request), [this](Deadline deadline, Executor executor, auto done) { _filesystem.statfs(deadline, executor, std::move(done)); },
       [this](const PendingPtr& pending, meta::StatFs stat) {
         Usage usage;
         const uint64_t used = (stat.bytes + usage.block_size - 1) / usage.block_size;
@@ -515,10 +522,10 @@ void Mount::statfs(ReplyPtr reply) {
 }
 
 void Mount::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending),
+      std::move(request),
       [this, ino, name, value = std::move(value), flag, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.setxattr(ino, name, value, flag, caller, deadline, executor, std::move(done));
       },
@@ -526,29 +533,33 @@ void Mount::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::X
 }
 
 void Mount::getxattr(meta::Ino ino, std::string name, size_t size, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<data::Bytes>(
-      std::move(pending),
-      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) { _filesystem.getxattr(ino, name, caller, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.getxattr(ino, name, caller, deadline, executor, std::move(done));
+      },
       [size](const PendingPtr& pending, data::Bytes value) { answer_sized(pending->answer(), value, size); });
 }
 
 void Mount::listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), false);
-  if (!pending) return;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
   attempt<std::vector<std::string>>(
-      std::move(pending),
+      std::move(request),
       [this, ino, caller](Deadline deadline, Executor executor, auto done) { _filesystem.listxattr(ino, caller, deadline, executor, std::move(done)); },
       [size](const PendingPtr& pending, std::vector<std::string> names) { answer_sized(pending->answer(), name_list(names), size); });
 }
 
 void Mount::removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply) {
-  auto pending = admit(std::move(reply), true);
-  if (!pending) return;
+  auto request = admit(std::move(reply), true);
+  if (!request) return;
   attempt<Nothing>(
-      std::move(pending),
-      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) { _filesystem.removexattr(ino, name, caller, deadline, executor, std::move(done)); },
+      std::move(request),
+      [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {
+        _filesystem.removexattr(ino, name, caller, deadline, executor, std::move(done));
+      },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
