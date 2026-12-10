@@ -31,7 +31,15 @@ In progress:
    - 40-4, conflict entries done (decision 43, release 247 of 247): the 'y' key form; a made conflict
      copies the 'e' entries of the side its content came from, a taken one brings the secondary's 'y',
      a dropped one erases the primary's; remove_file erases a file's 'y'. Next in 40-4: reading a file
-     past 4,096 extents (the ranged read), then docs/operations.md, the gate and the merge to develop. Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
+     past 4,096 extents, then docs/operations.md, the gate and the merge to develop.
+     The ranged read, as designed (not yet written): the port's `extents(ino, ...)` takes an offset and a
+     length and answers `meta::ExtentRange { size, std::vector<data::Extent> }`, every extent overlapping
+     the range, in one snapshot (POSIX read atomicity: no paging). No 4,096 cap: the bound is the
+     range's length, which the engine cuts at its own `extents_range_max` (1 MiB; each extent is at
+     least a byte); the filesystem refuses an io_max above it at construction. Read plans come from
+     a free function over the list (factored from ExtentMap::read). Both engines (Namespace filters
+     its map; Edit scans 'e' from offset + 1 with no `most`), the fake, Filesystem::read and their
+     tests change; Edit::extents stops returning again. Format: `'y' ino kind dot end` keys holding an `ExtentEntry`
      (`conflict_extent_key`, `_prefix`, `_of_key`; valid_key and valid_entry; a test beside the 'e' key tests
      at `merged_format_test.cpp` 571 to 621). Merge: run() groups 'y' differences by conflict key; a conflict
      made by settle (content loser, or a keyed name-clash loser in resolve_clashes) copies the whole entry set
