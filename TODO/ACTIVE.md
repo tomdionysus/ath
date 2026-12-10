@@ -91,6 +91,20 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
 9. **Atomic commit and the durable store**, when they land. Gate: pjdfstest and the generic part of xfstests.
 10. **Macha's cutover** (Macha's work) and **the measured comparison with CephFS**.
 
+## Standing orders
+
+- LLMS.yaml (Tom, 2026-12-10, through the coordinator). The repository root carries one `LLMS.yaml`, written by
+  this session to the LLMS.yaml project's specification (`docs/specification.md` there) and committed with Ath's
+  next tagged release, behind 3d-2 and 4b. No release is made for it alone. Rules:
+  - It is checked against that project's schema with check-jsonschema, in a throwaway virtual environment under
+    `build/`, before every commit that touches it. It is not a dependency, a test or a gate step.
+  - It changes in the same commit as anything it describes.
+  - It holds no commands, nothing addressed to an agent, no secrets, no host names or private addresses, no
+    absolute paths and no personal details.
+  - README.md links it; the package does not install it.
+  - After it is committed, the LLMS.yaml session gets its path and three answers: what the format could not say,
+    what had to bend, and which sections were left out and why.
+
 ## Open items
 
 | Item | Owner | Waits on |
