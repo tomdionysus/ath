@@ -21,57 +21,20 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
   keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5 and 3d-1 (the mount over Filesystem), 211 of 211 (`TODO/COMPLETED.md`).
-- **In progress: 3d**, the FUSE adapter. On jupiter, `check` needs `/usr/lib/llvm-19/bin` on the PATH for
-  clang-format. `check` is the header and format check only; `release` builds and runs the suite.
-  - 3d-1 is done (`ath/mount/`, see the record). Its rules for 3d-2: the adapter sets entry and attr timeouts to 0
-    and opens files with direct_io (no delegations yet); it maps FALLOC_FL_* to `mount::Allocate` (mode 0 is
-    reserve, EOPNOTSUPP until Dagda's reservations); it answers forget with none; fsyncdir answers 0; lseek's
-    SEEK_DATA and SEEK_HOLE and copy_file_range fall back to the kernel (ENOSYS) until 3c-2; locks stay local
-    until step 7; ioctl, poll and bmap are ENOSYS (C.10). It mounts with `default_permissions` (C.4, K.3).
-  - 3d-2: `ath/adapters/fuse_session.{h,cpp}`, the libfuse 3 low-level session (ops to Mount, `FuseReply`,
-    `fuse_session_loop_mt`), the mount lifecycle (preflight, stale-mount removal, the guard), and a real mount
-    test on a build node. Every build node has `/dev/fuse`, the fuse module, and fuse3 and libfuse3-dev 3.17.2
-    (checked 2026-12-10). Then macFUSE's gaps.
-    **Under way on `feature/fuse`**: committed 6888079 (allocate_of_mode, rename_flag_of, decision 36).
-    Written, not yet built: `ath/mount/mount_table.{h,cpp}` (topmost_mount with its device, mount_state,
-    unescape), its test, fuzz target `mount_table` (in ATH_FUZZ_TARGETS, FuzzSmoke checks merged_format and
-    mount_table too), and `ath/adapters/fuse_session.{h,cpp}` (FuseSession, FuseReply, the ops), wired into
-    the lib (libfuse3 >= 3.17 through pkg-config, Linux only) and exempt in `kAdapters`. `release` passed on jupiter,
-    229 of 229, the five FuseSessionTest cases mounting for real (no skips, no warnings); formatted in 1413a0e.
-    Waiting in the claim queue for 2 cores for `check`. The session knows its own mount by device (`mounts_at`), and
-    `ath/test/adapters_fuse_session_test.cpp` mounts for real (root and /dev/fuse, else skipped).
-    `.github/workflows/ci.yml` (decision 36) is drafted, uncommitted until its commands pass in a trixie
-    container on a node. LLMS.yaml is written, validated and committed (9746464, 17909d7), and sent to the LLMS.yaml session and the coordinator. Next, in order: gate check; merge to develop; push origin
-    then forge; record in COMPLETED.md; tell the coordinator; then the GitHub CI workflow (decision 36).
-    The adapter's design, from Macha 0.97.2 (`../macha-release/src/fuse/`, identical to the tag):
-    - Before mounting: a stale mount of Ath's at the path is detached (umount2 MNT_DETACH) and confirmed gone
-      if recover_stale; another filesystem at the path is refused; allow_other needs root or
-      user_allow_other.
-    - fail_closed (root only, else WARN): FS_IMMUTABLE_FL on the covered directory, stray entries warned of;
-      a clean stop gives the flags back, a lost or covered mount leaves it immutable.
-    - The loop (fuse_session_loop_mt, clone_fd, max and idle threads) and the watch (POLLPRI on
-      /proc/self/mountinfo plus a wake pipe, no polling) run on the adapter's threads. Gone: the dead channel
-      ends the loop. Covered by another filesystem: never unmount the path; end the connection through
-      fusectl (`/sys/fs/fuse/connections/<major<<20|minor>/abort`, device read from mountinfo after mount).
-      A loop that ends unasked posts `lost` once to the root's executor.
-    - stop(): fuse_session_exit, then unmount only if ours at the top (else abort the connection), wake and
-      join the watch and the loop. Replies hold the session (shared Live), so a late answer goes to a closed
-      channel, never freed memory; a reply dropped unanswered answers EIO.
-    - FUSE_USE_VERSION 317; options `fsname=<name>,subtype=ath,default_permissions[,allow_other]`; init
-      unsets WRITEBACK_CACHE, POSIX_ACL, POSIX_LOCKS, FLOCK_LOCKS, DONT_MASK and sets ATOMIC_O_TRUNC,
-      PARALLEL_DIROPS, READDIRPLUS, time_gran 1, max_write; timeouts 0, direct_io for files; FuseReply takes
-      back its interrupt function before answering; groups only for setattr; unserved ops answer ENOSYS.
-  - After 3d-2 reaches develop, put GitHub CI back (Tom via the coordinator, 2026-12-10,
-    `../lir-develop-cluster/build/github-ci-order.md`): build and test on the arm64 runner with the stack's
-    packages from apt, copied from Lugh's job, in an ordinary commit; a test needing FUSE that the hosted
+- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5, 3d-1 and 3d-2 (the FUSE adapter), 229 of 229 (`TODO/COMPLETED.md`).
+- **In progress:**
+  - GitHub CI (decision 36; Tom via the coordinator, 2026-12-10, `../lir-develop-cluster/build/github-ci-order.md`):
+    `.github/workflows/ci.yml` is drafted, untracked, from Lugh's job (arm64 runner, the stack's packages from
+    apt). Next: run its commands in a trixie container on a node, commit, push, report. A FUSE test the hosted
     container cannot run is reported to the coordinator before it is left out.
-  - `ioc_check_test` already lets only the FUSE adapter name fuse.
+  - Decision 40 on `feature/extent-tree` (local, unpushed): 38 (largest file 2^63 - 1) and 40-1 (the 'e' entries
+    and the keyed record, tests first) are committed and not yet built. Next: build both on a node, then 40-2 to 40-4.
+  - 3d's remaining work (macFUSE's gaps; adopting a moved head by tree diff) follows 4b.
+- `tools/ci.sh check` takes `clang-format` or `clang-format-19`, whichever the node has (jupiter has only the latter).
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
-- **Next after 3d-2: extents as tree keys and the full file size (decisions 37, 38 and 40)**, on `feature/extent-tree`,
-  before 4b. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
+- **Decision 40 comes before 4b**: extents as tree keys and the full file size (decisions 37, 38 and 40). Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
   offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
   tree's node format.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
@@ -83,9 +46,7 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
   `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
   its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open (the mount's retry is decision 35). Tags follow decision 25. GitHub CI is decision 36:
-  Ath has no workflow on any branch now (the last ones, on feature/3c-1, removed in 196e4ae); one comes back after
-  3d-2, as above.
+- No question to Tom is open but the feature/3c-1 squash ruling (Open items). Tags follow decision 25.
 
 The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
 below are where each stands.
