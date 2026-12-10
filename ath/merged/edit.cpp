@@ -395,6 +395,8 @@ void Edit::touch_directory(Ino dir_ino, int64_t entries, int64_t subdirs) {
 
 void Edit::remove_file(const FileRecord& gone) {
   for (const auto& key : keys_with_prefix(conflict_prefix(gone.ino))) erase(key);
+  // A conflict's extents go with it (decision 43); the file's own are left for collection (41).
+  for (const auto& key : keys_with_prefix(conflict_extents_prefix(gone.ino))) erase(key);
   erase(file_key(gone.ino));
   erase(name_key(gone.parent, gone.name));
   erase(listing_key(gone.parent, gone.ino));

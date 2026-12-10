@@ -64,8 +64,10 @@ constexpr char key_name = 'n';
 constexpr char key_listing = 'l';
 constexpr char key_conflict = 'x';
 constexpr char key_extent = 'e';
+constexpr char key_conflict_extent = 'y';
 constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
+constexpr size_t conflict_extent_key_bytes = conflict_key_bytes + 8;
 
 void put_be64(std::string& out, uint64_t value) {
   for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>(static_cast<uint8_t>(value >> shift)));
@@ -539,6 +541,31 @@ std::optional<std::pair<Ino, uint64_t>> extent_of_key(std::string_view key) {
   return std::make_pair(get_be64(key, 1), get_be64(key, 9));
 }
 
+std::string conflict_extent_prefix(const std::string& conflict_key) {
+  std::string key = conflict_key;
+  if (!key.empty()) key[0] = key_conflict_extent;
+  return key;
+}
+
+std::string conflict_extent_key(const std::string& conflict_key, uint64_t end) {
+  auto key = conflict_extent_prefix(conflict_key);
+  put_be64(key, end);
+  return key;
+}
+
+std::string conflict_extents_prefix(Ino ino) {
+  std::string key(1, key_conflict_extent);
+  put_be64(key, ino);
+  return key;
+}
+
+std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::string_view key) {
+  if (key.size() != conflict_extent_key_bytes || key[0] != key_conflict_extent) return std::nullopt;
+  std::string conflict(key.substr(0, conflict_key_bytes));
+  conflict[0] = key_conflict;
+  return std::make_pair(std::move(conflict), get_be64(key, conflict_key_bytes));
+}
+
 std::optional<Ino> listed_ino(std::string_view key) {
   if (key.size() != 17 || key[0] != key_listing) return std::nullopt;
   return get_be64(key, 9);
@@ -560,6 +587,13 @@ bool valid_key(std::string_view key) {
     }
     case key_extent:
       return key.size() == extent_key_bytes && get_be64(key, 1) != 0 && get_be64(key, 9) != 0 && get_be64(key, 9) <= data::max_file_size;
+    case key_conflict_extent: {
+      if (key.size() != conflict_extent_key_bytes || get_be64(key, 1) == 0) return false;
+      const auto kind = static_cast<uint8_t>(key[9]);
+      const uint64_t end = get_be64(key, conflict_key_bytes);
+      return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle) && end != 0 &&
+             end <= data::max_file_size;
+    }
     default:
       return false;
   }
@@ -585,6 +619,10 @@ bool valid_entry(std::string_view key, const Item& item) {
     case key_extent: {
       const auto* entry = std::get_if<ExtentEntry>(&item);
       return entry != nullptr && !entry_fault(*entry) && entry->length <= get_be64(key, 9);
+    }
+    case key_conflict_extent: {
+      const auto* entry = std::get_if<ExtentEntry>(&item);
+      return entry != nullptr && !entry_fault(*entry) && entry->length <= get_be64(key, conflict_key_bytes);
     }
     default:
       return false;

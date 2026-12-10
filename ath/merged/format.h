@@ -23,13 +23,16 @@
 //   'l' parent ino           nothing: the file is listed in the directory
 //   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
 //   'e' ino end              one extent of a keyed file (decision 40), by its end offset
+//   'y' ino kind dot end     one extent of a conflict's keyed alternative (decision 43)
 //
 // A regular file holds its extents in its record while they are few (the tree form's
 // child_inline_max). Past that the record is keyed: it holds its size alone, and each extent is an
 // entry of its own under the file's inode and offset, so a read or a write touches only its range
 // and a delta carries only the extents it changed. An extent is keyed by its end, one past its last
 // byte: the first entry at or after 'e' ino (offset + 1) is the first extent reaching past
-// `offset`, so a range is one forward scan.
+// `offset`, so a range is one forward scan. A conflict whose alternative is keyed holds that
+// alternative's extents the same way under its own key, 'y' for 'x', since the file's 'e' entries
+// are the winner's.
 //
 // Inode numbers are a node's 16-bit prefix above its own 48-bit counter (decision 29). The head
 // holds the prefixes, which only founding sets, and each prefix's counter.
@@ -208,11 +211,18 @@ std::string extent_key(Ino ino, uint64_t end);
 std::string extent_prefix(Ino ino);
 // The inode and end an extent entry's key names; nothing for another key.
 std::optional<std::pair<Ino, uint64_t>> extent_of_key(std::string_view key);
+// A conflict's keyed alternative's extent ending at `end`, under the conflict's key (decision 43);
+// the prefix every extent of that conflict starts with; the prefix of every conflict extent of a
+// file; and the conflict key and end such an entry's key names, nothing for another key.
+std::string conflict_extent_key(const std::string& conflict_key, uint64_t end);
+std::string conflict_extent_prefix(const std::string& conflict_key);
+std::string conflict_extents_prefix(Ino ino);
+std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::string_view key);
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);
 // The longest key: a name entry's.
 inline constexpr size_t key_max_bytes = 1 + 8 + meta::name_max;
-// Whether `key` is one of the five forms above, and `item` the value that form holds, agreeing
+// Whether `key` is one of the six forms above, and `item` the value that form holds, agreeing
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);
