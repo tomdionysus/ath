@@ -6,41 +6,41 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 **The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
-4a-1 to 4a-5, 3d-1 (`TODO/COMPLETED.md`).
+4a-1 to 4a-5, 3d-1, 3d-2 (`TODO/COMPLETED.md`).
 
 In progress:
 
-1. **3d-2, the FUSE adapter, on `feature/fuse`** (`ath/adapters/fuse_session.{h,cpp}`, `ath/mount/mount_table`,
-   fuzz target `mount_table`, LLMS.yaml). `release` passed on jupiter, 229 of 229, the five FuseSessionTest cases
-   mounting for real; formatted in 1413a0e. Waiting in the claim queue for 2 cores for `check` (background wait).
-   Then: re-read LLMS.yaml (standing order); merge to develop; push origin then forge; record in COMPLETED.md;
-   tell the coordinator.
-2. **GitHub CI (decision 36)**: `.github/workflows/ci.yml` is drafted, uncommitted, until its commands pass in a
-   trixie container on a node (`../lir-develop-cluster/build/github-ci-order.md`; a FUSE test the hosted
-   container cannot run is reported to the coordinator before it is left out).
-3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`**, before 4b.
-   Done there: decision 38 (775ea71: `max_file_size` is 2^63 - 1, test
-   ExtentMap.TheLargestFileIsOffTsLargestValue), not yet built. Next, red first, from design 4.9 and the operation
-   tables: `'e' ino offset` keys over a head-tree port with a fake, small files inline, range edits, deltas
-   carrying only changed extents, a content conflict moving the loser's extents aside, a file past 4,096
-   extents, the stored form's version, and a fuzz target. Steps, each red first:
-   - 40-1, the format: key `'e' ino offset` (17 bytes) holding an `ExtentEntry` (piece name, object, length, piece
-     offset, piece size); a record's fourth extents form, `keyed` (its size only, the extents its keys);
-     valid_key and valid_entry for it, the tree and flat codecs, the fuzz target's corpus.
-   - 40-2, the edit: write, punch and extents read and change only their range's keys (`Tree::scan` from
-     `'e' ino offset`), turning a record keyed past the inline bound; setattr's truncate up is the size alone,
-     down erases the range (on the fake's range erase, decision 41); unlink leaves the keys for collection.
+1. **3d-2 is done**: merged to develop (f63b757, then 93bb9df), pushed to origin and forge, recorded in
+   COMPLETED.md on develop, the coordinator told; `feature/fuse` deleted. `tools/ci.sh check` takes
+   clang-format-19 where a node has no unversioned name (jupiter). This branch does not yet have develop's
+   3d-2 commits: merge develop in before 40-2's build.
+2. **GitHub CI (decision 36)**: `.github/workflows/ci.yml` is drafted, untracked. `build/ci-container.sh <ip> <jobs>`
+   (local) runs its commands in debian:trixie on a node, from the working tree: run it from `develop`. A background
+   `claim-board wait --any --cores 2` is queued for it. Then commit on develop, push both, report to the coordinator
+   (a FUSE test the hosted container cannot run is reported before it is left out).
+3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
+   before 4b. Committed, not yet built: 38 (775ea71), 40-1 (20b651c: `ExtentEntry`, Item's fifth alternative, tag 5,
+   key `'e' ino offset`, 17 bytes; `FileRecord::keyed`, tree form `extents_keyed` 3 and a flat byte; valid_key,
+   valid_entry, record_fault, shape, references; tests in `merged_format_test.cpp`), fuzz seeds (509c3c2). Next:
+   build both on a node; then, each red first:
+   - 40-2, the edit: write, punch and extents read and change only their range's keys, turning a record keyed past
+     the inline bound; truncate up is the size alone, down erases the range (on the fake's range erase, decision
+     41); unlink leaves the keys for collection. Worked out so far, not yet written:
+     - The extent covering `offset` starts at most one piece before it, so a range's scan starts at
+       `extent_key(ino, offset - largest piece)`: O(log n + k) with Dagda's forward-only `Tree::scan`. Needs the
+       largest piece as a bound (the cluster extent size of decision 39) given to the edit.
+     - A keyed record must carry its stored byte count (st_blocks, statfs) beside its size, since its extents are
+       not in it: a field written after `extents_keyed`, kept by each range edit. Amends 40-1 before it is built.
+     - The metadata port's `extents(ino)` answers a whole map, capped at 4,096 extents: a read needs it over a
+       range, `extents(ino, offset, length)`, answering the window and where it stops. This changes the port, the
+       in-memory namespace, the fakes and Filesystem's read and lseek: it is 40-4's "reading a file past 4,096
+       extents", brought forward if 40-2 needs it.
    - 40-3, the merge: content judged whole-file by stamp (M.7), over the keys either side changed.
-   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file
-     past 4,096 extents; the commit bound of 65,536 changes and 32 MiB.
-   No deploy of large-file truncate before Dagda's range erase.
-   40-1 is under way, nothing yet written: `ExtentEntry` is Item's fifth alternative (tag 5, key 'e'), and its
-   references are its object as DATA with no child items (Dagda's TreeReferences: `items` counts child records);
-   `FileRecord::keyed` with the tree form `extents_keyed` (3) and a flat form byte; Values::encode and
-   write_flat_item end in an `else` taken as Conflict, so the new branch goes before it. Form version stays 1 (never
-   stored anywhere). Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core
-   claim (the hook blocks `git show` of code): `Tree::scan(root, store, from, visitor)` with next, stop and seek;
-   `update(root, store, changes)` costs the change.
+   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file past
+     4,096 extents; the commit bound of 65,536 changes and 32 MiB.
+   No deploy of large-file truncate before Dagda's range erase. Dagda 0.8.2's tree is read from
+   `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim: `Tree::scan(root, store, from, visitor)` with
+   next, stop and seek; `update(root, store, changes)` costs the change.
 
 Then, in order:
 
