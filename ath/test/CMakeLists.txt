@@ -20,6 +20,7 @@ add_executable(ath_tests
   merged_format_test.cpp
   meta_fakes_test.cpp
   meta_namespace_test.cpp
+  mount_mount_test.cpp
   tools_athd_test.cpp
   version_test.cpp
 )

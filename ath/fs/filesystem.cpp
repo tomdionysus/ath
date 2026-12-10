@@ -174,6 +174,16 @@ void Filesystem::statfs(Deadline deadline, Executor executor, Answer<meta::StatF
   _metadata.statfs(deadline, std::move(executor), std::move(done));
 }
 
+void Filesystem::hold(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.hold(ino, _session, deadline, std::move(executor), std::move(done));
+}
+
+void Filesystem::let_go(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  _metadata.release(ino, _session, deadline, std::move(executor), std::move(done));
+}
+
 // Size changes and punches: the file's buffer is committed first, so the change lands after every
 // write made before it.
 
