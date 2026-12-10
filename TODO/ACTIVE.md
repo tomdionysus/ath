@@ -21,22 +21,19 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
   passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
   keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
   change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5, 3d-1 and 3d-2 (the FUSE adapter), 229 of 229 (`TODO/COMPLETED.md`).
+- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5, 3d-1 and 3d-2 (the FUSE adapter), 229 of 229, and GitHub CI (decision 36;
+  first run passed) (`TODO/COMPLETED.md`).
 - **In progress:**
-  - GitHub CI (decision 36; Tom via the coordinator, 2026-12-10, `../lir-develop-cluster/build/github-ci-order.md`):
-    `.github/workflows/ci.yml` is drafted, untracked, from Lugh's job (arm64 runner, the stack's packages from
-    apt). Next: run its commands in a trixie container on a node, commit, push, report. A FUSE test the hosted
-    container cannot run is reported to the coordinator before it is left out.
-  - Decision 40 on `feature/extent-tree` (local, unpushed): 38 (largest file 2^63 - 1) and 40-1 (the 'e' entries
-    and the keyed record, tests first) are committed and not yet built. Next: build both on a node, then 40-2 to 40-4.
+  - Decision 40 on `feature/extent-tree` (local, unpushed): 38 (largest file 2^63 - 1), 40-1 (the 'e' entries and
+    the keyed record) and 40-2 (the range edit over keys) are committed. The first build found one test compile
+    error, fixed in db0b39a; it waits for cores to build and run again. Then 40-3 (the merge over keys) and 40-4
+    (the conflict child object, the ranged read, the 32 MiB commit bound).
   - 3d's remaining work (macFUSE's gaps; adopting a moved head by tree diff) follows 4b.
 - `tools/ci.sh check` takes `clang-format` or `clang-format-19`, whichever the node has (jupiter has only the latter).
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
-- **Decision 40 comes before 4b**: extents as tree keys and the full file size (decisions 37, 38 and 40). Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
-  offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
-  tree's node format.
+- **Decision 40 comes before 4b**: extents as tree keys and the full file size (decisions 37 to 41).
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
   and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
