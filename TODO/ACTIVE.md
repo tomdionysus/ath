@@ -65,7 +65,9 @@ Notes:
 - At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
   `SteadyTimeSource` and `SystemWallClock`); `Nodes::partition()` counts votes, so a cleanly stopped peer reads
   whole, not minority, and tests expecting a minority change. Ath has no listener yet, so its TLS policy changes
-  no code.
+  no code. A node that lost its state is recovered with 0.15.0's `Agreement::recover()`, never 0.14.x's (which
+  can miss a register or count a forgotten promise); it waits 11 s before it reads, so its deadline is longer
+  (Dannan, 2026-12-10). Ath calls none today.
 - `build/remote.sh <ip> <jobs> <step> <log>` runs a gate detached on a node; `build/remote-result.sh` reads it
   afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
 - Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
