@@ -71,6 +71,10 @@ nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dann
 - `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
   `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
   afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
+- **Next after 3d-2: the extent map's tree and the full file size (decisions 37 and 38)**, on `feature/extent-tree`,
+  before 4b. Written from the design's section 4.9 and the operation tables, red first: a file past 4,096 extents,
+  offsets near 2^63 - 1, overflow at every offset plus length, the stored form's version, and a fuzz target for the
+  tree's node format.
 - Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
   and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
   volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
@@ -303,4 +307,13 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     runner in debian:trixie, linking the stack's -dev packages from apt at the pinned versions (Lugh's `linux`
     job is the pattern). Sanitizers, fuzzing, the matrix and every release gate stay on the build nodes. A repin
     to a version not yet on apt stays on its branch until published. Reason: Tom, 2026-12-10, "There absolutely
-    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).
+    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
+    "it's core functionality, not a nice to have" (Tom, 2026-12-10). Today's flat map holds 4,096 extents, so a
+    file stops at about 4,096 times the largest piece (4 GiB at 1 MiB pieces), and a write past it is refused.
+    With the tree, no file size short of the limit below is refused for want of extents. The flat map stays the
+    small form in the inode; a map past its bound becomes a tree of immutable Dagda objects with its root in the
+    inode, rewritten along the changed path, in both engines.
+38. The largest file is 2^63 - 1 bytes, off_t's limit, as `docs/operations.md` says (Tom, 2026-12-10). The code's
+    bound of 2^62 is raised to it, with every offset plus length checked for overflow rather than kept clear of it
+    by headroom.
+39. The first volume's largest piece starts at 1 MiB, then is measured (decision 34; Tom, 2026-12-10).
