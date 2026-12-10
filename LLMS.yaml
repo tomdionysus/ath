@@ -22,7 +22,8 @@ project:
     filesystems, or both.
   purpose: >-
     One self-healing filesystem across a small cluster, with no special node,
-    simpler to run than Ceph, and post-quantum cryptography throughout.
+    simpler to run than Ceph, with post-quantum cryptography throughout as
+    the aim.
   kind: service
   status: experimental
   license: GPL-3.0-only
@@ -61,9 +62,10 @@ project:
         mount layer and the FUSE adapter are built and tested, and athd does
         not yet wire them into a running mount.
       - >-
-        Cryptography is post-quantum only from Dannan 0.15.0: until Ath builds
-        on it, the cluster connections' key exchange and certificates are
-        classical. TODO/2026-12-06-design.md, section 4.13.
+        The cluster connections' key exchange and certificates are classical
+        today. Their post-quantum replacements come through Dannan, which all
+        of Ath's cryptography goes through. TODO/2026-12-06-design.md, section
+        4.13.
       - >-
         The per-filesystem limits (names of 255 bytes, link targets of 4,095,
         extended attribute values of 64 KiB, 65,000 links) are in
@@ -153,20 +155,6 @@ standards:
       Through libfuse 3's low-level API. Ath leaves SEEK_DATA and SEEK_HOLE,
       copy_file_range, ioctl, poll and bmap unserved, and the kernel caches no
       names, attributes or pages.
-  - name: ML-KEM
-    title: Module-Lattice-Based Key-Encapsulation Mechanism Standard
-    publisher: NIST
-    identifier: FIPS 203
-    url: https://csrc.nist.gov/pubs/fips/203/final
-    relationship: uses
-    conformance: Through Dannan, as X25519MLKEM768, from Dannan 0.15.0; the connections are classical until Ath builds on it.
-  - name: ML-DSA
-    title: Module-Lattice-Based Digital Signature Standard
-    publisher: NIST
-    identifier: FIPS 204
-    url: https://csrc.nist.gov/pubs/fips/204/final
-    relationship: uses
-    conformance: Through Dannan, as ML-DSA-65, for certificates, capabilities and tickets; not yet in use, as above.
   - name: SHA-2
     title: Secure Hash Standard
     publisher: NIST
