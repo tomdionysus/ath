@@ -10,12 +10,6 @@ The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dag
 
 In progress:
 
-1. **3d-2 is done**: merged to develop (f63b757, then 93bb9df), pushed to origin and forge, recorded in
-   COMPLETED.md on develop, the coordinator told; `feature/fuse` deleted. `tools/ci.sh check` takes
-   clang-format-19 where a node has no unversioned name (jupiter). Develop is merged into
-   `feature/extent-tree` (492f09d).
-2. **GitHub CI (decision 36) is done**: committed on develop, pushed to both; the first hosted run, 48642839956,
-   passed; checkout@v5 (b28ead0) answers its Node 20 warning, its run being watched. The coordinator is told.
 3. **Extents as tree keys and the full file size (decisions 37, 38, 40), on `feature/extent-tree`** (local, unpushed),
    before 4b. 38, 40-1 and 40-2 build and pass `release`, 240 of 240 (ec4fe2e). Committed: 38 (775ea71); 40-1 (20b651c, 6d43758, 923a347: `ExtentEntry`, Item's fifth
    alternative, tag 5, key `'e' ino end`, 17 bytes, an extent keyed by its end offset; `FileRecord::keyed` and
@@ -26,22 +20,18 @@ In progress:
      measured) extents keys them; write, punch and setattr's size go through `Edit::change_content`, which for a
      keyed file scans `[from, to)` once from `extent_key(ino, from)` (an extent keyed by its end), rebuilds only
      the entries the range's ends cut, erases those inside, and keeps `FileRecord::stored`. Growing is the record
-     alone. A range past `range_extents_max` (65,536) entries is refused with again until Dagda's range erase;
-     unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past 4,096: the ranged
-     port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model check against one map).
-     A 65,536-entry range is about 7 MiB of delta. Dagda withdrew its 128 MiB warning (2026-12-10): a delta
-     not smaller than the full record is sent as the record, the head alone in a register space, and a peer
-     fetches the nodes, so a large commit is not lost. Decision 41's 32 MiB bound rested partly on that
-     warning; whether it stays (it still bounds Space::changed's per-page rework and the fold) is for Tom.
-   - 40-3, the merge, written, not built: content is whole-file by stamp (M.7); the side whose content stands
+     alone. No range is refused for its size (decision 42): `range_extents_max` is removed; unlink leaves the entries. `extents(ino)` assembles a keyed file's whole map, again past
+     4,096: the ranged port call is 40-4's. Tests: `MergedEditKeyedTest` (four cases, one a 400-step model
+     check against one map). No test named the removed bound.
+   - 40-3, the merge (f19540f), with the bound removed, passes `release`, 244 of 244: content is whole-file by stamp (M.7); the side whose content stands
      brings its 'e' entries where the heads differ (`Version::content_secondary`, erasing the primary's it
      lacks, claiming the pieces it brings); a file gone or agreed leaves them for collection. A concurrent
      content change whose loser is keyed refuses the merge (the head set aside) until 40-4's child object.
      Tests: `MergedMergeKeyedTest`, four cases.
-   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count; reading a file past
-     4,096 extents; the commit bound of 65,536 changes and 32 MiB.
-   Before the branch merges, `docs/operations.md` states the keyed form, the bounds and the merge over entries
-   (no doc says them yet). No deploy of large-file truncate before Dagda's range erase. Dagda 0.8.2's tree is read from
+   - 40-4, a conflict's alternative: the loser's extents as a child object, unbounded in count, then 40-3's
+     refusal lifted; reading a file past 4,096 extents. No commit bound (decision 42).
+   Before the branch merges, `docs/operations.md` states the keyed form and the merge over entries (no doc says
+   them yet). Dagda 0.8.2's tree is read from
    `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim: `Tree::scan(root, store, from, visitor)` with
    next, stop and seek; `update(root, store, changes)` costs the change.
 
@@ -77,7 +67,7 @@ Notes:
   afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
 - Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
   (0.17.0 at the earliest), so a cluster has founding nodes.
-- No question to Tom is open. The branches order (the coordinator, 2026-12-10) runs at every merge: compare
+- No question to Tom is open (the commit bound was answered: decision 42). The branches order (the coordinator, 2026-12-10) runs at every merge: compare
   origin and forge refs, push what the forge lacks, delete fully merged branches on both after recording them;
   a squash-merged branch is deleted after a check (Tom's ruling; feature/3c-1 deleted, 444bf9b).
 
@@ -150,7 +140,7 @@ Notes:
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
-| Range erase in tree update and the delta (decision 41); the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
+| Range erase in tree update and the delta (decision 41), which makes a huge truncate one change rather than one per entry; the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions
@@ -269,7 +259,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     runner in debian:trixie, linking the stack's -dev packages from apt at the pinned versions (Lugh's `linux`
     job is the pattern). Sanitizers, fuzzing, the matrix and every release gate stay on the build nodes. A repin
     to a version not yet on apt stays on its branch until published. Reason: Tom, 2026-12-10, "There absolutely
-    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
+    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).
+37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
     "it's core functionality, not a nice to have" (Tom, 2026-12-10). Today's flat map holds 4,096 extents, so a
     file stops at about 4,096 times the largest piece (4 GiB at 1 MiB pieces), and a write past it is refused.
     With the tree, no file size short of the limit below is refused for want of extents. The flat map stays the
@@ -307,3 +298,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     An erase against a concurrent write is decided by Ath's merge, whole-file by content stamp (M.7), not per key;
     Dagda's fold shows the erase as a change. The fold and the collector still grow with the erased span, outside
     the commit. An unlinked file's leftover 'e' keys hold their pieces until erased, so their collection is prompt.
+    Its commit bound and the hold on large-file truncate are superseded by 42.
+42. Ath sets no per-commit bound: any write, truncate or punch is one atomic commit of whatever size, never refused
+    for it (Tom, 2026-12-10, "A filesystem with 32MB as a limit?", then "No Ath bound"). The bound limited one
+    operation's metadata (about 100 bytes an entry), but it refused real operations, such as truncating a file over
+    about 64 GiB, and Dagda withdrew the delta-loss warning it partly rested on (a delta not smaller than the full
+    record is sent as the record, and a peer fetches the nodes). Until Dagda's range erase, a huge truncate is
+    slower and heavier on Dagda (per-page rework, the fold), never refused.
