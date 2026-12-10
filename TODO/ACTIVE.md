@@ -12,8 +12,8 @@ In progress:
 
 1. **3d-2 is done**: merged to develop (f63b757, then 93bb9df), pushed to origin and forge, recorded in
    COMPLETED.md on develop, the coordinator told; `feature/fuse` deleted. `tools/ci.sh check` takes
-   clang-format-19 where a node has no unversioned name (jupiter). This branch does not yet have develop's
-   3d-2 commits: merge develop in before 40-2's build.
+   clang-format-19 where a node has no unversioned name (jupiter). Develop is merged into
+   `feature/extent-tree` (492f09d).
 2. **GitHub CI (decision 36)**: `.github/workflows/ci.yml` is drafted, untracked. `build/ci-container.sh <ip> <jobs>`
    (local) runs its commands in debian:trixie on a node, from the working tree: run it from `develop`. A background
    `claim-board wait --any --cores 2` is queued for it. Then commit on develop, push both, report to the coordinator
