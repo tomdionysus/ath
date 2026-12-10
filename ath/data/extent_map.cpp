@@ -123,19 +123,32 @@ bool ExtentMap::truncate(uint64_t size) {
   return true;
 }
 
-std::vector<Segment> ExtentMap::read(uint64_t offset, uint64_t length) const {
-  std::vector<Segment> out;
+ExtentRange ExtentMap::range(uint64_t offset, uint64_t length) const {
+  ExtentRange out;
+  out.size = _size;
   const uint64_t end = bounded_end(offset, length, _size);
   if (offset >= end) return out;
   auto it = _extents.upper_bound(offset);
   if (it != _extents.begin() && end_of(std::prev(it)->second) > offset) --it;
+  for (; it != _extents.end() && it->first < end; ++it) out.extents.push_back(it->second);
+  return out;
+}
+
+std::vector<Segment> ExtentMap::read(uint64_t offset, uint64_t length) const { return range(offset, length).read(offset, length); }
+
+std::vector<Segment> ExtentRange::read(uint64_t offset, uint64_t length) const {
+  std::vector<Segment> out;
+  const uint64_t end = bounded_end(offset, length, size);
+  if (offset >= end) return out;
+  // The first extent ending past `offset`: extents are in order and never overlap.
+  auto it = std::upper_bound(extents.begin(), extents.end(), offset, [](uint64_t at, const Extent& extent) { return at < end_of(extent); });
   uint64_t at = offset;
   while (at < end) {
-    if (it == _extents.end() || it->first >= end) {
+    if (it == extents.end() || it->offset >= end) {
       out.push_back(Segment{at, end - at, std::nullopt, 0});
       break;
     }
-    const Extent& extent = it->second;
+    const Extent& extent = *it;
     if (extent.offset > at) {
       out.push_back(Segment{at, extent.offset - at, std::nullopt, 0});
       at = extent.offset;

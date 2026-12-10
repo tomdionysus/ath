@@ -74,6 +74,9 @@ struct FuseOptions {
   unsigned idle_threads = 4;
   // The largest write the kernel sends, in bytes.
   unsigned max_write = 1u << 20;
+  // The largest read the kernel asks for, in bytes (Linux): no more than a read answers whole, since
+  // the kernel takes a short read as the end of the file (meta::extents_range_max, D.4).
+  unsigned max_read = 1u << 20;
 };
 
 class FuseSession {

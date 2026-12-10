@@ -222,9 +222,11 @@ TEST_F(MergedEngineTest, AHeldFileKeepsWorkingAfterItsLastNameGoes) {
   ASSERT_TRUE(written.value.ok()) << meta::error_name(written.value.error);
   EXPECT_EQ(written.value.value.size, 4096u);
   EXPECT_EQ(written.value.value.nlink, 0u);
-  const auto map = ask<data::ExtentMap>([&](auto executor, auto done) { engine.extents(f.ino, deadline, executor, done); });
+  const auto map = ask<data::ExtentRange>([&](auto executor, auto done) { engine.extents(f.ino, 0, 4096, deadline, executor, done); });
   ASSERT_TRUE(map.value.ok());
-  EXPECT_EQ(map.value.value.size(), 4096u);
+  EXPECT_EQ(map.value.value.size, 4096u);
+  ASSERT_EQ(map.value.value.extents.size(), 1u);
+  EXPECT_EQ(map.value.value.extents[0].length, 4096u);
   EXPECT_FALSE(tree.contains(*Codec::head_of(heads.head()).root, file_key(f.ino), store));
 
   // A second hold keeps it past the first release; the last frees it.

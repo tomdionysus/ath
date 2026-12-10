@@ -17,11 +17,17 @@
 // - the name stamp moves on make and rename, the content stamp on make and on the file's own
 //   changes, and a directory's entries leave its stamps alone (decision 21);
 // - a removed file leaves no name, listing or conflict, and is handed over whole (K.9);
+// - decision 40: a file holding more than held_extents_max extents keys them, one entry under
+//   (inode, end) each; a keyed write, punch or truncate reads and changes only its range's entries
+//   and its neighbours', and answers as the same change to one whole map would; growing a keyed
+//   file changes its record alone; unlink leaves its entries for collection (decision 41);
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -512,7 +518,7 @@ TEST_F(MergedEditTest, WriteLaysPiecesAndClaimsThem) {
   EXPECT_EQ(a.blocks, 2u);
   // D.5: an unprivileged write clears the set-ID bits.
   EXPECT_EQ(a.mode, 0755u);
-  EXPECT_EQ(edit().extents(f.ino).value.size(), 4106u);
+  EXPECT_EQ(edit().extents(f.ino, 0, 0).value.size, 4106u);
   EXPECT_EQ(edit().statfs().bytes, 1010u);
 
   data::PieceRef odd = piece(2, 10);
@@ -525,6 +531,219 @@ TEST_F(MergedEditTest, WriteLaysPiecesAndClaimsThem) {
   const auto punched = run([&](Edit& e) { return e.punch(f.ino, 0, 1000, owner); });
   EXPECT_EQ(punched.value.size, 4106u);
   EXPECT_EQ(punched.value.blocks, 1u);
+}
+
+// ---- Keyed extents (decision 40) ---------------------------------------------
+
+class MergedEditKeyedTest : public MergedEditTest {
+ protected:
+  // The file's extent entries in the committed tree, by key.
+  std::map<std::string, ExtentEntry> entries(Ino ino) {
+    std::map<std::string, ExtentEntry> out;
+    tree.for_each_with_prefix(*root, store, extent_prefix(ino),
+                              [&](const std::string& key, const Item& value) { out.emplace(key, std::get<ExtentEntry>(value)); });
+    return out;
+  }
+
+  // Lays `count` one-byte extents, each a gap apart and from its own place in one piece, so none
+  // joins; the model takes each too.
+  void scatter(Ino ino, size_t count, data::ExtentMap& model) {
+    for (size_t i = 0; i < count; ++i) {
+      const uint64_t at = 10 * i;
+      ASSERT_TRUE(run([&](Edit& e) { return e.write(ino, at, piece(1, 1 << 20), 2 * i, 1, owner); }).ok()) << i;
+      ASSERT_TRUE(model.write(at, piece(1, 1 << 20), 2 * i, 1));
+    }
+  }
+
+  // The file reads as the model, range by range over everything it holds.
+  void expect_as(Ino ino, const data::ExtentMap& model) {
+    uint64_t at = 0;
+    for (;;) {
+      const auto got = edit().extents(ino, at, meta::extents_range_max);
+      ASSERT_TRUE(got.ok()) << meta::error_name(got.error);
+      EXPECT_EQ(got.value, model.range(at, meta::extents_range_max)) << at;
+      // On to the next range holding an extent.
+      const uint64_t next = at + meta::extents_range_max;
+      const auto& held = model.extents();
+      const auto beyond = std::find_if(held.begin(), held.end(), [&](const data::Extent& e) { return e.offset + e.length > next; });
+      if (beyond == held.end()) break;
+      at = std::max(next, beyond->offset);
+    }
+    uint64_t stored = 0;
+    for (const auto& extent : model.extents()) stored += extent.length;
+    const Attr a = attr(ino);
+    EXPECT_EQ(a.size, model.size());
+    EXPECT_EQ(a.blocks, (stored + 511) / 512);
+    const FileRecord r = record(ino);
+    if (r.keyed) {
+      EXPECT_EQ(r.stored, stored);
+      EXPECT_EQ(r.extents.extent_count(), 0u);
+      EXPECT_EQ(entries(ino).size(), model.extent_count());
+    }
+  }
+};
+
+TEST_F(MergedEditKeyedTest, AFileKeysItsExtentsPastTheHeldBound) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, held_extents_max, model);
+  EXPECT_FALSE(record(f.ino).keyed);
+  EXPECT_TRUE(entries(f.ino).empty());
+  scatter(f.ino, held_extents_max + 1, model);
+  const FileRecord r = record(f.ino);
+  EXPECT_TRUE(r.keyed);
+  expect_as(f.ino, model);
+  // Each extent under its end.
+  for (const auto& extent : model.extents()) EXPECT_TRUE(has(extent_key(f.ino, extent.offset + extent.length))) << extent.offset;
+  EXPECT_EQ(edit().statfs().bytes, held_extents_max + 1);
+}
+
+TEST_F(MergedEditKeyedTest, AKeyedChangeTouchesOnlyItsRange) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, 4 * held_extents_max, model);
+  ASSERT_TRUE(record(f.ino).keyed);
+
+  // Over extents 100 to 102 (at 1000, 1010, 1020) and joining none: the three go, one comes, and no
+  // other entry is in the change set.
+  Edit change = edit();
+  ASSERT_TRUE(change.write(f.ino, 1000, piece(2, 100), 0, 25, owner).ok());
+  ASSERT_TRUE(model.write(1000, piece(2, 100), 0, 25));
+  size_t touched = 0;
+  for (const auto& [key, value] : change.changes()) {
+    if (const auto at = extent_of_key(key)) {
+      ++touched;
+      EXPECT_GE(at->second, 1000u) << key.size();
+      EXPECT_LE(at->second, 1031u);
+    }
+  }
+  EXPECT_EQ(touched, 4u);
+  keep(change);
+  expect_as(f.ino, model);
+
+  // A punch cutting an extent's end and the next's start keeps the two parts.
+  ASSERT_TRUE(run([&](Edit& e) { return e.punch(f.ino, 1010, 30, owner); }).ok());
+  ASSERT_TRUE(model.punch(1010, 30));
+  expect_as(f.ino, model);
+
+  // Growing is the size alone.
+  Edit grow = edit();
+  ASSERT_TRUE(grow.setattr(f.ino, set_size(uint64_t{1} << 40), owner).ok());
+  ASSERT_TRUE(model.truncate(uint64_t{1} << 40));
+  EXPECT_EQ(grow.changes().size(), 1u);
+  EXPECT_TRUE(grow.changes().count(file_key(f.ino)));
+  keep(grow);
+  expect_as(f.ino, model);
+
+  // Shrinking drops the entries past the size and cuts the one across it.
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_size(1005), owner); }).ok());
+  ASSERT_TRUE(model.truncate(1005));
+  expect_as(f.ino, model);
+}
+
+TEST_F(MergedEditKeyedTest, KeyedChangesAnswerAsOneWholeMap) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, held_extents_max + 1, model);
+  // A fixed sequence from a fixed seed: writes of several pieces, punches and truncates over a
+  // megabyte, each checked against the same change to one map.
+  uint64_t seed = 0x9e3779b97f4a7c15;
+  const auto next = [&](uint64_t bound) {
+    seed = seed * 6364136223846793005u + 1442695040888963407u;
+    return (seed >> 33) % bound;
+  };
+  for (int i = 0; i < 400; ++i) {
+    const uint64_t offset = next(1 << 20);
+    const uint64_t length = 1 + next(8192);
+    switch (next(8)) {
+      case 0: {
+        ASSERT_TRUE(run([&](Edit& e) { return e.punch(f.ino, offset, length, owner); }).ok()) << i;
+        ASSERT_TRUE(model.punch(offset, length));
+        break;
+      }
+      case 1: {
+        ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_size(offset), owner); }).ok()) << i;
+        ASSERT_TRUE(model.truncate(offset));
+        break;
+      }
+      default: {
+        const auto from = piece(static_cast<uint8_t>(1 + next(4)), 16384);
+        const uint64_t piece_offset = next(16384 - length + 1);
+        ASSERT_TRUE(run([&](Edit& e) { return e.write(f.ino, offset, from, piece_offset, length, owner); }).ok()) << i;
+        ASSERT_TRUE(model.write(offset, from, piece_offset, length));
+        break;
+      }
+    }
+    expect_as(f.ino, model);
+    if (HasFatalFailure() || HasFailure()) return;
+  }
+  EXPECT_TRUE(record(f.ino).keyed);
+}
+
+TEST_F(MergedEditKeyedTest, UnlinkLeavesTheEntriesForCollection) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, held_extents_max + 1, model);
+  ASSERT_TRUE(run([&](Edit& e) { return e.unlink(root_ino, "f", owner); }).ok());
+  EXPECT_FALSE(has(file_key(f.ino)));
+  EXPECT_EQ(entries(f.ino).size(), held_extents_max + 1);
+}
+
+TEST_F(MergedEditKeyedTest, ARangeAnswersEveryExtentInItHoweverMany) {
+  const Attr f = make(root_ino, "f", regular());
+  // Past data::max_extents, the bound a whole map once had and an ExtentMap model still has: one-byte
+  // extents ten apart, each from its own place in one piece.
+  const size_t count = data::max_extents + 10;
+  const auto from = piece(1, 1 << 20);
+  for (size_t i = 0; i < count; ++i) ASSERT_TRUE(run([&](Edit& e) { return e.write(f.ino, 10 * i, from, 2 * i, 1, owner); }).ok()) << i;
+  ASSERT_TRUE(record(f.ino).keyed);
+  const uint64_t size = 10 * (count - 1) + 1;
+  const auto whole = edit().extents(f.ino, 0, size);
+  ASSERT_TRUE(whole.ok()) << meta::error_name(whole.error);
+  EXPECT_EQ(whole.value.size, size);
+  ASSERT_EQ(whole.value.extents.size(), count);
+  for (size_t i = 0; i < count; ++i) EXPECT_EQ(whole.value.extents[i], (data::Extent{10 * i, 1, from, 2 * i})) << i;
+  const auto plan = whole.value.read(0, size);
+  EXPECT_EQ(plan.size(), 2 * count - 1);
+
+  // A range from hole to hole takes the extents inside it and none outside.
+  const auto part = edit().extents(f.ino, 15, 20);
+  ASSERT_TRUE(part.ok());
+  ASSERT_EQ(part.value.extents.size(), 2u);
+  EXPECT_EQ(part.value.extents[0].offset, 20u);
+  EXPECT_EQ(part.value.extents[1].offset, 30u);
+  // At or past the size: the size alone.
+  const auto past = edit().extents(f.ino, size, 100);
+  ASSERT_TRUE(past.ok());
+  EXPECT_EQ(past.value.size, size);
+  EXPECT_TRUE(past.value.extents.empty());
+}
+
+TEST_F(MergedEditKeyedTest, ARangeIsCutToTheLongestAnswer) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, held_extents_max + 1, model);
+  ASSERT_TRUE(model.write(meta::extents_range_max + 100, piece(3, 10), 0, 10));
+  ASSERT_TRUE(run([&](Edit& e) { return e.write(f.ino, meta::extents_range_max + 100, piece(3, 10), 0, 10, owner); }).ok());
+  const auto got = edit().extents(f.ino, 0, uint64_t{1} << 40);
+  ASSERT_TRUE(got.ok());
+  EXPECT_EQ(got.value.size, model.size());
+  EXPECT_EQ(got.value.extents.size(), held_extents_max + 1);
+  EXPECT_EQ(got.value, model.range(0, meta::extents_range_max));
+}
+
+TEST_F(MergedEditTest, AHeldFileAnswersARangeToo) {
+  const Attr f = make(root_ino, "f", regular());
+  ASSERT_TRUE(run([&](Edit& e) { return e.write(f.ino, 0, piece(1, 100), 0, 100, owner); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.write(f.ino, 1000, piece(2, 100), 0, 100, owner); }).ok());
+  const auto got = edit().extents(f.ino, 500, 200);
+  ASSERT_TRUE(got.ok());
+  EXPECT_EQ(got.value.size, 1100u);
+  EXPECT_TRUE(got.value.extents.empty());
+  const auto read = got.value.read(500, 200);
+  ASSERT_EQ(read.size(), 1u);
+  EXPECT_FALSE(read[0].piece.has_value());
+  EXPECT_EQ(edit().extents(root_ino, 0, 1).error, Error::is_directory);
 }
 
 TEST_F(MergedEditTest, StatfsCountsEveryFile) {

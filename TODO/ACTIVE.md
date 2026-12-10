@@ -4,89 +4,48 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
-**The goal (Tom, 2026-12-08, decisions 27 and 31): a working athd on the merged engine, a FUSE mount shared by three
-nodes. The agreed (POSIX) engine is deferred until it works.** The audit of Dannan, Dagda and Macha is done
-(`TODO/2026-12-08-audit.md`): nothing unbuilt blocks it at the pins, and the namespace lives in Dagda's Heads
-(decision 28). The work, in order: 4a, 3d, 4b below.
+**The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
+The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
+4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-- Pins: Dannan 0.14.1, Dagda 0.8.2 (on apt; last gated `check` and `release` 187 of 187, at 4a-5).
-- The move to Dannan 0.15.0 with Dagda 0.9.0, then each of Dagda's post-quantum releases, happens when the
-  coordinator says each is staged, gated, fixing only what each breaks. Ath has no listener yet, so Dannan 0.15.0's
-  TLS policy changes no code (see Open items). Dannan 0.15.0 also drops every default clock
-  (`steady_time_source()`, `system_wall_clock()`): constructors and options take a clock, options throw on nullptr,
-  `Membership(self, dead_after, time, wall, known, ...)`, `Readiness` takes the wall clock first. At the repin, check
-  the roots and the tests against it; athd's root builds `SteadyTimeSource` and `SystemWallClock`. The build nodes have
-  OpenSSL 3.5.10 (checked 2026-12-08).
-  Dannan 0.15.0's `Nodes::partition()` counts votes: a member that drained, stopped cleanly, was stood down or
-  passed `silent_vote_timeout` gives up its vote, so a clean stop of one peer reads whole, not minority (`majority`
-  keeps its meaning; new fields reading, voting, departed, draining). Tests expecting a minority after a peer stops
-  change at the repin (Dannan's `docs/guide/membership.md`, "Votes" and "Partitions").
-- Done: 3a, 3b, 3c-1, 4a-1 to 4a-5, 3d-1 and 3d-2 (the FUSE adapter), 229 of 229, and GitHub CI (decision 36;
-  first run passed) (`TODO/COMPLETED.md`).
-- **In progress:**
-  - Decision 40 on `feature/extent-tree` (local, unpushed): 38 (largest file 2^63 - 1), 40-1 (the 'e' entries and
-    the keyed record) and 40-2 (the range edit over keys) are committed. The first build found one test compile
-    error, fixed in db0b39a; it waits for cores to build and run again. Then 40-3 (the merge over keys) and 40-4
-    (the conflict child object, the ranged read, the 32 MiB commit bound).
-  - 3d's remaining work (macFUSE's gaps; adopting a moved head by tree diff) follows 4b.
-- `tools/ci.sh check` takes `clang-format` or `clang-format-19`, whichever the node has (jupiter has only the latter).
-- `build/remote.sh` runs the job detached on the node (setsid), writing `build/<log>.exit`, and waits on it with
-  `tail --pid`, so a closed session leaves the job running; `build/remote-result.sh <ip> <log>` reads the result
-  afterwards (both scripts are local, under `build/`). basemind stays at 0.26.0 (the coordinator, 2026-12-10).
-- **Decision 40 comes before 4b**: extents as tree keys and the full file size (decisions 37 to 41).
-- Then, toward the three-node volume (decision 32): 4b (athd, its config, the volume's largest piece of decision 34,
-  and a systemd mount unit); a deb package built on a build node; Tom publishes it; install on the three
-  volume nodes from apt, mount `/srv/ath/<volume>`, and tell the tomcully.com session (it then moves the apt
-  repository there, read-only, and its uploads to `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and
-  gid below 1000 on all three nodes; it stays on Macha's mount until Ath says the volume is up). The deployment waits on Dagda's G1 and staged hold (decision 33); meanwhile the PieceStore
-  adapter, 3d and athd's root are built and gated. The coordinator has given the three nodes' access (kept
-  outside the repository). They are live: install only a published deb when Tom says so, pin what must not move,
-  `apt-get -s` first, never restart two at once. Dagda gives no dates for G1 and the hold, only their place in
-  its order, after its convergence fix (0.8.3 failed its package build; perhaps 0.8.4) and DurableStore.
-- No question to Tom is open. Squash-merged branches are deleted after a check (Tom's ruling). Tags follow
-  decision 25.
+Done since: 3e, extents as tree keys and the full file size (decisions 37, 38, 40 to 43), merged to develop.
+Dagda 0.8.2's tree is read from `/usr/include/dagda/heads/tree.h` on a node under a 0-core claim.
 
-The dependency audit (the coordinator, 2026-12-07) is done, sent and confirmed by Dannan and Dagda: the open items
-below are where each stands.
+Then, in order:
 
-The hook interfaces are agreed with Macha (`TODO/2026-12-07-hooks.md`). Steps 1 and 2 are done and pushed
-(`github.com/tomdionysus/ath`).
+4. **4b, athd as a node**: `run_node_program` owns the Dannan node, `dagda::Node` on the same Context, three
+   founding nodes, the root builds every clock (ready for Dannan 0.15.0); config with one cluster extent size,
+   1 MiB (decision 39), refusing to start when it differs from the volume's founding size; a systemd mount unit.
+   Gate: Dannan's simulation harness with `check_convergence` across splits and heals, Macha's multi-node
+   convergence cases (43), and a write on one build node's mount read from the other two.
+5. **The deb** built on a build node (amd64 leg per the standing order); Tom publishes; install on the three volume
+   nodes from apt (`apt-get -s` first, pin what must not move, never restart two at once), mount
+   `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
+   `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
+   Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word.
+6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
+   lseek and copy_file_range on extents); macFUSE's gaps.
 
-The maintainer's cluster rulings (2026-12-07): cluster priority is Dannan, Ilmarinen, Dagda, Manannan; a minor or
-patch release is tagged once its full gate passes, a major bump stays Tom's; arm64 only (hosted CI: decision 36). Membership is
-Dannan's and Dagda's (2026-12-08): Ath keeps none of its own and follows Dannan's placement; a node cannot join a
-running cluster before Dannan's placement with transfer (0.17.0 at the earliest), so a cluster has founding nodes.
+Deferred by decision 31 until the merged-engine daemon works: 5 the agreed engine's single-register operations
+(Dannan's linearizability checker); 6 the client protocol, capabilities, tickets and quota; 7 sessions,
+delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
+(pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
 
-Next, in order (each step ends in a gate):
+Notes:
 
-3. **libath's interface, the data layer and the FUSE adapter** (libfuse 3 low-level API), over a metadata port with
-   a fake, a `crypto::Hash` fake and a piece-cutter fake. 3a, 3b, 3c-1 done; 3c-2 (the
-   read observer, hint, idle_for, extents) follows 4b. Gate: a mount on one node passes the operation table on the
-   fake.
-4. **The merged engine and a three-node mount.**
-   - 4a, the engine: the namespace as Ath's own Dagda Heads space (`SpaceSpec`: Ath's tree codec, the merge with
-     decisions 20 and 21, `Mutation::introduced` naming the pieces a commit claims), behind the metadata port, from
-     Macha's tree, merge and namespace service as `macha/docs/ath-map.md` lands them in (a). Gate: Macha's tree,
-     entries, service and merge cases (72) and the operation table's Part 3, on Dagda in-process.
-   - 3d, the FUSE adapter (low-level API, macFUSE's gaps per operation, the errno map with ENFILE and EBADF), over
-     the fake, then the engine; adoption of a moved head by tree diff, invalidating the kernel's entries.
-   - 4b, athd as a node: `run_node_program` owns the Dannan node; `dagda::Node` on the same Context; three founding
-     nodes; the root builds every clock (ready for 0.15.0's Suite argument). Gate: Dannan's simulation harness with
-     `check_convergence` across splits and heals, Macha's multi-node convergence cases (43), and on three build
-     nodes a write on one mount read from the other two. Then the deb, published by Tom, installed on the three
-     volume nodes (decision 32).
-   - Then Macha's suite against libath and the measured comparison with Macha.
-Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (the agreed engine).
-
-5. **The agreed engine's single-register operations** on Dannan 0.14.0, the rest behind a port whose fake commits
-   several registers atomically; reads strict. Gate: the table on a simulated cluster with Dannan's
-   linearizability checker.
-6. **The client protocol, capabilities, tickets and quota.**
-7. **Sessions, delegations and locks.** Gate: the same checkers with delegations on, across splits, restarts and
-   clock skew.
-8. **Collection**, once Dagda's provider clock lands.
-9. **Atomic commit and the durable store**, when they land. Gate: pjdfstest and the generic part of xfstests.
-10. **Macha's cutover** (Macha's work) and **the measured comparison with CephFS**.
+- At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
+  `SteadyTimeSource` and `SystemWallClock`); `Nodes::partition()` counts votes, so a cleanly stopped peer reads
+  whole, not minority, and tests expecting a minority change. Ath has no listener yet, so its TLS policy changes
+  no code. A node that lost its state is recovered with 0.15.0's `Agreement::recover()`, never 0.14.x's (which
+  can miss a register or count a forgotten promise); it waits 11 s before it reads, so its deadline is longer
+  (Dannan, 2026-12-10). Ath calls none today.
+- `build/remote.sh <ip> <jobs> <step> <log>` runs a gate detached on a node; `build/remote-result.sh` reads it
+  afterwards. On jupiter `check` needs `/usr/lib/llvm-19/bin` on the PATH. basemind stays at 0.26.0.
+- Membership is Dannan's and Dagda's: a node cannot join a running cluster before Dannan's placement with transfer
+  (0.17.0 at the earliest), so a cluster has founding nodes.
+- No question to Tom is open (the commit bound was answered: decision 42). The branches order (the coordinator, 2026-12-10) runs at every merge: compare
+  origin and forge refs, push what the forge lacks, delete fully merged branches on both after recording them;
+  a squash-merged branch is deleted after a check (Tom's ruling; feature/3c-1 deleted, 444bf9b).
 
 ## Standing orders
 
@@ -129,6 +88,10 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
   path and link resolves; validate and commit it; the release report says it was done, or read and unchanged. No
   gate reruns for it. It names another project only if that project's repository is public on GitHub. The
   coordinator cleared 17909d7; before 3d-2's or the next tag, "not yet usable as a filesystem" is re-read.
+  At that update, at the latest before the next tag, move to LLMS.yaml 0.7.0 (the coordinator, 2026-12-10): links
+  between projects (`project.manifest`, `manifest` on dependencies, `provided_by`), `identifier` on standards,
+  `project.checked_against`, and its checker. The seven points close `../lir-develop-cluster/build/llms-yaml-order.md`;
+  the format is LLMS.yaml's `docs/specification.md`, section 5.6. Gaps go to the LLMS.yaml session.
 - amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
   Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
   `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
@@ -153,6 +116,7 @@ Deferred by decision 31 until the merged-engine daemon works: steps 5, 7 and 9 (
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
 | The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
+| Range erase in tree update and the delta (decision 41), which makes a huge truncate one change rather than one per entry; the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
 ## Decisions
@@ -271,7 +235,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     runner in debian:trixie, linking the stack's -dev packages from apt at the pinned versions (Lugh's `linux`
     job is the pattern). Sanitizers, fuzzing, the matrix and every release gate stay on the build nodes. A repin
     to a version not yet on apt stays on its branch until published. Reason: Tom, 2026-12-10, "There absolutely
-    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
+    should be Github CI. But it should work properly." (`../lir-develop-cluster/build/github-ci-order.md`).
+37. The extent map's tree, the design's large form (section 4.9), is built as soon as 3d-2 is merged, before 4b:
     "it's core functionality, not a nice to have" (Tom, 2026-12-10). Today's flat map holds 4,096 extents, so a
     file stops at about 4,096 times the largest piece (4 GiB at 1 MiB pieces), and a write past it is refused.
     With the tree, no file size short of the limit below is refused for want of extents. The flat map stays the
@@ -281,10 +246,42 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     bound of 2^62 is raised to it, with every offset plus length checked for overflow rather than kept clear of it
     by headroom.
 39. The first volume's largest piece starts at 1 MiB, then is measured (decision 34; Tom, 2026-12-10).
+    Dagda's answer (2026-12-10, from reading its develop, nothing run): `extent_size` of 1 MiB per node is
+    supported; every node must be set the same, which Dagda does not yet check (a node refuses a larger DATA
+    object with 413 too_large, so a mismatched node silently holds fewer copies); lowering it under existing data
+    is untested, so the volume's cluster starts at 1 MiB and is never changed under data; not gated at 1 MiB; G1
+    has no design and is not to be relied on (Dagda proposes the writer names the piece size, up to the node's
+    extent size, recorded in the manifest). Each read in flight reserves a whole extent. So athd's config sets one
+    extent size for the cluster, refuses to start when it differs from what the volume was founded with, and the
+    measurements, with the piece sizes tried, go to Dagda.
 40. A file's extents are keys of the filesystem's Dagda head tree, `'e' ino offset`, not a map held whole in its
     record (Tom, 2026-12-10). A read or a write touches only the extents of its range, a delta carries only the
     extents that changed, and nothing caps a file's extent count. A small file keeps its few extents inline in its
     record. Content stays one unit for a merge: the content stamp decides, and a content conflict (M.7) moves the
     losing side's extents aside under the conflict, whole. It reuses Dagda's tree rather than writing a second one
     (the stack's third rule), and amends design 4.9: the large form is the head tree's keys, not a tree rooted in
-    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range.
+    the inode. data::ExtentMap stays as the window an edit works on: the extents of one range. An extent is keyed
+    by its end offset, not its start, so the first entry at or after `offset + 1` is the first extent reaching past
+    `offset` and a range is one forward scan of Dagda's tree, which has no reverse seek.
+
+41. A large erase is atomic, through a range erase in Dagda's tree and delta (Tom, 2026-12-10, "Dagda range erase").
+    Dagda 0.8.2 erases key by key and a delta lists each key, so a truncate of a large file cannot be one bounded
+    commit. Dagda takes range erase to its maintainer (not promised); Ath builds on a fake that has it, and ships
+    large-file truncate only with Dagda's release. Meanwhile: unlink leaves the dead file's 'e' keys for later
+    collection (no record, so no reader sees them); a conflict set-aside builds the loser's extents into a child
+    object (tree nodes, not delta changes); a commit is bounded at 65,536 changes and 32 MiB (Dagda's advice: a
+    message is at most 128 MiB, and a larger delta may fail only at the send, which Dagda is checking).
+    An erase against a concurrent write is decided by Ath's merge, whole-file by content stamp (M.7), not per key;
+    Dagda's fold shows the erase as a change. The fold and the collector still grow with the erased span, outside
+    the commit. An unlinked file's leftover 'e' keys hold their pieces until erased, so their collection is prompt.
+    Its commit bound and the hold on large-file truncate are superseded by 42.
+42. Ath sets no per-commit bound: any write, truncate or punch is one atomic commit of whatever size, never refused
+    for it (Tom, 2026-12-10, "A filesystem with 32MB as a limit?", then "No Ath bound"). The bound limited one
+    operation's metadata (about 100 bytes an entry), but it refused real operations, such as truncating a file over
+    about 64 GiB, and Dagda withdrew the delta-loss warning it partly rested on (a delta not smaller than the full
+    record is sent as the record, and a peer fetches the nodes). Until Dagda's range erase, a huge truncate is
+    slower and heavier on Dagda (per-page rework, the fold), never refused.
+43. A keyed file's content conflict keeps the loser's extents as entries of their own, `'y' ino kind dot end`,
+    the 'e' entry's form under the conflict's prefix, not as a child object (Tom, 2026-12-10; supersedes that
+    part of 41). It reuses the extent entry, the ranged read, the merge and the references unchanged, and a
+    conflict is read or resolved by one forward scan; each extent is one delta change, which 42 allows.
