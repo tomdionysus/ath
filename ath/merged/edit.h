@@ -32,6 +32,8 @@
 // one thread.
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +42,10 @@
 #include "ath/meta/ports.h"
 
 namespace ath::merged {
+
+// The most extent entries one change to a keyed file reads and rewrites, the commit's bound
+// (decision 41): a larger range is refused with again until Dagda's range erase.
+inline constexpr size_t range_extents_max = 65536;
 
 class Edit {
  public:
@@ -78,6 +84,7 @@ class Edit {
   meta::Reply<> setxattr(meta::Ino ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller);
   meta::Reply<> removexattr(meta::Ino ino, const std::string& name, const meta::Caller& caller);
 
+  // The whole map; again for a keyed file past data::max_extents.
   meta::Reply<data::ExtentMap> extents(meta::Ino ino) const;
   // The piece's object id must be the store's (object_id_size bytes).
   meta::Reply<meta::Attr> write(meta::Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
@@ -116,8 +123,20 @@ class Edit {
   void put_record(const FileRecord& record);
   // Moves a directory's counts by the deltas given and sets its mtime and ctime.
   void touch_directory(meta::Ino dir, int64_t entries, int64_t subdirs);
-  // Takes a file out of the tree: its record, name, listing and conflicts.
+  // Takes a file out of the tree: its record, name, listing and conflicts. A keyed file's extent
+  // entries stay, for collection (decision 41).
   void remove_file(const FileRecord& record);
+
+  // A keyed file's entries ending at or after `from` and starting at or before `to`: the extents
+  // over [from, to) and the neighbour touching either end, the change set's over the tree's. One
+  // forward scan from 'e' ino from. Nothing, having stopped, past `most`.
+  std::optional<std::map<std::string, ExtentEntry>> keyed_extents(meta::Ino ino, uint64_t from, uint64_t to, size_t most) const;
+  // Applies `change`, which alters the file only within [from, to), to the file's extents: the held
+  // map itself, keying it when it passes held_extents_max; or for a keyed file, a window of the
+  // entries cut by the range's ends, the entries wholly inside it erased. The record's size and
+  // stored count follow. False, and nothing changed, when `change` refuses or a keyed range holds
+  // more than range_extents_max entries.
+  bool change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(data::ExtentMap&)>& change);
 
   const Tree& _tree;
   const std::optional<ObjectId> _root;

@@ -197,6 +197,11 @@ std::string listing_prefix(Ino parent);
 // however many heads carry it (M.7).
 std::string conflict_key(const Conflict& conflict);
 std::string conflict_prefix(Ino ino);
+// The most extents a regular file's record holds itself (decision 40). Past it the edit keys the
+// record, and its extents are entries of their own from then on; a delta carries a held record
+// whole, so this bounds what a write to a small file sends.
+inline constexpr size_t held_extents_max = 64;
+
 // A keyed file's extent ending at `end` (one past its last byte), and the prefix every extent of the
 // file starts with.
 std::string extent_key(Ino ino, uint64_t end);
