@@ -206,7 +206,9 @@ P.1 and P.5, and these additions.
 - **M.10** A directory removed on one side while an entry was added beneath it on the other comes back, holding that
   entry.
 - **M.11** A file whose name clashes with a directory holding entries gives way to the directory and is kept as the
-  conflict's alternative.
+  conflict's alternative. The alternative is the file whole: a change made to it where the conflict was not yet
+  seen brings it back, and when it gives way again the conflict holds that change. A head that has not seen every
+  change to the alternative has not seen the conflict, and does not resolve it by lacking it.
 - **M.11a** Two directory moves that would form a cycle (one side moves x under y, the other y under x): the later
   move, by M.7's order, stands; the other is undone and kept as a conflict. No directory ever has two names.
 - **M.11b** A merge that would lose the root or a directory, rather than move or keep it, is refused: the heads are

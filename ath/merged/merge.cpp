@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -390,16 +391,38 @@ class Merging {
     return std::nullopt;
   }
 
+  // Whether `b` stands over `a`, two alternatives under one conflict key: the one holding the later
+  // change to the file. A name conflict's key is its file's name stamp, so a file that came back
+  // with a change the conflict had not seen, and gave way again, keys alike; its change stands.
+  static bool supersedes(const Conflict& b, const Conflict& a) {
+    return std::tie(a.alternative.content_stamp, a.alternative.name_stamp, a.installed) <
+           std::tie(b.alternative.content_stamp, b.alternative.name_stamp, b.installed);
+  }
+
   // Conflicts: the union, but one side alone carries a conflict the other has seen both halves of
-  // and so resolved or rewrote (M.12), and a content or cycle conflict goes with its file. The ones
-  // this merge made are added.
+  // and so resolved or rewrote (M.12), and a content or cycle conflict goes with its file. Two
+  // sides holding one key differently keep the later alternative. The ones this merge made are
+  // added, each replacing an earlier alternative under its key.
   void settle_conflicts(const std::map<std::string, Tree::Difference>& differences) {
+    // A name conflict keeps its file whole (M.11): a change to that file the other side has not
+    // seen is a half it has not seen.
     const auto seen = [](const HeadClock& clock, const Conflict& conflict) {
       const Stamp& alternative = conflict.kind == Conflict::Kind::content ? conflict.alternative.content_stamp : conflict.alternative.name_stamp;
+      if (conflict.kind == Conflict::Kind::name && !clock_covers(clock, conflict.alternative.content_stamp.dot)) return false;
       return clock_covers(clock, conflict.installed.dot) && clock_covers(clock, alternative.dot);
     };
     for (const auto& [key, difference] : differences) {
-      if (difference.before && difference.after) continue;
+      if (difference.before && difference.after) {
+        const auto& theirs = std::get<Conflict>(*difference.after);
+        if (!supersedes(theirs, std::get<Conflict>(*difference.before))) continue;
+        _conflicts[key] = theirs;
+        // Its extents, if keyed, become the secondary's.
+        auto& kept = _kept[key];
+        if (const auto held = _held.find(key); held != _held.end()) {
+          for (const auto& [at, entry] : held->second) kept[at] = entry.after;
+        }
+        continue;
+      }
       if (difference.before) {
         if (seen(_s.clock, std::get<Conflict>(*difference.before))) {
           _conflicts[key] = std::nullopt;
@@ -418,8 +441,14 @@ class Merging {
     }
     for (auto& [conflict, side] : _made) {
       const std::string key = conflict_key(conflict);
-      // One pair is one conflict however many heads carry it (M.7).
-      if (_conflicts.count(key) != 0 || _tree.contains(*_p.root, key, _reader)) continue;
+      // One pair is one conflict however many heads carry it (M.7); an alternative made again with
+      // a later change replaces it.
+      if (const auto found = _conflicts.find(key); found != _conflicts.end()) {
+        if (!found->second || !supersedes(conflict, *found->second)) continue;
+      } else if (auto item = _tree.lookup(*_p.root, key, _reader, true)) {
+        if (!supersedes(conflict, std::get<Conflict>(*item))) continue;
+        _replaced.insert(key);
+      }
       if (conflict.alternative.keyed) {
         // A keyed alternative keeps the entries of the side its content came from (decision 43).
         auto& kept = _kept[key];
@@ -507,8 +536,17 @@ class Merging {
       }
       claim(conflict->alternative);
       put[key] = *conflict;
+      if (_replaced.count(key) != 0) {
+        // The alternative replaced takes its extents with it; the new one's are put below.
+        pause();
+        _tree.for_each_with_prefix(*_p.root, _reader, conflict_extent_prefix(key), [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+      }
       if (const auto kept = _kept.find(key); kept != _kept.end()) {
         for (const auto& [at, item] : kept->second) {
+          if (!item) {
+            erase[at] = std::nullopt;
+            continue;
+          }
           claim(std::get<ExtentEntry>(*item).piece);
           put[at] = *item;
         }
@@ -534,6 +572,8 @@ class Merging {
   std::map<std::string, std::optional<Conflict>> _conflicts;
   // The extent entries a conflict written by this merge brings, by conflict key (decision 43).
   std::map<std::string, Tree::Changes> _kept;
+  // The conflicts in the primary's tree a made conflict replaces.
+  std::set<std::string> _replaced;
   Tree::Changes _changes;
   std::set<ObjectId> _claimed;
   uint64_t _created = 0;

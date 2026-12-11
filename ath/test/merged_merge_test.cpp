@@ -17,6 +17,8 @@
 // - M.11a: two moves forming a cycle: the later stands, the earlier is undone and kept;
 // - M.11, M.11b: two files for one name: a directory holding entries keeps it; else the later; a
 //   file that gives way is a name conflict, a directory holding entries is renamed beside it;
+//   a file that gives way again with a change the conflict had not seen replaces it, and a name
+//   conflict stands against a head that has not seen its file's every change (M.12);
 // - a head behind the other changes nothing of the other's;
 // - the heads' order changes nothing but the merge parent;
 // - the delta, applied to the primary, gives the merged head; the claims name the pieces brought;
@@ -354,6 +356,48 @@ TEST_F(MergedMergeTest, TwoFilesForOneNameKeepTheLater) {
     EXPECT_EQ(found[0].kind, Conflict::Kind::name);
     EXPECT_EQ(found[0].alternative.ino, first.ino);
     EXPECT_EQ(found[0].installed, record(m, second.ino).name_stamp);
+    counts_agree(m);
+  }
+}
+
+TEST_F(MergedMergeTest, AFileThatGivesWayAgainKeepsTheChangeItCameBackWith) {
+  Branch a = base, b = base;
+  const Attr first = make(a, 2, root_ino, "n", regular());
+  make(b, 3, root_ino, "n", regular());
+  Branch c = a;
+  on(c, 2, [&](Edit& e) { return e.setattr(first.ino, set_mode(0600), owner).error; });
+  const Branch m = merged(merge(a, b));
+  // `c` changed the file where the name conflict was not yet seen: it comes back, gives way again,
+  // and the conflict keyed alike holds the change.
+  for (const auto& again : {merged(merge(m, c)), merged(merge(c, m))}) {
+    const auto found = conflicts(again);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].kind, Conflict::Kind::name);
+    EXPECT_EQ(found[0].alternative.ino, first.ino);
+    EXPECT_EQ(found[0].alternative.mode & 07777, 0600u);
+    EXPECT_EQ(names(again, root_ino), (std::vector<std::string>{"n"}));
+    counts_agree(again);
+  }
+}
+
+TEST_F(MergedMergeTest, ANameConflictStandsAgainstAHeadThatHasNotSeenItsFilesChange) {
+  Branch a = base, b = base;
+  const Attr first = make(a, 2, root_ino, "n", regular());
+  make(b, 3, root_ino, "n", regular());
+  Branch c = a;
+  on(c, 2, [&](Edit& e) { return e.setattr(first.ino, set_mode(0600), owner).error; });
+  const Branch held = merged(merge(merged(merge(a, b)), c));
+  // `d` saw both names, the first removed and the second made, but not the first's change: it has
+  // not seen the conflict's every half (M.12), and does not resolve it.
+  Branch d = a;
+  on(d, 1, [](Edit& e) { return e.unlink(root_ino, "n", owner).error; });
+  const Branch other = merged(merge(d, b));
+  ASSERT_TRUE(conflicts(other).empty());
+  for (const auto& m : {merged(merge(held, other)), merged(merge(other, held))}) {
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].alternative.ino, first.ino);
+    EXPECT_EQ(found[0].alternative.mode & 07777, 0600u);
     counts_agree(m);
   }
 }
