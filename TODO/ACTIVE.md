@@ -11,12 +11,14 @@ The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dag
 In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (d) done (decisions 50, 51;
 `TODO/COMPLETED.md`). Next: 8 (e), a handle on the number a file left answers ESTALE (today the kernel's handle
 reaches the earlier-born file, generation 1 in `fuse_session.cpp`); the root's wiring of the draw comes with step 3.
-The approach for (e): `meta::Attr` gains `generation`, derived from the record's `born` (the engine's attr_of); the
-FUSE entry carries it in place of 1; the mount's `Known` keeps the generation it gave the kernel for each inode, and
-an answer for that inode bearing another generation is turned into ESTALE (and so is a handle's read or write, the
-filesystem's `Open` keeping the generation it opened). Tests first, red: a mount test (a lookup, then the record
-under that number replaced by another birth, then getattr, open and read give ESTALE) and an engine test that the
-generation follows birth and survives every change but the move.
+The approach for (e) (decision 52): `meta::InodeRef` (an inode and an expected generation, 0 for any, made from a
+bare `Ino`) in place of `Ino` across the metadata port; the merged engine's `Edit::record` refuses a ref whose
+generation differs from the record's (derived from `born`, never 0); `Attr::generation`; the mount's `Known` and
+the filesystem's `Open` keep the generation they were given and pass it down; the FUSE entry carries it in place
+of 1; the agreed engine's Namespace answers generation 1. Tests first, red: an edit test (a ref with another
+generation is refused stale on every operation, a change commits nothing) and a mount test (a lookup, the record
+under that number replaced by another birth, then getattr, setattr and write give ESTALE and the other file is
+untouched).
 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
@@ -389,3 +391,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     moving its record, name and listing entries, extents and conflicts, and its children's parent; a handle on it
     gets ESTALE. Chosen over keeping it aside as a conflict and over refusing the merge. The new number is derived
     from the file's inode and birth, not drawn, so every node merging the same heads gives the same answer.
+52. Decision 51's ESTALE is checked in the engine, in the commit (Tom, 2026-12-11): every inode the metadata port
+    names carries an expected generation, derived from the record's birth (0 for a caller holding none, which
+    accepts any); the engine refuses stale when it differs. `Attr` reports the generation, the mount and the
+    filesystem's open files supply it, and the FUSE entry carries it. Chosen over the mount comparing answers,
+    which lets a change in the window before the kernel looks up again land on the earlier-born file, and over
+    deferring it.
