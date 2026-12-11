@@ -41,11 +41,13 @@ answers on `world.io`, schedules on `context().time().after`, its wall `Time::un
 merges. Landed: one volume founded alike (record, 1 MiB extents, root owner and mode, one head), a change seen on
 every node, both sides of a split all there after the heal with a name made on both naming one file everywhere,
 a silent peer holding no commit and catching up; `check` and `release` 286 of 286 on a build node (green at first
-run: the engine already did it), 71249f4. Written and not yet built (uncommitted): commits with whichever nodes
-remain (down to one alone), a touch while the holder's node is away, EISDIR and ENOTDIR rename across nodes, a node
-whose store was wiped recovering the namespace, a lagging replica catching up a 40-change burst within 20 s, one
-reconciliation (generation one past the higher side) under concurrent reads; the harness now drops and rebuilds a
-node's engine around its stop. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
+run: the engine already did it), 71249f4. Then: commits with whichever nodes remain (down to one alone), a touch
+while the holder's node is away, EISDIR and ENOTDIR rename across nodes, a node whose store was wiped recovering
+the namespace, a lagging replica catching up a 40-change burst within 20 s, and one reconciliation (generation one
+past the higher side) under concurrent reads; `check` and `release` 292 of 292 on a build node. The harness drops
+and rebuilds a node's engine around its stop. The reconciliation case's first failure was the test's: it healed
+before the larger side had merged its own two heads, so three heads were reconciled; it now waits for that side to
+hold one head, and its failure message lists every head each node held. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
 namespace Tests: about 20 landing in Ath): degraded commit, absent holder, foreign history, catch-up after a
 restart with the store wiped, EISDIR rename, one reconciliation under concurrent reads. File-data cases wait for
 G1; Dagda's own reconciler behaviours (set-aside expiry, history truncation, live repair) stay in Dagda's suite.

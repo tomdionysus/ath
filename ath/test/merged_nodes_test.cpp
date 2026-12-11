@@ -17,7 +17,13 @@
 //   M.7, M.8      changes made on both sides of a split are all there once it heals, and a name
 //                 made on both sides names one file everywhere.
 //   M.1           a peer that stops answering holds no commit, and a node cut off catches up with
-//                 what it missed once it is back.
+//                 what it missed once it is back, a burst of changes within a bound.
+//   M.1           the volume commits with whichever nodes remain, one alone included.
+//   K.9           a file held on a node that goes away is still changed on the others.
+//   R.3           a file renamed onto a directory made on another node is EISDIR, a directory onto
+//                 a file ENOTDIR.
+//   M.3           a node whose store was lost recovers the namespace from its peers.
+//   M.8           two sides that diverged are reconciled by one merge while every node reads.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -31,6 +37,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,10 +58,12 @@ using dannan::contract::Nothing;
 using dannan::contract::Outcome;
 using dannan::test::sim::NetworkFaults;
 using dannan::test::sim::SimNodes;
+using dannan::test::sim::Wipe;
 using dannan::test::sim::World;
 using meta::Attr;
 using meta::Bytes;
 using meta::Caller;
+using meta::Error;
 using meta::Ino;
 using meta::Reply;
 using meta::root_ino;
@@ -96,17 +105,7 @@ class MergedNodesTest : public ::testing::Test {
   ~MergedNodesTest() override {
     // Healed first: a stop under a split waits on calls to the peers cut off.
     nodes.network().heal();
-    // Each pool's work may wait on the network, which moves only while the world is stepped.
-    for (auto& rig : rigs) {
-      std::atomic<bool> joined{false};
-      std::thread joiner([&] {
-        rig->pool.join();
-        joined = true;
-      });
-      (void)run_paced(world, [&] { return joined.load(); }, std::chrono::minutes(2));
-      joiner.join();
-    }
-    rigs.clear();
+    for (size_t i = 0; i < rigs.size(); ++i) drop(i);
   }
 
   static NetworkFaults faults_of() {
@@ -140,19 +139,75 @@ class MergedNodesTest : public ::testing::Test {
   void start() {
     nodes.start_all();
     ASSERT_TRUE(run_paced(world, [&] { return everyone_knows_everyone(); })) << "the nodes never formed";
-    for (size_t i = 0; i < node_count; ++i) {
-      auto* space = stores.node(i).spaces()->find(stores.api(i).heads().id_of(node::space_name("shared")));
-      ASSERT_NE(space, nullptr) << "node " << i << " has no space";
-      rigs.push_back(std::make_unique<Rig>(parts->tree, *space, nodes.node(i).context().time()));
-    }
+    rigs.resize(node_count);
+    for (size_t i = 0; i < node_count; ++i) build(i);
   }
 
+  dagda::heads::Space* space_of(size_t i) { return stores.node(i).spaces()->find(stores.api(i).heads().id_of(node::space_name("shared"))); }
+
+  // Builds node `i`'s engine on its space, as athd does once the node is up.
+  void build(size_t i) {
+    auto* space = space_of(i);
+    ASSERT_NE(space, nullptr) << "node " << i << " has no space";
+    rigs.at(i) = std::make_unique<Rig>(parts->tree, *space, nodes.node(i).context().time());
+  }
+
+  // Drops node `i`'s engine before its node stops, as athd does. Its pool's work may wait on the
+  // network, which moves only while the world is stepped.
+  void drop(size_t i) {
+    if (!rigs.at(i)) return;
+    std::atomic<bool> joined{false};
+    std::thread joiner([&] {
+      rigs.at(i)->pool.join();
+      joined = true;
+    });
+    (void)run_paced(world, [&] { return joined.load(); }, std::chrono::minutes(2));
+    joiner.join();
+    rigs.at(i).reset();
+  }
+
+  void stop(size_t i) {
+    drop(i);
+    nodes.stop(i);
+  }
+
+  // Brings node `i` back, its store kept or wiped, and builds its engine again.
+  void bring_back(size_t i, Wipe wipe) {
+    if (wipe == Wipe::nothing)
+      nodes.start(i);
+    else
+      nodes.restart(i, wipe);
+    ASSERT_TRUE(stores.up(i));
+    ASSERT_TRUE(run_paced(world, [&] { return everyone_knows_everyone(); })) << "node " << i << " never rejoined";
+    build(i);
+  }
+
+  // Whether node `i` sees none of the others as present.
+  bool alone(size_t i) {
+    const auto roster = nodes.node(i).context().nodes().active();
+    return std::none_of(roster.begin(), roster.end(), [&](const auto& record) { return record.id != nodes.id(i); });
+  }
+
+  // The generation of node `i`'s one accepted head; 0 while it holds more than one.
+  uint64_t generation(size_t i) {
+    const auto accepted = space_of(i)->replica().accepted_heads();
+    return accepted.size() == 1 ? accepted.front().generation : 0;
+  }
+
+  // Whether nodes `a` and `b` each hold one accepted head, the same one.
+  bool same_head(size_t a, size_t b) {
+    const auto first = space_of(a)->replica().accepted_heads();
+    const auto second = space_of(b)->replica().accepted_heads();
+    return first.size() == 1 && second.size() == 1 && first.front().hash == second.front().hash;
+  }
+
+  // Whether every node that is up has every other one up in its roster.
   bool everyone_knows_everyone() {
     for (size_t i = 0; i < node_count; ++i) {
-      if (!nodes.up(i)) return false;
+      if (!nodes.up(i)) continue;
       const auto roster = nodes.node(i).context().nodes().active();
       for (size_t j = 0; j < node_count; ++j)
-        if (i != j && std::none_of(roster.begin(), roster.end(), [&](const auto& record) { return record.id == nodes.id(j); })) return false;
+        if (i != j && nodes.up(j) && std::none_of(roster.begin(), roster.end(), [&](const auto& record) { return record.id == nodes.id(j); })) return false;
     }
     return true;
   }
@@ -162,6 +217,10 @@ class MergedNodesTest : public ::testing::Test {
   template <typename T, typename Call>
   std::optional<Reply<T>> ask(size_t n, Call call) {
     auto got = std::make_shared<std::optional<Outcome<Reply<T>>>>();
+    if (!rigs.at(n)) {
+      ADD_FAILURE() << "node " << n << " has no engine";
+      return std::nullopt;
+    }
     call(rigs.at(n)->engine, world.io.get_executor(), [got](Outcome<Reply<T>> answer) { *got = std::move(answer); });
     if (!run_paced(world, [&] { return got->has_value(); })) return std::nullopt;
     if (!(*got)->ok()) return std::nullopt;
@@ -314,6 +373,181 @@ TEST_F(MergedNodesTest, ASilentPeerHoldsNoCommitAndCatchesUpWhenBack) {
   nodes.network().heal();
   EXPECT_TRUE(eventually([&] { return names(2, root_ino, "missed", missed->ino); })) << "node 2 never caught up";
   EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+// rpc_cluster's degraded commit: the volume commits with whichever nodes remain, down to one alone,
+// and the nodes that were away find every change when they come back.
+TEST_F(MergedNodesTest, CommitsLandWithWhicheverNodesRemain) {
+  start();
+  const auto first = make(0, root_ino, "first");
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(eventually([&] { return names(2, root_ino, "first", first->ino); }));
+
+  stop(2);
+  const auto two_left = make(1, root_ino, "two-left");
+  ASSERT_TRUE(two_left) << "two nodes could not commit with the third away";
+  EXPECT_TRUE(eventually([&] { return names(0, root_ino, "two-left", two_left->ino); }));
+
+  stop(1);
+  ASSERT_TRUE(run_paced(world, [&] { return alone(0); })) << "node 0 never saw its peers go";
+  const auto one_left = make(0, root_ino, "one-left");
+  ASSERT_TRUE(one_left) << "a node alone could not commit";
+
+  ASSERT_NO_FATAL_FAILURE(bring_back(1, Wipe::nothing));
+  ASSERT_NO_FATAL_FAILURE(bring_back(2, Wipe::nothing));
+  for (size_t n = 1; n < node_count; ++n) {
+    SCOPED_TRACE("node " + std::to_string(n));
+    EXPECT_TRUE(eventually([&] { return names(n, root_ino, "two-left", two_left->ino) && names(n, root_ino, "one-left", one_left->ino); }));
+  }
+  EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+// rpc_cluster's absent holder: a file held open on a node that then goes away is still changed on
+// the others, and the holder's node sees the change when it is back (holds are the node's own, K.9).
+TEST_F(MergedNodesTest, AFileIsTouchedWhileItsHolderIsAway) {
+  start();
+  const auto file = make(0, root_ino, "held");
+  ASSERT_TRUE(file);
+  ASSERT_TRUE(eventually([&] { return names(2, root_ino, "held", file->ino); }));
+  const auto held = ask<Nothing>(2, [&](Engine& e, auto executor, auto done) { e.hold(file->ino, 7, deadline, executor, done); });
+  ASSERT_TRUE(held && held->ok());
+
+  stop(2);
+  meta::SetAttr touch;
+  touch.mtime = meta::TimeSet{meta::TimeSet::Kind::given, int64_t{1800000000} * 1'000'000'000};
+  const auto touched = ask<Attr>(0, [&](Engine& e, auto executor, auto done) { e.setattr(file->ino, touch, root_caller, deadline, executor, done); });
+  ASSERT_TRUE(touched && touched->ok()) << "the touch did not commit with the holder away";
+
+  ASSERT_NO_FATAL_FAILURE(bring_back(2, Wipe::nothing));
+  EXPECT_TRUE(eventually([&] {
+    const auto seen = lookup(2, root_ino, "held");
+    return seen && seen->mtime == touch.mtime.ns;
+  })) << "the holder's node never saw the touch";
+}
+
+// rpc_cluster's POSIX rename rule, across nodes: a file renamed onto a directory made on another
+// node is refused with EISDIR (R.3), and a directory onto a file with ENOTDIR, both left in place.
+TEST_F(MergedNodesTest, RenameOfAFileOntoADirectoryMadeElsewhereIsEisdir) {
+  start();
+  const auto file = make(0, root_ino, "file");
+  const auto dir = make(2, root_ino, "dir", Type::directory);
+  ASSERT_TRUE(file && dir);
+  ASSERT_TRUE(eventually([&] { return names(1, root_ino, "file", file->ino) && names(1, root_ino, "dir", dir->ino); }));
+
+  const auto rename = [&](const std::string& from, const std::string& to) {
+    return ask<Nothing>(
+        1, [&](Engine& e, auto executor, auto done) { e.rename(root_ino, from, root_ino, to, meta::RenameFlag::none, root_caller, deadline, executor, done); });
+  };
+  const auto onto_dir = rename("file", "dir");
+  ASSERT_TRUE(onto_dir);
+  EXPECT_EQ(onto_dir->error, Error::is_directory);
+  const auto onto_file = rename("dir", "file");
+  ASSERT_TRUE(onto_file);
+  EXPECT_EQ(onto_file->error, Error::not_directory);
+  for (size_t n = 0; n < node_count; ++n) {
+    SCOPED_TRACE("node " + std::to_string(n));
+    EXPECT_TRUE(names(n, root_ino, "file", file->ino));
+    EXPECT_TRUE(names(n, root_ino, "dir", dir->ino));
+  }
+}
+
+// rpc_cluster's replacement node: a node whose store is lost comes back empty and recovers the
+// whole namespace from its peers, then commits as before.
+TEST_F(MergedNodesTest, ANodeWhoseStoreWasLostRecoversTheNamespace) {
+  start();
+  const auto dir = make(0, root_ino, "dir", Type::directory);
+  ASSERT_TRUE(dir);
+  const auto inner = make(1, dir->ino, "inner");
+  ASSERT_TRUE(inner);
+  ASSERT_TRUE(eventually([&] { return names(2, dir->ino, "inner", inner->ino); }));
+
+  drop(2);
+  ASSERT_NO_FATAL_FAILURE(bring_back(2, Wipe::store));
+  EXPECT_TRUE(eventually([&] { return names(2, root_ino, "dir", dir->ino) && names(2, dir->ino, "inner", inner->ino); }))
+      << "the emptied node never recovered the namespace";
+  const auto after = make(2, root_ino, "after");
+  ASSERT_TRUE(after) << "the recovered node could not commit";
+  EXPECT_TRUE(eventually([&] { return names(0, root_ino, "after", after->ino); }));
+  EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+// rpc_cluster's lagging third replica: a burst of changes made while a node was cut off reaches it
+// once it is back, within a bound of the world's time.
+TEST_F(MergedNodesTest, ALaggingReplicaCatchesUpABurst) {
+  start();
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  nodes.network().partition({{0, 1}, {2}});
+  constexpr int burst = 40;
+  std::vector<Attr> made;
+  for (int k = 0; k < burst; ++k) {
+    const auto one = make(k % 2, root_ino, "burst-" + std::to_string(k));
+    ASSERT_TRUE(one) << "change " << k;
+    made.push_back(*one);
+  }
+  nodes.network().heal();
+  EXPECT_TRUE(eventually(
+      [&] {
+        for (int k = 0; k < burst; ++k)
+          if (!names(2, root_ino, "burst-" + std::to_string(k), made[k].ino)) return false;
+        return true;
+      },
+      20s))
+      << "node 2 did not catch up within 20 s of the world";
+  EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+// rpc_cluster's reconciliation under reads: two sides that diverged are reconciled by one merge,
+// a generation past the higher side's, while every node keeps answering reads.
+TEST_F(MergedNodesTest, ReadsDuringADivergenceSeeOneReconciliation) {
+  start();
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  nodes.network().partition({{0}, {1, 2}});
+  ASSERT_TRUE(make(0, root_ino, "left"));
+  ASSERT_TRUE(make(1, root_ino, "right"));
+  ASSERT_TRUE(make(2, root_ino, "right-again"));
+  // The two nodes of the larger side settle on one head of their own before the heal, so the heal
+  // has exactly two sides to reconcile.
+  ASSERT_TRUE(eventually([&] { return same_head(1, 2); })) << "the larger side never settled";
+  const uint64_t higher = std::max(generation(0), generation(1));
+  ASSERT_NE(higher, 0u);
+
+  nodes.network().heal();
+  auto answered = std::make_shared<std::atomic<int>>(0);
+  int asked = 0;
+  // Every head each node held on the way, to say which reconciliations there were.
+  std::set<std::string> seen;
+  const auto note_heads = [&] {
+    for (size_t n = 0; n < node_count; ++n) {
+      for (const auto& head : space_of(n)->replica().accepted_heads()) {
+        std::string line = "node " + std::to_string(n) + " gen " + std::to_string(head.generation) + " ";
+        const auto hex = [&line](const auto& hash) {
+          for (size_t b = 0; b < 4; ++b) line += "0123456789abcdef"[hash.bytes[b] >> 4], line += "0123456789abcdef"[hash.bytes[b] & 15];
+        };
+        hex(head.hash);
+        line += " after ";
+        hex(head.previous);
+        seen.insert(line);
+      }
+    }
+  };
+  note_heads();
+  const bool one = eventually([&] {
+    note_heads();
+    for (size_t n = 0; n < node_count; ++n) {
+      for (const char* name : {"left", "right", "right-again"}) {
+        rigs.at(n)->engine.lookup(root_ino, name, deadline, world.io.get_executor(), [answered](Outcome<Reply<Attr>>) { ++*answered; });
+        ++asked;
+      }
+    }
+    return one_head();
+  });
+  ASSERT_TRUE(one) << "the nodes never came to one head";
+  note_heads();
+  std::string held;
+  for (const auto& line : seen) held += "\n  " + line;
+  EXPECT_EQ(generation(0), higher + 1) << "more than one reconciliation; the heads held:" << held;
+  EXPECT_TRUE(run_paced(world, [&] { return answered->load() == asked; })) << "a read went unanswered";
+  for (size_t n = 0; n < node_count; ++n) EXPECT_TRUE(lookup(n, root_ino, "left") && lookup(n, root_ino, "right-again")) << "node " << n;
 }
 
 }  // namespace
