@@ -39,7 +39,9 @@ jobs:
           apt-get install -y --no-install-recommends curl ca-certificates
           curl -fsSLo /etc/apt/sources.list.d/tomcully.sources https://tomcully.com/apt/tomcully.sources
           apt-get update
-          # The pinned releases exactly: apt would otherwise take the newest.
+          # The pinned releases exactly, runtime packages included: apt would otherwise take the newest.
+          printf 'Package: libdannan*\nPin: version 0.14.1\nPin-Priority: 1001\n\nPackage: libdagda*\nPin: version 0.8.2\nPin-Priority: 1001\n' \
+            > /etc/apt/preferences.d/ath-stack
           apt-get install -y --no-install-recommends \
             g++ cmake ninja-build pkg-config git openssl \
             libdannan-dev=0.14.1 libdagda-dev=0.8.2 \
