@@ -8,8 +8,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress: 4b (item 4 below), on `feature/athd-node` (local), at step 7a (below); its three-node gate waits on G1
-(decision 44).
+In progress: 4b (item 4 below), on `feature/athd-node` (local), step 7a done; now step 8 (a), the random counter
+(decisions 50, 51); 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
 an io thread), `opts.store.extent_size` the one size, `opts.spaces` the merged SpaceSpec (name, Codec, Merge,
