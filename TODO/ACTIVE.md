@@ -228,6 +228,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     replica (sealed head and history files, its routes and repair). Reason: the stack's rules (persisted state lives
     in Dagda; no code twice), and Dagda's Heads is already the port of Macha's replica, with push on every head move.
     The design's 4.11 says as much; recorded from the audit (2026-12-08).
+    Macha's cutover, which moves its namespace into such a space through libath, needs Dagda 0.8.6 or later on every
+    node (the coordinator, 2026-12-11, from Dagda by reading). Reason: Macha's media is claimed under the node's id,
+    and a space opened beside that owner puts those claims at risk on 0.8.1 to 0.8.4 and keeps deleted media for
+    ever on 0.8.5; 0.8.6 cures it. Ath's own new stores are not affected (each space draws its own author): they
+    start on 0.8.5 or later, as before.
 29. The merged engine's inode number is a 16-bit node prefix above that node's own 48-bit counter. The head records
     each node's prefix and counter; founding nodes take prefixes 1 to N in NodeId order at founding, and a node
     joining later takes the next prefix once, through Dannan's agreement, before it creates anything. A merge joins
