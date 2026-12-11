@@ -55,10 +55,18 @@ order, set-aside, truncation, live repair (Dagda's reconciler, its suite), a del
 (file data, after G1). **In progress (uncommitted):** a fresh node that founded nothing replacing a gone founder,
 `MergedReplacementTest` (the fixture takes a node count, starts only the three founders, and its one-head and
 roster checks count only nodes that are up). First run: the new node adopts the founders' head unmoved and recovers
-the namespace, but none of its commits lands within 30 s (295 of 296 in `release`). The case now prints the
-engine's answer to one make; next: read it, then fix in Ath if the engine refuses, or tell Dagda if a node that is
-not among the space's founders cannot commit (no stopgap here). Then step 6 is done: the merge of
-`feature/athd-node` to develop waits on the three-node gate (decision 44). Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
+the namespace, but every make it tries is refused `read_only` (EROFS): it has no inode prefix, because nothing yet
+does decision 29's second half, a node joining after founding taking the next prefix once through Dannan's
+agreement before it creates anything. The case stays red until that lands (step 7). Then step 6 is done: the merge
+of `feature/athd-node` to develop waits on the three-node gate (decision 44).
+
+(7) **A joiner's prefix (decision 29), next.** A node configured with the volume but not among its founders asks
+Dannan's agreement for the next free prefix once, keyed by the volume and its NodeId so a retry or a restart finds
+the same answer, and records it in the head (the head already carries each node's prefix and counter; a merge
+unions them and refuses one prefix on two nodes). Until it holds one, the engine stays `read_only` as now. A port
+for the claim (real adapter over the agreement the root hands it, a fake for tests); the engine is given it, never
+the Context. First read what Dannan 0.14.1's agreement offers a hosted system (`dannan/agree/agreement.h`), and tell
+Dannan if a hosted system cannot use it for a one-off claim. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
 namespace Tests: about 20 landing in Ath): degraded commit, absent holder, foreign history, catch-up after a
 restart with the store wiped, EISDIR rename, one reconciliation under concurrent reads. File-data cases wait for
 G1; Dagda's own reconciler behaviours (set-aside expiry, history truncation, live repair) stay in Dagda's suite.
