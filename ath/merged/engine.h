@@ -81,35 +81,35 @@ class Engine final : public meta::Metadata {
   Engine(const Tree& tree, Heads& heads, Joining& joining, Edit::Draw draw, Executor work, const dannan::contract::Schedule& schedule,
          const dannan::contract::WallClock& wall, Limits limits);
 
-  void getattr(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
-  void lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
-  void readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, meta::Answer<meta::DirPage> done) override;
-  void readlink(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<std::string> done) override;
+  void getattr(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
+  void lookup(meta::InodeRef parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
+  void readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, meta::Answer<meta::DirPage> done) override;
+  void readlink(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<std::string> done) override;
 
-  void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
+  void make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
             meta::Answer<meta::Attr> done) override;
-  void link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor,
+  void link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor,
             meta::Answer<meta::Attr> done) override;
-  void unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
-  void rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
-  void rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, Deadline deadline,
-              Executor executor, meta::Answer<Nothing> done) override;
-  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
+  void unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
+              Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
 
-  void getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Bytes> done) override;
-  void listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<std::vector<std::string>> done) override;
-  void setxattr(meta::Ino ino, std::string name, Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
+  void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Bytes> done) override;
+  void listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<std::vector<std::string>> done) override;
+  void setxattr(meta::InodeRef ino, std::string name, Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
                 meta::Answer<Nothing> done) override;
-  void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void removexattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
 
-  void extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) override;
-  void write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
+  void extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) override;
+  void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
              Executor executor, meta::Answer<meta::Attr> done) override;
-  void punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
+  void punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
              meta::Answer<meta::Attr> done) override;
 
-  void hold(meta::Ino ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
-  void release(meta::Ino ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void hold(meta::InodeRef ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
+  void release(meta::InodeRef ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
   void end_session(meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
 
   void statfs(Deadline deadline, Executor executor, meta::Answer<meta::StatFs> done) override;

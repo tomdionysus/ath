@@ -20,6 +20,9 @@
 // - C.8: past the in-flight bound a request answers EAGAIN at once.
 // - Files: create, write, read, flush and release through the mount; a handle refuses an access it
 //   was not opened for (EBADF); fallocate punches, zeroes and refuses a reservation (EOPNOTSUPP).
+// - Decision 52: an entry carries its file's generation, and a request on the inode names it; once
+//   another file stands under the number, getattr, setattr and a handle's commit answer ESTALE and
+//   leave the other file as it was, and a fresh lookup names the new file.
 // - Every request is answered exactly once.
 
 #include "ath/mount/mount.h"
@@ -478,6 +481,43 @@ TEST_F(MountTest, ASymlinkReadsBackItsTarget) {  // N.4, K.6
   const auto target = ask([&](auto r) { mount.readlink(made_link->attributes.ino, r); });
   ASSERT_EQ(target->kind, Kind::link_target);
   EXPECT_EQ(target->target, "target/path");
+}
+
+TEST_F(MountTest, AnEntryCarriesItsFilesGeneration) {  // decision 52
+  const auto entry = ask([&](auto r) { mount.make(root_ino, "f", meta::NewNode{meta::Type::regular, 0644, 0, {}}, alice, r); });
+  ASSERT_EQ(entry->kind, Kind::entry);
+  EXPECT_EQ(entry->attributes.generation, meta::Namespace::generation);
+  const meta::Ino ino = entry->attributes.ino;
+  metadata.rebirth(ino);
+  const auto found = ask([&](auto r) { mount.lookup(root_ino, "f", r); });
+  ASSERT_EQ(found->kind, Kind::entry);
+  EXPECT_EQ(found->attributes.generation, meta::Namespace::generation + 1);
+  // The kernel's entry now names the file under the number.
+  const auto attr = ask([&](auto r) { mount.getattr(ino, r); });
+  EXPECT_EQ(attr->kind, Kind::attr);
+}
+
+TEST_F(MountTest, AFileBornUnderTheNumberSinceAnswersEstale) {  // decision 52
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  ASSERT_EQ(created->kind, Kind::create);
+  const meta::Ino ino = created->attributes.ino;
+  const fs::Handle handle = created->handle;
+  // Another file now stands under the number, as after a renumbering at a merge.
+  metadata.rebirth(ino);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->errnum, ESTALE);
+  meta::SetAttr chmod;
+  chmod.mode = 0600;
+  EXPECT_EQ(ask([&](auto r) { mount.setattr(ino, chmod, alice, r); })->errnum, ESTALE);
+  // The write is buffered; its commit names the file the handle was opened on.
+  ask([&](auto r) { mount.write(handle, 0, text("hello"), r); });
+  EXPECT_EQ(ask([&](auto r) { mount.flush(handle, r); })->errnum, ESTALE);
+  EXPECT_EQ(ask([&](auto r) { mount.read(handle, 0, 10, r); })->errnum, ESTALE);
+  // The other file is as it was.
+  const auto other = metadata.space().getattr(ino);
+  ASSERT_TRUE(other.ok());
+  EXPECT_EQ(other.value.mode & 07777, 0644u);
+  EXPECT_EQ(other.value.size, 0u);
+  ask([&](auto r) { mount.release(handle, r); });
 }
 
 }  // namespace

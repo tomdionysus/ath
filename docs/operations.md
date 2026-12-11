@@ -236,6 +236,11 @@ P.1 and P.5, and these additions.
   it. Two files a merge finds under one number with different births both stand: the later born moves, with its
   entries, extents and conflicts, to a number derived from its number and birth under the same prefix, the same on
   every node that merges.
+  A file's generation is derived from its birth and is never 0; every inode a request names carries the generation
+  the caller was given (in the kernel's entry, or at the open), and the engine refuses one of another generation
+  stale, at the commit. A handle or a kernel entry on the number the later born left therefore gets `ESTALE` (C.6),
+  and what it had buffered is dropped, never written to the file born there; a fresh lookup finds the file under its
+  new number. The agreed engine never reuses a number, and every inode there has generation 1.
 - **M.19** atime always equals mtime; a read never commits a change, and T.6 does not apply.
 - **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
   request.

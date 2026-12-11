@@ -103,6 +103,7 @@ const Namespace::Node* Namespace::find(Ino ino) const {
 
 Attr Namespace::attr_of(const Node& node) const {
   Attr attr = node.attr;
+  attr.generation = generation;
   switch (attr.type) {
     case Type::directory:
       attr.nlink = node.links == 0 ? 0 : 2 + node.subdirs;

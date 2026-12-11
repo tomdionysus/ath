@@ -70,6 +70,7 @@ Edit::Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::T
 Attr Edit::attr_of(const FileRecord& record) {
   Attr attr;
   attr.ino = record.ino;
+  attr.generation = generation_of(record.born);
   attr.type = record.type;
   attr.mode = record.mode;
   attr.uid = record.uid;
@@ -107,11 +108,13 @@ std::optional<Item> Edit::item(const std::string& key, bool with_children) const
   return _tree.lookup(*_root, key, _store, with_children);
 }
 
-std::optional<FileRecord> Edit::record(Ino ino) const {
-  auto found = item(file_key(ino), true);
+std::optional<FileRecord> Edit::record(meta::InodeRef ref) const {
+  auto found = item(file_key(ref.ino), true);
   if (!found) return std::nullopt;
   auto* file = std::get_if<FileRecord>(&*found);
   if (file == nullptr) throw dannan::net::DecodeError("merged edit: a file key holding something else");
+  // Another file under the number (decision 52): the one named has gone from it.
+  if (!ref.names(generation_of(file->born))) return std::nullopt;
   return std::move(*file);
 }
 
@@ -136,7 +139,7 @@ std::vector<std::string> Edit::keys_with_prefix(const std::string& prefix) const
   return {keys.begin(), keys.end()};
 }
 
-Error Edit::directory(Ino ino) const {
+Error Edit::directory(meta::InodeRef ino) const {
   const auto dir = record(ino);
   if (!dir) return Error::stale;
   if (dir->type != Type::directory) return Error::not_directory;
@@ -157,14 +160,15 @@ bool Edit::within(Ino ancestor, Ino dir) const {
   return false;
 }
 
-Reply<Attr> Edit::getattr(Ino ino) const {
+Reply<Attr> Edit::getattr(meta::InodeRef ino) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   return Reply<Attr>::success(attr_of(*node));
 }
 
-Reply<Attr> Edit::lookup(Ino parent, const std::string& name) const {
-  if (const Error e = directory(parent); e != Error::none) return refuse(e);
+Reply<Attr> Edit::lookup(meta::InodeRef parent_ref, const std::string& name) const {
+  const Ino parent = parent_ref.ino;
+  if (const Error e = directory(parent_ref); e != Error::none) return refuse(e);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
   const auto ino = named(parent, name);
   if (!ino) return refuse(Error::no_entry);
@@ -173,8 +177,9 @@ Reply<Attr> Edit::lookup(Ino parent, const std::string& name) const {
   return Reply<Attr>::success(attr_of(*node));
 }
 
-Reply<meta::DirPage> Edit::readdir(Ino dir_ino, uint64_t after, size_t max) const {
-  const auto dir = record(dir_ino);
+Reply<meta::DirPage> Edit::readdir(meta::InodeRef dir_ino_ref, uint64_t after, size_t max) const {
+  const Ino dir_ino = dir_ino_ref.ino;
+  const auto dir = record(dir_ino_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
   if (max == 0) return refuse(Error::invalid);
@@ -231,14 +236,14 @@ Reply<meta::DirPage> Edit::readdir(Ino dir_ino, uint64_t after, size_t max) cons
   return Reply<meta::DirPage>::success(std::move(page));
 }
 
-Reply<std::string> Edit::readlink(Ino ino) const {
+Reply<std::string> Edit::readlink(meta::InodeRef ino) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (node->type != Type::symlink) return refuse(Error::invalid);
   return Reply<std::string>::success(node->target);
 }
 
-Reply<Bytes> Edit::getxattr(Ino ino, const std::string& name, const meta::Caller& caller) const {
+Reply<Bytes> Edit::getxattr(meta::InodeRef ino, const std::string& name, const meta::Caller& caller) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e == Error::not_permitted ? Error::no_data : e);
@@ -247,7 +252,7 @@ Reply<Bytes> Edit::getxattr(Ino ino, const std::string& name, const meta::Caller
   return Reply<Bytes>::success(it->second);
 }
 
-Reply<std::vector<std::string>> Edit::listxattr(Ino ino, const meta::Caller& caller) const {
+Reply<std::vector<std::string>> Edit::listxattr(meta::InodeRef ino, const meta::Caller& caller) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   std::vector<std::string> names;
@@ -257,8 +262,9 @@ Reply<std::vector<std::string>> Edit::listxattr(Ino ino, const meta::Caller& cal
   return Reply<std::vector<std::string>>::success(std::move(names));
 }
 
-Reply<data::ExtentRange> Edit::extents(Ino ino, uint64_t offset, uint64_t length) const {
-  const auto node = record(ino);
+Reply<data::ExtentRange> Edit::extents(meta::InodeRef ino_ref, uint64_t offset, uint64_t length) const {
+  const Ino ino = ino_ref.ino;
+  const auto node = record(ino_ref);
   if (!node) return refuse(Error::stale);
   if (node->type == Type::directory) return refuse(Error::is_directory);
   if (node->type != Type::regular) return refuse(Error::invalid);
@@ -445,8 +451,9 @@ Reply<Volume> Edit::volume() const {
   return Reply<Volume>::success(*volume);
 }
 
-Reply<Attr> Edit::make(Ino parent, const std::string& name, const meta::NewNode& made, const meta::Caller& caller) {
-  const auto dir = record(parent);
+Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const meta::NewNode& made, const meta::Caller& caller) {
+  const Ino parent = parent_ref.ino;
+  const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
@@ -484,7 +491,7 @@ Reply<Attr> Edit::make(Ino parent, const std::string& name, const meta::NewNode&
   return Reply<Attr>::success(attr_of(node));
 }
 
-Reply<Attr> Edit::link(Ino ino, Ino parent, const std::string& name, const meta::Caller&) {
+Reply<Attr> Edit::link(meta::InodeRef ino, meta::InodeRef parent, const std::string& name, const meta::Caller&) {
   if (!record(ino)) return refuse(Error::stale);
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
@@ -492,8 +499,9 @@ Reply<Attr> Edit::link(Ino ino, Ino parent, const std::string& name, const meta:
   return refuse(Error::not_permitted);
 }
 
-Reply<> Edit::unlink(Ino parent, const std::string& name, const meta::Caller& caller) {
-  const auto dir = record(parent);
+Reply<> Edit::unlink(meta::InodeRef parent_ref, const std::string& name, const meta::Caller& caller) {
+  const Ino parent = parent_ref.ino;
+  const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
@@ -508,8 +516,9 @@ Reply<> Edit::unlink(Ino parent, const std::string& name, const meta::Caller& ca
   return Reply<>::success();
 }
 
-Reply<> Edit::rmdir(Ino parent, const std::string& name, const meta::Caller& caller) {
-  const auto dir = record(parent);
+Reply<> Edit::rmdir(meta::InodeRef parent_ref, const std::string& name, const meta::Caller& caller) {
+  const Ino parent = parent_ref.ino;
+  const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
@@ -525,13 +534,16 @@ Reply<> Edit::rmdir(Ino parent, const std::string& name, const meta::Caller& cal
   return Reply<>::success();
 }
 
-Reply<> Edit::rename(Ino parent, const std::string& name, Ino new_parent, const std::string& new_name, meta::RenameFlag flag, const meta::Caller& caller) {
+Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::InodeRef new_parent_ref, const std::string& new_name, meta::RenameFlag flag,
+                     const meta::Caller& caller) {
+  const Ino parent = parent_ref.ino;
+  const Ino new_parent = new_parent_ref.ino;
   using meta::RenameFlag;
   if (flag == RenameFlag::whiteout) return refuse(Error::invalid);
-  const auto from = record(parent);
+  const auto from = record(parent_ref);
   if (!from) return refuse(Error::stale);
   if (from->type != Type::directory) return refuse(Error::not_directory);
-  const auto to = record(new_parent);
+  const auto to = record(new_parent_ref);
   if (!to) return refuse(Error::stale);
   if (to->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
@@ -623,7 +635,7 @@ Reply<> Edit::rename(Ino parent, const std::string& name, Ino new_parent, const 
   return Reply<>::success();
 }
 
-Reply<Attr> Edit::setattr(Ino ino, const meta::SetAttr& set, const meta::Caller& caller) {
+Reply<Attr> Edit::setattr(meta::InodeRef ino, const meta::SetAttr& set, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   Attr attr = attr_of(*node);
@@ -645,7 +657,7 @@ Reply<Attr> Edit::setattr(Ino ino, const meta::SetAttr& set, const meta::Caller&
   return Reply<Attr>::success(attr_of(*node));
 }
 
-Reply<> Edit::setxattr(Ino ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller) {
+Reply<> Edit::setxattr(meta::InodeRef ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
@@ -665,7 +677,7 @@ Reply<> Edit::setxattr(Ino ino, const std::string& name, const Bytes& value, met
   return Reply<>::success();
 }
 
-Reply<> Edit::removexattr(Ino ino, const std::string& name, const meta::Caller& caller) {
+Reply<> Edit::removexattr(meta::InodeRef ino, const std::string& name, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
@@ -676,7 +688,7 @@ Reply<> Edit::removexattr(Ino ino, const std::string& name, const meta::Caller& 
   return Reply<>::success();
 }
 
-Reply<Attr> Edit::write(Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const meta::Caller& caller) {
+Reply<Attr> Edit::write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (node->type == Type::directory) return refuse(Error::is_directory);
@@ -697,7 +709,7 @@ Reply<Attr> Edit::write(Ino ino, uint64_t offset, const data::PieceRef& piece, u
   return Reply<Attr>::success(attr_of(*node));
 }
 
-Reply<Attr> Edit::punch(Ino ino, uint64_t offset, uint64_t length, const meta::Caller&) {
+Reply<Attr> Edit::punch(meta::InodeRef ino, uint64_t offset, uint64_t length, const meta::Caller&) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (node->type == Type::directory) return refuse(Error::is_directory);

@@ -14,6 +14,9 @@
 // - a file is numbered by the node's prefix and a drawn counter, drawn again past a number held, 0
 //   or the top kept clear, and bounded; a node without a prefix makes no file (decisions 29, 50);
 // - a made file's birth is its make's stamp and never moves (decision 51);
+// - decision 52: a file's generation is its birth, mixed, never 0, and kept across its changes; a
+//   ref naming another generation is refused stale by every operation and changes nothing, and one
+//   naming 0 or the file's own generation is decided as a bare number is;
 // - a listing's cookie is the inode number and 2, so it survives changes to the directory (L.1);
 // - the name stamp moves on make and rename, the content stamp on make and on the file's own
 //   changes, and a directory's entries leave its stamps alone (decision 21);
@@ -531,6 +534,64 @@ TEST_F(MergedEditTest, SetattrDecidesByT2ToT5) {
   Edit nothing = edit();
   EXPECT_TRUE(nothing.setattr(f.ino, meta::SetAttr{}, owner).ok());
   EXPECT_TRUE(nothing.changes().empty());
+}
+
+TEST_F(MergedEditTest, AFilesGenerationIsItsBirthAndStays) {  // decision 52
+  const Attr f = make(root_ino, "f", regular(), owner);
+  const Attr g = make(root_ino, "g", regular(), owner);
+  EXPECT_NE(f.generation, 0u);
+  EXPECT_EQ(f.generation, generation_of(record(f.ino).born));
+  EXPECT_NE(f.generation, g.generation);
+  EXPECT_EQ(edit().lookup(root_ino, "f").value.generation, f.generation);
+  const auto chmod = run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); });
+  EXPECT_EQ(chmod.value.generation, f.generation);
+  EXPECT_TRUE(run([&](Edit& e) { return e.write(f.ino, 0, piece(1, 10), 0, 10, owner); }).ok());
+  EXPECT_EQ(attr(f.ino).generation, f.generation);
+  // 0 names any file; the file's own generation names it.
+  EXPECT_TRUE(edit().getattr(meta::InodeRef{f.ino, 0}).ok());
+  EXPECT_TRUE(edit().getattr(meta::InodeRef{f.ino, f.generation}).ok());
+  EXPECT_EQ(edit().getattr(root_ino).value.generation, generation_of(record(root_ino).born));
+}
+
+TEST_F(MergedEditTest, ARefOfAnotherGenerationIsStaleAndChangesNothing) {  // decision 52
+  const Attr d = make(root_ino, "d", directory(), owner);
+  const Attr f = make(d.ino, "f", regular(), owner);
+  const Attr l = make(d.ino, "l", NewNode{Type::symlink, 0777, 0, "f"}, owner);
+  ASSERT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user.a", Bytes{1}, meta::XattrFlag::create, owner); }).ok());
+  const meta::InodeRef old_d{d.ino, d.generation ^ (uint64_t{1} << 63)};
+  const meta::InodeRef old_f{f.ino, f.generation ^ (uint64_t{1} << 63)};
+  const meta::InodeRef old_l{l.ino, l.generation ^ (uint64_t{1} << 63)};
+  const auto before = root;
+  auto refused = [&](auto operation) {
+    Edit change = edit();
+    const Error error = operation(change).error;
+    EXPECT_TRUE(change.changes().empty()) << "a refused change changed something";
+    return error;
+  };
+  EXPECT_EQ(refused([&](Edit& e) { return e.getattr(old_f); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.readlink(old_l); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.setattr(old_f, set_mode(0600), owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.setattr(old_f, set_size(0), owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.getxattr(old_f, "user.a", owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.listxattr(old_f, owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.setxattr(old_f, "user.b", Bytes{1}, meta::XattrFlag::either, owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.removexattr(old_f, "user.a", owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.extents(old_f, 0, 0); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.write(old_f, 0, piece(1, 10), 0, 10, owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.punch(old_f, 0, 10, owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.lookup(old_d, "f"); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.readdir(old_d, 2, 10); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.make(old_d, "g", regular(), owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.unlink(old_d, "f", owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.rmdir(old_d, "f", owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.rename(old_d, "f", root_ino, "f2", RenameFlag::none, owner); }), Error::stale);
+  EXPECT_EQ(refused([&](Edit& e) { return e.rename(d.ino, "f", old_d, "f2", RenameFlag::none, owner); }), Error::stale);
+  EXPECT_EQ(root, before);
+  EXPECT_EQ(attr(f.ino).mode, 0644u);
+  EXPECT_EQ(edit().lookup(d.ino, "f").value.ino, f.ino);
+  // The right generation is decided as the bare number is.
+  EXPECT_TRUE(run([&](Edit& e) { return e.setattr(meta::InodeRef{f.ino, f.generation}, set_mode(0600), owner); }).ok());
+  EXPECT_EQ(attr(f.ino).mode, 0600u);
 }
 
 TEST_F(MergedEditTest, ExtendedAttributesByX1ToX5) {

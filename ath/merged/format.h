@@ -113,6 +113,24 @@ struct Stamp {
   auto operator<=>(const Stamp&) const = default;
 };
 
+// A fixed 64-bit mixer (splitmix64's finaliser), alike on every node: what a moved file's number
+// (decision 51) and a file's generation (decision 52) are derived from.
+constexpr uint64_t mix(uint64_t x) noexcept {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+// A file's generation (decision 52): its birth, mixed; never 0, which names any file.
+inline meta::Generation generation_of(const Stamp& born) noexcept {
+  uint64_t h = mix(static_cast<uint64_t>(born.time));
+  for (const uint8_t byte : born.node.bytes) h = mix(h ^ byte);
+  for (const uint8_t byte : born.dot.author.bytes) h = mix(h ^ byte);
+  h = mix(h ^ born.dot.sequence);
+  return h == 0 ? 1 : h;
+}
+
 // One file, keyed by its inode number. The root has parent 0 and no name.
 struct FileRecord {
   Ino ino = 0;

@@ -155,8 +155,8 @@ struct stat stat_of(const meta::Attr& attr) noexcept {
 fuse_entry_param entry_of(const meta::Attr& attr) noexcept {
   fuse_entry_param entry{};
   entry.ino = attr.ino;
-  // Inode numbers are never reused (C.2).
-  entry.generation = 1;
+  // The file under the number (decision 52): a file renumbered onto it at a merge has another.
+  entry.generation = attr.generation;
   entry.attr = stat_of(attr);
   entry.attr_timeout = 0;
   entry.entry_timeout = 0;

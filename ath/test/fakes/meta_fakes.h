@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <initializer_list>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -43,65 +45,69 @@ class MetadataFake final : public meta::Metadata {
  public:
   MetadataFake(const dannan::contract::WallClock& wall, meta::Namespace::Root root) : _space(wall, root) {}
 
-  void getattr(meta::Ino ino, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.getattr(ino); });
+  void getattr(meta::InodeRef ino, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.getattr(ino.ino); }); });
   }
-  void lookup(meta::Ino parent, std::string name, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.lookup(parent, name); });
+  void lookup(meta::InodeRef parent, std::string name, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({parent}, [&] { return _space.lookup(parent.ino, name); }); });
   }
-  void readdir(meta::Ino dir, uint64_t after, size_t max, Deadline, Executor executor, meta::Answer<meta::DirPage> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.readdir(dir, after, max); });
+  void readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline, Executor executor, meta::Answer<meta::DirPage> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({dir}, [&] { return _space.readdir(dir.ino, after, max); }); });
   }
-  void readlink(meta::Ino ino, Deadline, Executor executor, meta::Answer<std::string> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.readlink(ino); });
+  void readlink(meta::InodeRef ino, Deadline, Executor executor, meta::Answer<std::string> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.readlink(ino.ino); }); });
   }
-  void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.make(parent, name, node, caller); });
+  void make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline, Executor executor,
+            meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({parent}, [&] { return _space.make(parent.ino, name, node, caller); }); });
   }
-  void link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.link(ino, parent, name, caller); });
+  void link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline, Executor executor,
+            meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino, parent}, [&] { return _space.link(ino.ino, parent.ino, name, caller); }); });
   }
-  void unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.unlink(parent, name, caller); });
+  void unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({parent}, [&] { return _space.unlink(parent.ino, name, caller); }); });
   }
-  void rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.rmdir(parent, name, caller); });
+  void rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({parent}, [&] { return _space.rmdir(parent.ino, name, caller); }); });
   }
-  void rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, Deadline,
+  void rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, Deadline,
               Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.rename(parent, name, new_parent, new_name, flag, caller); });
+    run(std::move(executor), std::move(done),
+        [&] { return checked({parent, new_parent}, [&] { return _space.rename(parent.ino, name, new_parent.ino, new_name, flag, caller); }); });
   }
-  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.setattr(ino, set, caller); });
+  void setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.setattr(ino.ino, set, caller); }); });
   }
-  void getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Bytes> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.getxattr(ino, name, caller); });
+  void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Bytes> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.getxattr(ino.ino, name, caller); }); });
   }
-  void listxattr(meta::Ino ino, meta::Caller caller, Deadline, Executor executor, meta::Answer<std::vector<std::string>> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.listxattr(ino, caller); });
+  void listxattr(meta::InodeRef ino, meta::Caller caller, Deadline, Executor executor, meta::Answer<std::vector<std::string>> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.listxattr(ino.ino, caller); }); });
   }
-  void setxattr(meta::Ino ino, std::string name, meta::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline, Executor executor,
+  void setxattr(meta::InodeRef ino, std::string name, meta::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline, Executor executor,
                 meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.setxattr(ino, name, value, flag, caller); });
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.setxattr(ino.ino, name, value, flag, caller); }); });
   }
-  void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.removexattr(ino, name, caller); });
+  void removexattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.removexattr(ino.ino, name, caller); }); });
   }
-  void extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline, Executor executor, meta::Answer<data::ExtentRange> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.extents(ino, offset, length); });
+  void extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline, Executor executor, meta::Answer<data::ExtentRange> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.extents(ino.ino, offset, length); }); });
   }
-  void write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline, Executor executor,
-             meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.write(ino, offset, piece, piece_offset, length, caller); });
+  void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline,
+             Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done),
+        [&] { return checked({ino}, [&] { return _space.write(ino.ino, offset, piece, piece_offset, length, caller); }); });
   }
-  void punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.punch(ino, offset, length, caller); });
+  void punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.punch(ino.ino, offset, length, caller); }); });
   }
-  void hold(meta::Ino ino, meta::SessionId session, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.hold(ino, session); });
+  void hold(meta::InodeRef ino, meta::SessionId session, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.hold(ino.ino, session); }); });
   }
-  void release(meta::Ino ino, meta::SessionId session, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    run(std::move(executor), std::move(done), [&] { return _space.release(ino, session); });
+  void release(meta::InodeRef ino, meta::SessionId session, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.release(ino.ino, session); }); });
   }
   void end_session(meta::SessionId session, Deadline, Executor executor, meta::Answer<Nothing> done) override {
     run(std::move(executor), std::move(done), [&] { return _space.end_session(session); });
@@ -126,6 +132,9 @@ class MetadataFake final : public meta::Metadata {
   }
   size_t held() const { return _held.size(); }
   const meta::Namespace& space() const { return _space; }
+  // Another file now stands under `ino`, as after a renumbering at a merge (decision 51): its
+  // answers carry a new generation and a ref of the old one is stale.
+  void rebirth(meta::Ino ino) { _reborn[ino] = generation(ino) + 1; }
 
   int calls = 0;
 
@@ -148,7 +157,29 @@ class MetadataFake final : public meta::Metadata {
     boost::asio::post(executor, std::move(deliver));
   }
 
+  meta::Generation generation(meta::Ino ino) const {
+    const auto it = _reborn.find(ino);
+    return it == _reborn.end() ? meta::Namespace::generation : it->second;
+  }
+  void restamp(meta::Attr& attr) const { attr.generation = generation(attr.ino); }
+  void restamp(meta::DirPage& page) const {
+    for (auto& entry : page.entries) restamp(entry.attr);
+  }
+  template <typename T>
+  void restamp(T&) const {}
+  // Stale when a ref names another generation than its inode's (decision 52), else `op`'s answer.
+  template <typename Op>
+  auto checked(std::initializer_list<meta::InodeRef> refs, Op op) -> decltype(op()) {
+    for (const meta::InodeRef& ref : refs) {
+      if (!ref.names(generation(ref.ino))) return meta::refuse(meta::Error::stale);
+    }
+    auto reply = op();
+    restamp(reply.value);
+    return reply;
+  }
+
   meta::Namespace _space;
+  std::map<meta::Ino, meta::Generation> _reborn;
   dannan::contract::Fault _failure = dannan::contract::Fault::none;
   int _failures = 0;
   bool _holding = false;

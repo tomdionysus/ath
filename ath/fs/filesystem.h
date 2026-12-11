@@ -93,37 +93,37 @@ class Filesystem {
 
   // The namespace, as the engine decides it (ath/meta/ports.h). getattr gives a size that counts
   // what this session has buffered.
-  void getattr(meta::Ino ino, Deadline deadline, Executor executor, Answer<meta::Attr> done);
-  void lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done);
-  void readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done);
-  void readlink(meta::Ino ino, Deadline deadline, Executor executor, Answer<std::string> done);
-  void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
-  void link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
-  void unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
-  void rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
-  void rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, Deadline deadline,
-              Executor executor, Answer<Nothing> done);
-  void getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done);
-  void listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done);
-  void setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
+  void getattr(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void lookup(meta::InodeRef parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done);
+  void readlink(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<std::string> done);
+  void make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
+              Deadline deadline, Executor executor, Answer<Nothing> done);
+  void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done);
+  void listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done);
+  void setxattr(meta::InodeRef ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
                 Answer<Nothing> done);
-  void removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void removexattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
   void statfs(Deadline deadline, Executor executor, Answer<meta::StatFs> done);
 
   // The session holds an inode while the kernel knows it (N.1, N.3, K.9): the mount holds it when its
   // lookup count leaves 0 and lets it go when the count returns to 0. Holds count, apart from open's.
-  void hold(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done);
-  void let_go(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void hold(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<Nothing> done);
+  void let_go(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<Nothing> done);
 
   // T.2 to T.5. A size flushes the file first, then drops what is buffered past it, then commits
   // (D.7, D.8).
-  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
   // fallocate's punch (D.9): flushes the file, drops what is buffered in the range, then commits.
-  void punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  void punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
 
   // Opens a regular file (is_directory for a directory, invalid for any other type), holding its
   // inode for the session (K.9) until release(); with truncate, then sets its size to 0.
-  void open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done);
+  void open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done);
   // Up to `length` bytes (at most io_max) from `offset`, fewer at the end of the file; holes read as
   // zeros (D.2, D.3).
   void read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done);
@@ -146,6 +146,9 @@ class Filesystem {
 
   struct Open {
     meta::Ino ino = 0;
+    // The file's generation when it was opened (decision 52): a file born since under the number is
+    // not this one, and every call made through the handle names it.
+    meta::Generation generation = 0;
     OpenFlags flags;
     meta::Caller caller;
   };
@@ -166,6 +169,9 @@ class Filesystem {
     // Answered when the flush after it ends: they asked after it took its bytes.
     std::vector<std::pair<Due, Answer<Nothing>>> next;
     size_t handles = 0;
+    // The generation of the file the first open found; a commit names it, so bytes written to a file
+    // that has left the number are refused stale rather than landing on the file born there.
+    meta::Generation generation = 0;
     // The flush under way, while busy.
     std::shared_ptr<Round> current;
   };
@@ -187,7 +193,7 @@ class Filesystem {
   void place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done);
   void read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
                     Executor executor, Answer<data::Bytes> done);
-  void size_change(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
+  void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
 
   meta::Metadata& _metadata;
   data::PieceStore& _pieces;

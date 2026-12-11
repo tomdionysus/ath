@@ -36,6 +36,24 @@ namespace ath::meta {
 using data::Bytes;
 using Ino = uint64_t;
 using SessionId = uint64_t;
+// Which file an inode number names: a number may later name another file (a renumbering at the
+// merged engine's merge, decision 51), whose generation differs. An engine never gives a file 0.
+using Generation = uint64_t;
+
+// An inode as a caller names it (decision 52): its number, and the generation it was given, or 0
+// for a caller holding none, which accepts any. An engine refuses a ref whose generation is not the
+// file's with stale, deciding it with the change it asks for. Made from a bare number.
+struct InodeRef {
+  Ino ino = 0;
+  Generation generation = 0;
+
+  constexpr InodeRef() noexcept = default;
+  constexpr InodeRef(Ino number, Generation expected = 0) noexcept : ino(number), generation(expected) {}  // NOLINT(google-explicit-constructor)
+
+  // Whether a file of generation `file` is the one named.
+  constexpr bool names(Generation file) const noexcept { return generation == 0 || generation == file; }
+  bool operator==(const InodeRef&) const = default;
+};
 
 // The root directory's inode number; numbers are never reused (C.2).
 inline constexpr Ino root_ino = 1;
@@ -96,6 +114,7 @@ enum class Type : uint8_t { regular = 1, directory, symlink, fifo, socket, char_
 // Times are nanoseconds since the Unix epoch (C.3), signed, so a time before 1970 is kept.
 struct Attr {
   Ino ino = 0;
+  Generation generation = 0;
   Type type = Type::regular;
   uint32_t mode = 0;
   uint32_t uid = 0;
@@ -208,7 +227,7 @@ using Answer = dannan::contract::Done<dannan::contract::Outcome<Reply<T>>>;
 // A filesystem's metadata. Every member is thread-safe, waits on the engine (its agreement or its
 // spool) and on nothing else, and posts its answer to the executor given, never inline, by the
 // deadline. A change is committed when it is answered (A.5; M.1 in the merged engine). An inode
-// the filesystem no longer has is refused with stale (C.6).
+// the filesystem no longer has, or a ref of another generation, is refused with stale (C.6).
 class Metadata {
  public:
   using Deadline = dannan::contract::Deadline;
@@ -217,49 +236,50 @@ class Metadata {
 
   virtual ~Metadata() = default;
 
-  virtual void getattr(Ino ino, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void getattr(InodeRef ino, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
   // N.1, N.2. The lookup count is the mount's; a held inode is hold()'s.
-  virtual void lookup(Ino parent, std::string name, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void lookup(InodeRef parent, std::string name, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
   // Up to `max` entries (at most readdir_page_max) after the entry whose cookie is `after`; 0
   // starts the listing.
-  virtual void readdir(Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<DirPage> done) = 0;
+  virtual void readdir(InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<DirPage> done) = 0;
   // N.4.
-  virtual void readlink(Ino ino, Deadline deadline, Executor executor, Answer<std::string> done) = 0;
+  virtual void readlink(InodeRef ino, Deadline deadline, Executor executor, Answer<std::string> done) = 0;
 
   // create, mknod, mkdir, symlink: K.1, K.2, K.4 to K.6.
-  virtual void make(Ino parent, std::string name, NewNode node, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void make(InodeRef parent, std::string name, NewNode node, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
   // K.7.
-  virtual void link(Ino ino, Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void link(InodeRef ino, InodeRef parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
   // K.8, K.9.
-  virtual void unlink(Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void unlink(InodeRef parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   // K.10.
-  virtual void rmdir(Ino parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void rmdir(InodeRef parent, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   // R.1 to R.9.
-  virtual void rename(Ino parent, std::string name, Ino new_parent, std::string new_name, RenameFlag flag, Caller caller, Deadline deadline, Executor executor,
-                      Answer<Nothing> done) = 0;
+  virtual void rename(InodeRef parent, std::string name, InodeRef new_parent, std::string new_name, RenameFlag flag, Caller caller, Deadline deadline,
+                      Executor executor, Answer<Nothing> done) = 0;
   // T.2 to T.5.
-  virtual void setattr(Ino ino, SetAttr set, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void setattr(InodeRef ino, SetAttr set, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
 
   // X.1 to X.5. The mount answers a size-0 or too-small buffer (X.4) from the value.
-  virtual void getxattr(Ino ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Bytes> done) = 0;
-  virtual void listxattr(Ino ino, Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) = 0;
-  virtual void setxattr(Ino ino, std::string name, Bytes value, XattrFlag flag, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
-  virtual void removexattr(Ino ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void getxattr(InodeRef ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Bytes> done) = 0;
+  virtual void listxattr(InodeRef ino, Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) = 0;
+  virtual void setxattr(InodeRef ino, std::string name, Bytes value, XattrFlag flag, Caller caller, Deadline deadline, Executor executor,
+                        Answer<Nothing> done) = 0;
+  virtual void removexattr(InodeRef ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
 
   // A regular file's size and its extents over [offset, offset + length), the length cut to
   // extents_range_max: a read's plan, in one snapshot however many extents the range holds.
-  virtual void extents(Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::ExtentRange> done) = 0;
+  virtual void extents(InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::ExtentRange> done) = 0;
   // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
-  virtual void write(Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
+  virtual void write(InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
                      Executor executor, Answer<Attr> done) = 0;
   // fallocate's punch (D.9): the range reads as zeros; the size is kept.
-  virtual void punch(Ino ino, uint64_t offset, uint64_t length, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  virtual void punch(InodeRef ino, uint64_t offset, uint64_t length, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
 
   // A session holds an inode while it has it open or looked up, so its last name may go and it keeps
   // working (K.9). Holds of one session on one inode count.
-  virtual void hold(Ino ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void hold(InodeRef ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   // One hold less; invalid when the session holds none. An inode with no names and no holds is freed.
-  virtual void release(Ino ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
+  virtual void release(InodeRef ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   // Every hold of the session goes, as when it ends.
   virtual void end_session(SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
 

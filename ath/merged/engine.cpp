@@ -142,27 +142,27 @@ void Engine::settle(meta::Ino ino) {
   if (!_holds.contains(ino)) _kept.erase(ino);
 }
 
-void Engine::getattr(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::getattr(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done),
-                  [this, ino] { return on_inode<meta::Attr>(ino, false, [&](Edit& e) { return e.getattr(ino); }); });
+                  [this, ino] { return on_inode<meta::Attr>(ino.ino, false, [&](Edit& e) { return e.getattr(ino); }); });
 }
 
-void Engine::lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::lookup(meta::InodeRef parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done),
                   [this, parent, name = std::move(name)] { return read<meta::Attr>([&](Edit& e) { return e.lookup(parent, name); }); });
 }
 
-void Engine::readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, meta::Answer<meta::DirPage> done) {
+void Engine::readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, meta::Answer<meta::DirPage> done) {
   run<meta::DirPage>(deadline, std::move(executor), std::move(done),
                      [this, dir, after, max] { return read<meta::DirPage>([&](Edit& e) { return e.readdir(dir, after, max); }); });
 }
 
-void Engine::readlink(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<std::string> done) {
+void Engine::readlink(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<std::string> done) {
   run<std::string>(deadline, std::move(executor), std::move(done),
-                   [this, ino] { return on_inode<std::string>(ino, false, [&](Edit& e) { return e.readlink(ino); }); });
+                   [this, ino] { return on_inode<std::string>(ino.ino, false, [&](Edit& e) { return e.readlink(ino); }); });
 }
 
-void Engine::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
+void Engine::make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
                   meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, parent, name = std::move(name), node = std::move(node), caller = std::move(caller)] {
     join();
@@ -170,25 +170,26 @@ void Engine::make(meta::Ino parent, std::string name, meta::NewNode node, meta::
   });
 }
 
-void Engine::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor,
+                  meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, ino, parent, name = std::move(name), caller = std::move(caller)] {
     return change<meta::Attr>([&](Edit& e) { return e.link(ino, parent, name, caller); });
   });
 }
 
-void Engine::unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+void Engine::unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, parent, name = std::move(name), caller = std::move(caller)] {
     return change<Nothing>([&](Edit& e) { return e.unlink(parent, name, caller); });
   });
 }
 
-void Engine::rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+void Engine::rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, parent, name = std::move(name), caller = std::move(caller)] {
     return change<Nothing>([&](Edit& e) { return e.rmdir(parent, name, caller); });
   });
 }
 
-void Engine::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
+void Engine::rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
                     Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done),
                [this, parent, name = std::move(name), new_parent, new_name = std::move(new_name), flag, caller = std::move(caller)] {
@@ -196,89 +197,90 @@ void Engine::rename(meta::Ino parent, std::string name, meta::Ino new_parent, st
                });
 }
 
-void Engine::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, ino, set = std::move(set), caller = std::move(caller)] {
-    return on_inode<meta::Attr>(ino, true, [&](Edit& e) { return e.setattr(ino, set, caller); });
+    return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.setattr(ino, set, caller); });
   });
 }
 
-void Engine::getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Bytes> done) {
+void Engine::getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Bytes> done) {
   run<Bytes>(deadline, std::move(executor), std::move(done), [this, ino, name = std::move(name), caller = std::move(caller)] {
-    return on_inode<Bytes>(ino, false, [&](Edit& e) { return e.getxattr(ino, name, caller); });
+    return on_inode<Bytes>(ino.ino, false, [&](Edit& e) { return e.getxattr(ino, name, caller); });
   });
 }
 
-void Engine::listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<std::vector<std::string>> done) {
+void Engine::listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<std::vector<std::string>> done) {
   run<std::vector<std::string>>(deadline, std::move(executor), std::move(done), [this, ino, caller = std::move(caller)] {
-    return on_inode<std::vector<std::string>>(ino, false, [&](Edit& e) { return e.listxattr(ino, caller); });
+    return on_inode<std::vector<std::string>>(ino.ino, false, [&](Edit& e) { return e.listxattr(ino, caller); });
   });
 }
 
-void Engine::setxattr(meta::Ino ino, std::string name, Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
+void Engine::setxattr(meta::InodeRef ino, std::string name, Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
                       meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, ino, name = std::move(name), value = std::move(value), flag, caller = std::move(caller)] {
-    return on_inode<Nothing>(ino, true, [&](Edit& e) { return e.setxattr(ino, name, value, flag, caller); });
+    return on_inode<Nothing>(ino.ino, true, [&](Edit& e) { return e.setxattr(ino, name, value, flag, caller); });
   });
 }
 
-void Engine::removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+void Engine::removexattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, ino, name = std::move(name), caller = std::move(caller)] {
-    return on_inode<Nothing>(ino, true, [&](Edit& e) { return e.removexattr(ino, name, caller); });
+    return on_inode<Nothing>(ino.ino, true, [&](Edit& e) { return e.removexattr(ino, name, caller); });
   });
 }
 
-void Engine::extents(meta::Ino ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) {
+void Engine::extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) {
   run<data::ExtentRange>(deadline, std::move(executor), std::move(done), [this, ino, offset, length] {
-    return on_inode<data::ExtentRange>(ino, false, [&](Edit& e) { return e.extents(ino, offset, length); });
+    return on_inode<data::ExtentRange>(ino.ino, false, [&](Edit& e) { return e.extents(ino, offset, length); });
   });
 }
 
-void Engine::write(meta::Ino ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
+void Engine::write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
                    Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done),
                   [this, ino, offset, piece = std::move(piece), piece_offset, length, caller = std::move(caller)] {
-                    return on_inode<meta::Attr>(ino, true, [&](Edit& e) { return e.write(ino, offset, piece, piece_offset, length, caller); });
+                    return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.write(ino, offset, piece, piece_offset, length, caller); });
                   });
 }
 
-void Engine::punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
+                   meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, ino, offset, length, caller = std::move(caller)] {
-    return on_inode<meta::Attr>(ino, true, [&](Edit& e) { return e.punch(ino, offset, length, caller); });
+    return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.punch(ino, offset, length, caller); });
   });
 }
 
-void Engine::hold(meta::Ino ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+void Engine::hold(meta::InodeRef ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, ino, session]() -> Reply<Nothing> {
     // Taken before the inode is looked at, so a removal here that follows the look keeps it.
     {
       Lock lock(_mutex);
       if (_hold_count >= _limits.holds_max) return meta::refuse(Error::too_many_files);
-      ++_holds[ino][session];
+      ++_holds[ino.ino][session];
       ++_hold_count;
     }
-    const Reply<meta::Attr> present = on_inode<meta::Attr>(ino, false, [&](Edit& e) { return e.getattr(ino); });
+    const Reply<meta::Attr> present = on_inode<meta::Attr>(ino.ino, false, [&](Edit& e) { return e.getattr(ino); });
     if (present.ok()) return Reply<Nothing>::success();
     Lock lock(_mutex);
-    auto& sessions = _holds[ino];
+    auto& sessions = _holds[ino.ino];
     if (--sessions[session] == 0) sessions.erase(session);
-    if (sessions.empty()) _holds.erase(ino);
+    if (sessions.empty()) _holds.erase(ino.ino);
     --_hold_count;
-    settle(ino);
+    settle(ino.ino);
     return meta::refuse(present.error);
   });
 }
 
-void Engine::release(meta::Ino ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+void Engine::release(meta::InodeRef ino, meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
   run<Nothing>(deadline, std::move(executor), std::move(done), [this, ino, session]() -> Reply<Nothing> {
     Lock lock(_mutex);
-    const auto held = _holds.find(ino);
+    const auto held = _holds.find(ino.ino);
     if (held == _holds.end()) return meta::refuse(Error::invalid);
     const auto mine = held->second.find(session);
     if (mine == held->second.end()) return meta::refuse(Error::invalid);
     if (--mine->second == 0) held->second.erase(mine);
     if (held->second.empty()) _holds.erase(held);
     --_hold_count;
-    settle(ino);
+    settle(ino.ino);
     return Reply<Nothing>::success();
   });
 }

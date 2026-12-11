@@ -46,15 +46,8 @@ struct Version {
   bool content_secondary = false;
 };
 
-// Decision 51: the fixed mixer a moved file's number is derived from (splitmix64's finaliser), so
-// every node merging the same heads moves it to the same number.
-uint64_t mix(uint64_t x) {
-  x += 0x9e3779b97f4a7c15ULL;
-  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-  return x ^ (x >> 31);
-}
-
+// Decision 51: a moved file's number is derived by the fixed mixer, so every node merging the same
+// heads moves it to the same number.
 uint64_t move_seed(Ino ino, const Stamp& born) {
   uint64_t h = mix(ino);
   h = mix(h ^ static_cast<uint64_t>(born.time));

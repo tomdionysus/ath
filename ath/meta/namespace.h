@@ -40,6 +40,10 @@ class Namespace {
 
   Namespace(const dannan::contract::WallClock& wall, Root root);
 
+  // Every inode's generation: a number is never reused here (C.2), so it names one file for ever.
+  // Its caller refuses a ref of another (decision 52).
+  static constexpr Generation generation = 1;
+
   Reply<Attr> getattr(Ino ino) const;
   Reply<Attr> lookup(Ino parent, const std::string& name) const;
   Reply<DirPage> readdir(Ino dir, uint64_t after, size_t max) const;

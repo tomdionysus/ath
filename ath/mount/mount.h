@@ -153,6 +153,8 @@ class Mount {
     bool held = false;
     // A hold or a let-go is under way.
     bool busy = false;
+    // The generation of the file the kernel's last entry named (decision 52).
+    meta::Generation generation = 0;
   };
 
   // A new request, or none (answered EAGAIN or EIO) when it may not start.
@@ -161,12 +163,16 @@ class Mount {
   // on success or the errno of a refusal.
   template <typename T, typename Call, typename Decided>
   void attempt(PendingPtr pending, Call call, Decided decided);
+  template <typename T, typename Call, typename Decided>
+  void try_once(PendingPtr pending, Call call, Decided decided);
   void wait(PendingPtr pending);
   void reachable();
   void interrupted(const PendingPtr& pending);
 
   // On the strand.
-  void raise(meta::Ino ino, uint64_t count);
+  void raise(const meta::Attr& attr, uint64_t count);
+  // The inode as the kernel knows it: its number and the generation its entry carried, or any.
+  meta::InodeRef known_ref(meta::Ino ino) const;
   void settle(meta::Ino ino);
 
   fs::Filesystem& _filesystem;

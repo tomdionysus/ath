@@ -95,76 +95,77 @@ std::optional<Filesystem::Deadline> Filesystem::left(Due due) const noexcept {
 
 // The namespace, forwarded.
 
-void Filesystem::getattr(meta::Ino ino, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+void Filesystem::getattr(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   _metadata.getattr(ino, deadline, _strand, [this, ino, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> out) mutable {
     if (out.ok() && out.value.ok()) {
-      const auto it = _inodes.find(ino);
+      const auto it = _inodes.find(ino.ino);
       if (it != _inodes.end()) out.value.value.size = std::max({out.value.value.size, it->second.dirty.end(), it->second.flushing.end()});
     }
     answer(executor, std::move(done), std::move(out));
   });
 }
 
-void Filesystem::lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+void Filesystem::lookup(meta::InodeRef parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   _metadata.lookup(parent, std::move(name), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::readdir(meta::Ino dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done) {
+void Filesystem::readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::DirPage>());
   _metadata.readdir(dir, after, max, deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::readlink(meta::Ino ino, Deadline deadline, Executor executor, Answer<std::string> done) {
+void Filesystem::readlink(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<std::string> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<std::string>());
   _metadata.readlink(ino, deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
+void Filesystem::make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
                       Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   _metadata.make(parent, std::move(name), std::move(node), std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+void Filesystem::link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor,
+                      Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   _metadata.link(ino, parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::unlink(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+void Filesystem::unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.unlink(parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::rmdir(meta::Ino parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+void Filesystem::rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.rmdir(parent, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
+void Filesystem::rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
                         Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.rename(parent, std::move(name), new_parent, std::move(new_name), flag, std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::getxattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done) {
+void Filesystem::getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
   _metadata.getxattr(ino, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::listxattr(meta::Ino ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) {
+void Filesystem::listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<std::vector<std::string>>());
   _metadata.listxattr(ino, std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
-                          Answer<Nothing> done) {
+void Filesystem::setxattr(meta::InodeRef ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline,
+                          Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.setxattr(ino, std::move(name), std::move(value), flag, std::move(caller), deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::removexattr(meta::Ino ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
+void Filesystem::removexattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.removexattr(ino, std::move(name), std::move(caller), deadline, std::move(executor), std::move(done));
 }
@@ -174,12 +175,12 @@ void Filesystem::statfs(Deadline deadline, Executor executor, Answer<meta::StatF
   _metadata.statfs(deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::hold(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
+void Filesystem::hold(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.hold(ino, _session, deadline, std::move(executor), std::move(done));
 }
 
-void Filesystem::let_go(meta::Ino ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
+void Filesystem::let_go(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<Nothing> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
   _metadata.release(ino, _session, deadline, std::move(executor), std::move(done));
 }
@@ -187,7 +188,7 @@ void Filesystem::let_go(meta::Ino ino, Deadline deadline, Executor executor, Ans
 // Size changes and punches: the file's buffer is committed first, so the change lands after every
 // write made before it.
 
-void Filesystem::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+void Filesystem::setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   if (!set.size) return _metadata.setattr(ino, std::move(set), std::move(caller), deadline, std::move(executor), std::move(done));
   boost::asio::post(_strand,
@@ -195,14 +196,14 @@ void Filesystem::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, 
                      done = std::move(done)]() mutable { size_change(ino, std::move(set), std::move(caller), due, std::move(executor), std::move(done)); });
 }
 
-void Filesystem::size_change(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done) {
-  flush_inode(ino, due,
+void Filesystem::size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done) {
+  flush_inode(ino.ino, due,
               [this, ino, set = std::move(set), caller = std::move(caller), due, executor = std::move(executor),
                done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
                 if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), carry<meta::Attr>(flushed));
                 const auto rest = left(due);
                 if (!rest) return answer(executor, std::move(done), expired<meta::Attr>());
-                const auto it = _inodes.find(ino);
+                const auto it = _inodes.find(ino.ino);
                 if (it != _inodes.end()) {
                   const uint64_t before = it->second.dirty.bytes();
                   it->second.dirty.truncate(*set.size);
@@ -212,17 +213,18 @@ void Filesystem::size_change(meta::Ino ino, meta::SetAttr set, meta::Caller call
               });
 }
 
-void Filesystem::punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done) {
+void Filesystem::punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
+                       Answer<meta::Attr> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
   boost::asio::post(_strand, [this, ino, offset, length, caller = std::move(caller), due = due_in(deadline), executor = std::move(executor),
                               done = std::move(done)]() mutable {
-    flush_inode(ino, due,
+    flush_inode(ino.ino, due,
                 [this, ino, offset, length, caller = std::move(caller), due, executor = std::move(executor),
                  done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
                   if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), carry<meta::Attr>(flushed));
                   const auto rest = left(due);
                   if (!rest) return answer(executor, std::move(done), expired<meta::Attr>());
-                  const auto it = _inodes.find(ino);
+                  const auto it = _inodes.find(ino.ino);
                   if (it != _inodes.end()) {
                     const uint64_t before = it->second.dirty.bytes();
                     it->second.dirty.drop(offset, length);
@@ -235,7 +237,7 @@ void Filesystem::punch(meta::Ino ino, uint64_t offset, uint64_t length, meta::Ca
 
 // Open files.
 
-void Filesystem::open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done) {
+void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<Handle>());
   const Due due = due_in(deadline);
   boost::asio::post(_strand, [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor), done = std::move(done)]() mutable {
@@ -248,10 +250,11 @@ void Filesystem::open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadl
           if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
           if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
           if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
+          const meta::Generation generation = attr.value.value.generation;
           const auto to_hold = left(due);
           if (!to_hold) return answer(executor, std::move(done), expired<Handle>());
           _metadata.hold(ino, _session, *to_hold, _strand,
-                         [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor),
+                         [this, ino, generation, flags, caller = std::move(caller), due, executor = std::move(executor),
                           done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
                            if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
                            if (_stopped || _open.size() >= _limits.handles) {
@@ -259,13 +262,15 @@ void Filesystem::open(meta::Ino ino, OpenFlags flags, meta::Caller caller, Deadl
                              return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
                            }
                            const Handle handle = _next_handle++;
-                           _open.emplace(handle, Open{ino, flags, caller});
-                           ++_inodes[ino].handles;
+                           _open.emplace(handle, Open{ino.ino, generation, flags, caller});
+                           Inode& inode = _inodes[ino.ino];
+                           if (inode.handles == 0 && !inode.busy && inode.dirty.empty()) inode.generation = generation;
+                           ++inode.handles;
                            if (!(flags.truncate && flags.write))
                              return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
                            meta::SetAttr zero;
                            zero.size = 0;
-                           size_change(ino, zero, caller, due, _strand,
+                           size_change(meta::InodeRef{ino.ino, generation}, zero, caller, due, _strand,
                                        [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> cut) mutable {
                                          if (cut.ok() && cut.value.ok())
                                            return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
@@ -285,6 +290,7 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
     const meta::Ino ino = open->second.ino;
+    const meta::InodeRef ref{ino, open->second.generation};
     // A read's plan is one extents answer, one snapshot (POSIX read atomicity).
     length = std::min({length, _limits.io_max, meta::extents_range_max});
     if (offset >= data::max_file_size) length = 0;
@@ -301,7 +307,7 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     }
     const auto rest = left(due);
     if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
-    _metadata.extents(ino, offset, length, *rest, _strand,
+    _metadata.extents(ref, offset, length, *rest, _strand,
                       [this, offset, length, flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, due, executor = std::move(executor),
                        done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
                         if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
@@ -375,10 +381,11 @@ void Filesystem::write(Handle handle, uint64_t offset, data::Bytes bytes, Deadli
     if (!open->second.flags.append) return write_when_room(handle, offset, std::move(bytes), due, std::move(executor), std::move(done));
     // D.4: the end is the file's committed size or what this session has buffered past it.
     const meta::Ino ino = open->second.ino;
+    const meta::InodeRef ref{ino, open->second.generation};
     const auto rest = left(due);
     if (!rest) return answer(executor, std::move(done), expired<uint64_t>());
     _metadata.getattr(
-        ino, *rest, _strand,
+        ref, *rest, _strand,
         [this, ino, handle, bytes = std::move(bytes), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
           if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(attr));
           uint64_t end = attr.value.value.size;
@@ -540,7 +547,7 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
       if (!to_commit) return end_round(round, expired<Nothing>());
       const uint64_t offset = round->pieces[round->at].offset;
       const uint64_t size = ref.size;
-      _metadata.write(round->ino, offset, ref, 0, size, round->writer, *to_commit, _strand,
+      _metadata.write(meta::InodeRef{round->ino, _inodes[round->ino].generation}, offset, ref, 0, size, round->writer, *to_commit, _strand,
                       [this, round, object = ref.object, offset, size](Outcome<Reply<meta::Attr>> committed) mutable {
                         if (!committed.ok() || !committed.value.ok()) return end_round(round, carry<Nothing>(committed));
                         Inode& inode = _inodes[round->ino];

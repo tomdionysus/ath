@@ -69,35 +69,35 @@ class Edit {
   // The volume's record: no_entry when the tree has none.
   meta::Reply<Volume> volume() const;
 
-  meta::Reply<meta::Attr> getattr(meta::Ino ino) const;
-  meta::Reply<meta::Attr> lookup(meta::Ino parent, const std::string& name) const;
+  meta::Reply<meta::Attr> getattr(meta::InodeRef ino) const;
+  meta::Reply<meta::Attr> lookup(meta::InodeRef parent, const std::string& name) const;
   // A listing's cookie is the entry's inode number and 2, so it survives any change to the
   // directory but the entry's own removal (L.1 to L.3).
-  meta::Reply<meta::DirPage> readdir(meta::Ino dir, uint64_t after, size_t max) const;
-  meta::Reply<std::string> readlink(meta::Ino ino) const;
+  meta::Reply<meta::DirPage> readdir(meta::InodeRef dir, uint64_t after, size_t max) const;
+  meta::Reply<std::string> readlink(meta::InodeRef ino) const;
 
   // read_only on a node with no prefix (prefix 0) or no draw: it numbers no file. no_space when
   // every draw finds its number held.
-  meta::Reply<meta::Attr> make(meta::Ino parent, const std::string& name, const meta::NewNode& node, const meta::Caller& caller);
-  meta::Reply<meta::Attr> link(meta::Ino ino, meta::Ino parent, const std::string& name, const meta::Caller& caller);
-  meta::Reply<> unlink(meta::Ino parent, const std::string& name, const meta::Caller& caller);
-  meta::Reply<> rmdir(meta::Ino parent, const std::string& name, const meta::Caller& caller);
-  meta::Reply<> rename(meta::Ino parent, const std::string& name, meta::Ino new_parent, const std::string& new_name, meta::RenameFlag flag,
+  meta::Reply<meta::Attr> make(meta::InodeRef parent, const std::string& name, const meta::NewNode& node, const meta::Caller& caller);
+  meta::Reply<meta::Attr> link(meta::InodeRef ino, meta::InodeRef parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> unlink(meta::InodeRef parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> rmdir(meta::InodeRef parent, const std::string& name, const meta::Caller& caller);
+  meta::Reply<> rename(meta::InodeRef parent, const std::string& name, meta::InodeRef new_parent, const std::string& new_name, meta::RenameFlag flag,
                        const meta::Caller& caller);
-  meta::Reply<meta::Attr> setattr(meta::Ino ino, const meta::SetAttr& set, const meta::Caller& caller);
+  meta::Reply<meta::Attr> setattr(meta::InodeRef ino, const meta::SetAttr& set, const meta::Caller& caller);
 
-  meta::Reply<Bytes> getxattr(meta::Ino ino, const std::string& name, const meta::Caller& caller) const;
-  meta::Reply<std::vector<std::string>> listxattr(meta::Ino ino, const meta::Caller& caller) const;
-  meta::Reply<> setxattr(meta::Ino ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller);
-  meta::Reply<> removexattr(meta::Ino ino, const std::string& name, const meta::Caller& caller);
+  meta::Reply<Bytes> getxattr(meta::InodeRef ino, const std::string& name, const meta::Caller& caller) const;
+  meta::Reply<std::vector<std::string>> listxattr(meta::InodeRef ino, const meta::Caller& caller) const;
+  meta::Reply<> setxattr(meta::InodeRef ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller);
+  meta::Reply<> removexattr(meta::InodeRef ino, const std::string& name, const meta::Caller& caller);
 
   // The size and the extents over [offset, offset + length), the length cut to
   // meta::extents_range_max; for a keyed file one scan of its entries from offset + 1.
-  meta::Reply<data::ExtentRange> extents(meta::Ino ino, uint64_t offset, uint64_t length) const;
+  meta::Reply<data::ExtentRange> extents(meta::InodeRef ino, uint64_t offset, uint64_t length) const;
   // The piece's object id must be the store's (object_id_size bytes).
-  meta::Reply<meta::Attr> write(meta::Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
+  meta::Reply<meta::Attr> write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
                                 const meta::Caller& caller);
-  meta::Reply<meta::Attr> punch(meta::Ino ino, uint64_t offset, uint64_t length, const meta::Caller& caller);
+  meta::Reply<meta::Attr> punch(meta::InodeRef ino, uint64_t offset, uint64_t length, const meta::Caller& caller);
 
   // Every file record and its stored bytes. Walks every record: its cost follows the filesystem.
   meta::StatFs statfs() const;
@@ -109,18 +109,20 @@ class Edit {
   // The pieces the change's writes point at, each once: what the commit claims.
   const std::vector<Bytes>& introduced() const noexcept { return _introduced; }
 
-  // A record's attributes: nlink (T.1) and size from its counts and content, atime its mtime.
+  // A record's attributes: nlink (T.1) and size from its counts and content, atime its mtime, the
+  // generation its birth's (decision 52).
   static meta::Attr attr_of(const FileRecord& record);
 
  private:
   // Reads, the change set first.
   std::optional<Item> item(const std::string& key, bool with_children) const;
-  std::optional<FileRecord> record(meta::Ino ino) const;
+  // The file under the ref's number, none when it holds none or another generation's (decision 52).
+  std::optional<FileRecord> record(meta::InodeRef ref) const;
   std::optional<meta::Ino> named(meta::Ino parent, const std::string& name) const;
   // Every key under `prefix` now present.
   std::vector<std::string> keys_with_prefix(const std::string& prefix) const;
   // A directory that exists: stale when the inode is gone, not_directory when it is not one.
-  meta::Error directory(meta::Ino ino) const;
+  meta::Error directory(meta::InodeRef ino) const;
   // Whether `dir` is `ancestor` or lies below it.
   bool within(meta::Ino ancestor, meta::Ino dir) const;
 
