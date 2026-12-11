@@ -18,6 +18,7 @@ add_executable(ath_tests
   merged_edit_test.cpp
   merged_engine_test.cpp
   merged_merge_test.cpp
+  merged_nodes_test.cpp
   merged_format_test.cpp
   meta_fakes_test.cpp
   meta_namespace_test.cpp
