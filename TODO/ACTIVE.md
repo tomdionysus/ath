@@ -8,7 +8,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress: 4b (item 4 below), on `feature/athd-node` (local); its three-node gate waits on G1 (decision 44).
+In progress: 4b (item 4 below), on `feature/athd-node` (local), at step 7a (below); its three-node gate waits on G1
+(decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
 an io thread), `opts.store.extent_size` the one size, `opts.spaces` the merged SpaceSpec (name, Codec, Merge,
@@ -62,13 +63,14 @@ proves the adoption and the refusal now, and `DISABLED_ANewNodeTakesAGoneFounder
 enabled by step 7; `check` and `release` 295 of 295 (one disabled). Step 6 is done; the merge of `feature/athd-node` to develop waits on the
 three-node gate (decision 44).
 
-(7) **A joiner's prefix (decision 29), next.** A node configured with the volume but not among its founders asks
-Dannan's agreement for the next free prefix once, keyed by the volume and its NodeId so a retry or a restart finds
-the same answer, and records it in the head (the head already carries each node's prefix and counter; a merge
-unions them and refuses one prefix on two nodes). Until it holds one, the engine stays `read_only` as now. A port
-for the claim (real adapter over the agreement the root hands it, a fake for tests); the engine is given it, never
-the Context. The acceptors must keep the claim durably: Dannan's MemoryStore forgets its votes on a restart and
-could then grant one prefix twice. So step 7 waits on Dagda's DurableStore (0.11.0). Dannan 0.14.1's agreement
+(7) **A joiner's prefix (decision 29, done as decision 48), in progress.** (7a, now) `ath/merged/joining.{h,cpp}`:
+the `PrefixClaim` port and `Joining`; the engine given a `Joining&`; `node::space_spec` given the reconfigure;
+`PrefixClaimFake` over a shared register in `ath/test/fakes/merged_fakes.h`, and HeadsFake running a reconfigure;
+engine tests (a joiner numbers under the prefix after the highest, claims once, a failed claim makes nothing), and
+`DISABLED_ANewNodeTakesAGoneFoundersPlace` enabled on the fake. (7b, later) the real adapter: one agreement
+register per volume, keyed by NodeId so a retry or a restart finds the same answer. The acceptors must keep the
+claim durably: Dannan's MemoryStore forgets its votes on a restart and
+could then grant one prefix twice. So 7b waits on Dagda's DurableStore (0.11.0). Dannan 0.14.1's agreement
 offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
 an executor), so nothing is asked of Dannan. Macha's rpc_cluster file-data cases (`macha/docs/ath-map.md` on
 main) wait for G1.
@@ -373,3 +375,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     loopback, Ath's merged space), metadata only so decision 33 holds; it is a test fixture, not athd's root, so
     decision 46 stands; Dagda's reconciler behaviours are left to Dagda's suite, not duplicated (Tom, 2026-12-11,
     "Build it now", over waiting for G1 or leaving the cases to item 6).
+48. A joiner's prefix (decision 29's second half) is a Dagda policy commit, not a new head format: a port
+    (`PrefixClaim`, blocking, over Dannan's agreement) gives the node its prefix, the same one each time it asks;
+    `merged::Joining` holds it and, as the space's `SpaceSpec::reconfigure`, gives Dagda the head with the prefix
+    added, which the codec already carries in the policy bytes and the merge already unions. The engine claims
+    before a make only when its head gives it no prefix, and while it holds none (the claim refused or not
+    reachable) a make is still `read_only`. Reason: Dagda's policy commit exists for exactly this (R2), the HeadDelta
+    stays unchanged, and only make numbers an inode (Ath, 2026-12-11, within decision 29; no new question).
