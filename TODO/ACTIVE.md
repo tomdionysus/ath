@@ -29,10 +29,14 @@ the mount is the node's, exit 2 not restarted), proved by `ath/test/packaging_un
 `ath/test/merged_convergence_test.cpp`, three Engines over `HeadsFake`s (now with `adopt`, the reconciler's move),
 300 seeded rounds of make, remove, rename and xattr sets across splits and heals, five seeds, reconciling as Dagda
 does (covering head taken, else the merge minted alike, lower hash primary); every merged head checked whole, and
-Dannan's `check_convergence` (`dannan::sim_checkers`) judges the replicas. It caught two merge defects in name conflicts (M.11): a file that came back with an unseen change and gave way
-again was skipped as the conflict already held, and a head lacking a name conflict counted as having resolved it
-without seeing the alternative's later change. Both fixed in `ath/merged/merge.cpp`, each with a merge test, red
-then green; `release` 282 of 282 on a build node. **Next:** Macha's 43 multi-node convergence cases.
+Dannan's `check_convergence` (`dannan::sim_checkers`) judges the replicas. Done: 1d10b63, with the two merge
+defects it caught in name conflicts (M.11) fixed in 90e8ca0; `release` 282 of 282 on a build node. (6) the node
+harness (decision 47), **next**: three `dagda::Node`s over Dannan loopback in one test binary, carrying the merged
+space, metadata only, to carry Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main, namespace Tests: 26
+rows, about 20 landing in Ath; the audit's "43" counted more widely). Now: three-node basics, degraded commit,
+absent holder, foreign history, silent peer, partition and merge, catch-up, EISDIR rename, one reconciliation
+under concurrent reads. File-data cases wait for G1; Dagda's own reconciler behaviours (set-aside expiry, history
+truncation, live repair) stay in Dagda's suite.
 
 Then, in order:
 
@@ -320,3 +324,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 46. athd's root (4b step 3) is written only once Dagda ships G1 and the staged hold, so its Cutter and StagePins
     are real adapters from the first: no refusing stand-ins and no start that checks and exits (Tom, 2026-12-10,
     "Hold step 3 until G1"). Until then 4b does the systemd mount unit and the convergence gate's pieces.
+47. Macha's multi-node cases are carried now on an in-process three-node harness (`dagda::Node` over Dannan
+    loopback, Ath's merged space), metadata only so decision 33 holds; it is a test fixture, not athd's root, so
+    decision 46 stands; Dagda's reconciler behaviours are left to Dagda's suite, not duplicated (Tom, 2026-12-11,
+    "Build it now", over waiting for G1 or leaving the cases to item 6).
