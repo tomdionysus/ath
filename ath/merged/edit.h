@@ -45,10 +45,15 @@ namespace ath::merged {
 
 class Edit {
  public:
+  // Randomness for a made file's counter (decision 50): each call a fresh 64-bit draw, of which
+  // the low 48 bits are used.
+  using Draw = std::function<uint64_t()>;
+
   // An edit of the tree under `root` (none before founding), read through `store`. `stamp` is the
-  // change's; its time is the times the change sets. A file made takes the next counter after
-  // `counter` under `prefix`.
-  Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, uint64_t counter);
+  // change's; its time is the times the change sets, and it is a made file's birth (decision 51). A
+  // file made is numbered under `prefix` by a counter from `draw`, drawn again while the tree holds
+  // the number; with no draw, or prefix 0, nothing is made.
+  Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, Draw draw);
 
   // The root's owner and permission bits, at founding.
   struct Root {
@@ -71,7 +76,8 @@ class Edit {
   meta::Reply<meta::DirPage> readdir(meta::Ino dir, uint64_t after, size_t max) const;
   meta::Reply<std::string> readlink(meta::Ino ino) const;
 
-  // read_only on a node with no prefix (prefix 0): it numbers no file.
+  // read_only on a node with no prefix (prefix 0) or no draw: it numbers no file. no_space when
+  // every draw finds its number held.
   meta::Reply<meta::Attr> make(meta::Ino parent, const std::string& name, const meta::NewNode& node, const meta::Caller& caller);
   meta::Reply<meta::Attr> link(meta::Ino ino, meta::Ino parent, const std::string& name, const meta::Caller& caller);
   meta::Reply<> unlink(meta::Ino parent, const std::string& name, const meta::Caller& caller);
@@ -98,8 +104,6 @@ class Edit {
 
   // The tree's change set: a value to upsert, nothing to erase.
   const Tree::Changes& changes() const noexcept { return _changes; }
-  // The highest counter used under the prefix.
-  uint64_t counter() const noexcept { return _counter; }
   // The records whose name went, as they were last: the engine keeps those still held (K.9).
   const std::vector<FileRecord>& removed() const noexcept { return _removed; }
   // The pieces the change's writes point at, each once: what the commit claims.
@@ -145,7 +149,7 @@ class Edit {
   const dagda::heads::TreeNodeStore& _store;
   const Stamp _stamp;
   const uint16_t _prefix;
-  uint64_t _counter;
+  const Draw _draw;
   Tree::Changes _changes;
   std::vector<FileRecord> _removed;
   std::vector<Bytes> _introduced;

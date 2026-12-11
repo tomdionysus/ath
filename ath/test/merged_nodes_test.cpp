@@ -101,16 +101,18 @@ struct Joined {
 
 // One node's engine on its space: the pool its blocking work runs on, its clock and its schedule.
 struct Rig {
-  Rig(const Tree& tree, dagda::heads::Space& space, Joining& joining, dannan::Time& time)
+  Rig(const Tree& tree, dagda::heads::Space& space, Joining& joining, dannan::Time& time, uint64_t seed)
       : wall(time),
         heads(space),
         schedule([&time](std::chrono::milliseconds after, std::function<void()> task) { time.after(after, std::move(task)); }),
-        engine(tree, heads, joining, pool.get_executor(), schedule, wall, Engine::Limits{}) {}
+        draws(seed),
+        engine(tree, heads, joining, draws.draw(), pool.get_executor(), schedule, wall, Engine::Limits{}) {}
 
   boost::asio::thread_pool pool{2};
   NodeWall wall;
   SpaceHeads heads;
   const dannan::contract::Schedule schedule;
+  test::DrawFake draws;
   Engine engine;
 };
 
@@ -177,7 +179,7 @@ class MergedNodesTest : public ::testing::Test {
   void build(size_t i) {
     auto* space = space_of(i);
     ASSERT_NE(space, nullptr) << "node " << i << " has no space";
-    rigs.at(i) = std::make_unique<Rig>(parts->tree, *space, joined.at(i)->joining, nodes.node(i).context().time());
+    rigs.at(i) = std::make_unique<Rig>(parts->tree, *space, joined.at(i)->joining, nodes.node(i).context().time(), 1000 + i);
   }
 
   // Drops node `i`'s engine before its node stops, as athd does. Its pool's work may wait on the

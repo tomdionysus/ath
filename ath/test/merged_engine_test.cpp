@@ -73,7 +73,7 @@ class MergedEngineTest : public ::testing::Test {
  protected:
   MergedEngineTest()
       : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101), wall),
-        engine(tree, heads, joining, work.get_executor(), schedule, wall, Engine::Limits{4}) {}
+        engine(tree, heads, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4}) {}
 
   // Calls `call` with the caller's executor and an answer that keeps what it is given, runs the
   // work and then the answer, and returns it.
@@ -123,6 +123,7 @@ class MergedEngineTest : public ::testing::Test {
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim{prefixes, node(1)};
   Joining joining{node(1), claim};
+  test::DrawFake draws{42};
   test::HeadsFake heads;
   Engine engine;
 };
@@ -135,7 +136,6 @@ TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
   EXPECT_EQ(head.prefixes.at(node(1)), 1u);
   EXPECT_EQ(head.prefixes.at(node(2)), 2u);
   EXPECT_EQ(head.prefixes.at(node(3)), 3u);
-  EXPECT_TRUE(head.counters.empty());
   // The same configuration, in any order, is the same head.
   MemoryTreeNodeStore other;
   const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000);
@@ -170,24 +170,25 @@ TEST_F(MergedEngineTest, FoundingWritesTheVolumeRecordAndTheEngineReadsIt) {
 
 TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {
   MemoryTreeNodeStore bare_store;
-  Edit made(tree, std::nullopt, bare_store, Stamp{1, NodeId{}, dagda::heads::Dot{}}, 0, 0);
+  Edit made(tree, std::nullopt, bare_store, Stamp{1, NodeId{}, dagda::heads::Dot{}}, 0, nullptr);
   ASSERT_TRUE(made.found(Edit::Root{0, 0, 0777}).ok());
   Head head;
   head.root = tree.update(tree.build({}, bare_store), bare_store, made.changes());
   head.prefixes[node(1)] = 1;
   test::HeadsFake bare(bare_store, std::make_shared<const Head>(std::move(head)), node(1), node(101), wall);
-  Engine without(tree, bare, joining, work.get_executor(), schedule, wall, Engine::Limits{4});
+  Engine without(tree, bare, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4});
   const auto got = ask<Volume>([&](auto executor, auto done) { without.volume(deadline, executor, done); });
   ASSERT_TRUE(got.ok());
   EXPECT_EQ(got.value.error, Error::no_entry);
 }
 
 TEST_F(MergedEngineTest, AChangeIsCommittedHereAndReadHere) {
+  draws.line_up({7});
   const Reply<Attr> made = make(root_ino, "f");
   ASSERT_TRUE(made.ok()) << meta::error_name(made.error);
-  EXPECT_EQ(made.value.ino, make_ino(1, 1));
+  // Numbered under this node's prefix by the engine's draw (decision 50).
+  EXPECT_EQ(made.value.ino, make_ino(1, 7));
   EXPECT_EQ(heads.commits(), 1u);
-  EXPECT_EQ(Codec::head_of(heads.head()).counters.at(1), 1u);
 
   const auto found = ask<Attr>([&](auto executor, auto done) { engine.lookup(root_ino, "f", deadline, executor, done); });
   ASSERT_TRUE(found.ok());
@@ -205,6 +206,31 @@ TEST_F(MergedEngineTest, AChangeIsCommittedHereAndReadHere) {
   const auto usage = ask<meta::StatFs>([&](auto executor, auto done) { engine.statfs(deadline, executor, done); });
   ASSERT_TRUE(usage.value.ok());
   EXPECT_EQ(usage.value.value.inodes, 2u);
+}
+
+// Decision 50: a made file's counter is drawn; a draw of 0, of a number kept clear at the top, or of
+// one the tree holds is drawn again.
+TEST_F(MergedEngineTest, AMakeDrawsAgainPastAHeldOrUnusableNumber) {
+  draws.line_up({7});
+  ASSERT_EQ(make(root_ino, "f").value.ino, make_ino(1, 7));
+  draws.line_up({7, 0, ino_counter_max, make_ino(9, 7), 8});
+  const Reply<Attr> again = make(root_ino, "g");
+  ASSERT_TRUE(again.ok()) << meta::error_name(again.error);
+  EXPECT_EQ(again.value.ino, make_ino(1, 8));
+  EXPECT_EQ(draws.draws(), 6u);
+  // Only the low 48 bits of a draw are used.
+  draws.line_up({make_ino(9, 11)});
+  EXPECT_EQ(make(root_ino, "h").value.ino, make_ino(1, 11));
+}
+
+// The draws are bounded: a make that finds every draw held answers no_space and commits nothing.
+TEST_F(MergedEngineTest, AMakeWhoseEveryDrawIsHeldAnswersNoSpace) {
+  draws.line_up({7});
+  ASSERT_TRUE(make(root_ino, "f").ok());
+  for (int i = 0; i < 40; ++i) draws.line_up({7});
+  EXPECT_EQ(make(root_ino, "g").error, Error::no_space);
+  EXPECT_EQ(heads.commits(), 1u);
+  EXPECT_LT(draws.draws(), 41u);
 }
 
 TEST_F(MergedEngineTest, ARefusalCommitsNothing) {
@@ -244,7 +270,7 @@ TEST_F(MergedEngineTest, ANodeWithNoPrefixMakesNothing) {
   test::PrefixClaimFake stranger_claim(prefixes, node(9));
   Joining stranger_joining(node(9), stranger_claim);
   stranger.reconfigure_with([&](const dagda::heads::State& head) { return stranger_joining.reconfigure(head); });
-  Engine other(tree, stranger, stranger_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+  Engine other(tree, stranger, stranger_joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{});
   // Its claim cannot be had now, so it holds no prefix.
   prefixes.fail_next();
   const auto answer = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
@@ -261,16 +287,17 @@ TEST_F(MergedEngineTest, ANodeThatJoinsLaterNumbersUnderThePrefixAfterTheHighest
   test::PrefixClaimFake joiner_claim(prefixes, node(9));
   Joining joiner_joining(node(9), joiner_claim);
   joiner.reconfigure_with([&](const dagda::heads::State& head) { return joiner_joining.reconfigure(head); });
-  Engine other(tree, joiner, joiner_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+  Engine other(tree, joiner, joiner_joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{});
 
+  draws.line_up({5, 6});
   const auto first = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
   ASSERT_TRUE(first.ok());
   ASSERT_TRUE(first.value.ok()) << meta::error_name(first.value.error);
   // The founders hold 1 to 3.
-  EXPECT_EQ(first.value.value.ino, make_ino(4, 1));
+  EXPECT_EQ(first.value.value.ino, make_ino(4, 5));
   const auto second = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "g", regular(), owner, deadline, executor, done); });
   ASSERT_TRUE(second.value.ok());
-  EXPECT_EQ(second.value.value.ino, make_ino(4, 2));
+  EXPECT_EQ(second.value.value.ino, make_ino(4, 6));
 
   EXPECT_EQ(joiner_claim.claims(), 1u);
   EXPECT_EQ(joiner.policy_commits(), 1u);
@@ -278,7 +305,6 @@ TEST_F(MergedEngineTest, ANodeThatJoinsLaterNumbersUnderThePrefixAfterTheHighest
   const Head& head = Codec::head_of(state);
   EXPECT_EQ(head.prefixes.at(node(9)), 4);
   EXPECT_EQ(head.prefixes.size(), 4u);
-  EXPECT_EQ(head.counters.at(4), 2u);
   // A founder never claims.
   ASSERT_TRUE(make(root_ino, "h").ok());
   EXPECT_EQ(claim.claims(), 0u);
@@ -290,7 +316,7 @@ TEST_F(MergedEngineTest, AFailedClaimIsAskedAgainByTheNextMake) {
   test::PrefixClaimFake joiner_claim(prefixes, node(9));
   Joining joiner_joining(node(9), joiner_claim);
   joiner.reconfigure_with([&](const dagda::heads::State& head) { return joiner_joining.reconfigure(head); });
-  Engine other(tree, joiner, joiner_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+  Engine other(tree, joiner, joiner_joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{});
 
   prefixes.fail_next();
   const auto refused = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
@@ -298,7 +324,7 @@ TEST_F(MergedEngineTest, AFailedClaimIsAskedAgainByTheNextMake) {
   EXPECT_EQ(refused.value.error, Error::read_only);
   const auto made = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
   ASSERT_TRUE(made.value.ok()) << meta::error_name(made.value.error);
-  EXPECT_EQ(made.value.value.ino, make_ino(4, 1));
+  EXPECT_EQ(ino_prefix(made.value.value.ino), 4);
   EXPECT_EQ(joiner_claim.claims(), 2u);
 }
 

@@ -30,6 +30,9 @@ constexpr uint64_t dot_cookie = 1;
 constexpr uint64_t dotdot_cookie = 2;
 // A listing cookie is the inode number and this.
 constexpr uint64_t cookie_offset = 2;
+// Draws one make takes before it answers no_space: with a prefix held to half its numbers, the
+// chance that every draw is held is 2^-32.
+constexpr unsigned draws_max = 32;
 
 bool has_prefix(const std::string& key, const std::string& prefix) { return key.compare(0, prefix.size(), prefix) == 0; }
 
@@ -61,8 +64,8 @@ void take_attr(FileRecord& record, const Attr& attr) {
 
 }  // namespace
 
-Edit::Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, uint64_t counter)
-    : _tree(tree), _root(std::move(root)), _store(store), _stamp(stamp), _prefix(prefix), _counter(counter) {}
+Edit::Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, Draw draw)
+    : _tree(tree), _root(std::move(root)), _store(store), _stamp(stamp), _prefix(prefix), _draw(std::move(draw)) {}
 
 Attr Edit::attr_of(const FileRecord& record) {
   Attr attr;
@@ -421,6 +424,7 @@ Reply<Attr> Edit::found(const Root& root) {
   node.uid = root.uid;
   node.gid = root.gid;
   node.mtime = node.ctime = _stamp.time;
+  node.born = _stamp;
   node.name_stamp = node.content_stamp = _stamp;
   put_record(node);
   return Reply<Attr>::success(attr_of(node));
@@ -450,12 +454,18 @@ Reply<Attr> Edit::make(Ino parent, const std::string& name, const meta::NewNode&
   if (const Error e = meta::make_refusal(made); e != Error::none) return refuse(e);
   if (made.type == Type::directory && 2 + dir->subdirs + 1 > meta::link_max) return refuse(Error::too_many_links);
   // A node without a prefix is not a founding node, and numbers no file (decision 29).
-  if (_prefix == 0) return refuse(Error::read_only);
-  // The prefix's numbers are spent: the highest are kept clear so a listing cookie, the number and
-  // 2, cannot wrap.
-  if (_counter >= ino_counter_max - cookie_offset) return refuse(Error::no_space);
+  if (_prefix == 0 || !_draw) return refuse(Error::read_only);
+  // The counter is drawn (decision 50), one a file may take; a number the tree holds is drawn again.
+  // Bounded: a prefix so full that every draw is held answers no_space.
+  std::optional<Ino> drawn;
+  for (unsigned attempt = 0; attempt < draws_max && !drawn; ++attempt) {
+    const uint64_t counter = _draw() & ino_counter_max;
+    if (!counter_usable(counter)) continue;
+    if (!record(make_ino(_prefix, counter))) drawn = make_ino(_prefix, counter);
+  }
+  if (!drawn) return refuse(Error::no_space);
 
-  const Ino ino = make_ino(_prefix, _counter + 1);
+  const Ino ino = *drawn;
   const Attr attr = meta::made_attr(attr_of(*dir), made, caller, ino, _stamp.time);
   FileRecord node;
   node.ino = ino;
@@ -464,10 +474,9 @@ Reply<Attr> Edit::make(Ino parent, const std::string& name, const meta::NewNode&
   take_attr(node, attr);
   node.parent = parent;
   node.name = name;
-  node.name_stamp = node.content_stamp = _stamp;
+  node.born = node.name_stamp = node.content_stamp = _stamp;
   if (made.type == Type::symlink) node.target = made.target;
 
-  ++_counter;
   put_record(node);
   put(name_key(parent, name), NameLink{ino});
   put(listing_key(parent, ino), Listed{});

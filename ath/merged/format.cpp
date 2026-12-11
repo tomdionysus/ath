@@ -217,6 +217,7 @@ void write_fields(Writer& out, const FileRecord& record) {
   out.i64(record.ctime);
   out.u32(record.subdirs);
   out.u64(record.entries);
+  write_stamp(out, record.born);
   out.u64(record.parent);
   out.string(record.name);
   write_stamp(out, record.name_stamp);
@@ -241,6 +242,7 @@ FileRecord read_fields(Reader& in) {
   record.ctime = in.i64();
   record.subdirs = in.u32();
   record.entries = in.u64();
+  record.born = read_stamp(in);
   record.parent = in.u64();
   record.name = in.string(meta::name_max);
   record.name_stamp = read_stamp(in);
@@ -428,29 +430,8 @@ std::map<NodeId, uint16_t> read_prefixes(Reader& in) {
   return prefixes;
 }
 
-void write_counters(Writer& out, const std::map<uint16_t, uint64_t>& counters) {
-  out.u32(static_cast<uint32_t>(counters.size()));
-  for (const auto& [prefix, counter] : counters) {
-    out.u16(prefix);
-    out.u64(counter);
-  }
-}
-
-std::map<uint16_t, uint64_t> read_counters(Reader& in) {
-  const uint32_t count = in.u32();
-  if (count > prefix_max) throw DecodeError("merged format: more counters than there are prefixes");
-  std::map<uint16_t, uint64_t> counters;
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint16_t prefix = in.u16();
-    const uint64_t counter = in.u64();
-    if (!counters.empty() && !(counters.rbegin()->first < prefix)) throw DecodeError("merged format: counters out of order");
-    counters.emplace(prefix, counter);
-  }
-  return counters;
-}
-
-// Why the prefixes and counters cannot stand together, or nothing.
-std::optional<std::string> numbering_fault(const std::map<NodeId, uint16_t>& prefixes, const std::map<uint16_t, uint64_t>& counters) {
+// Why the prefixes cannot stand, or nothing.
+std::optional<std::string> numbering_fault(const std::map<NodeId, uint16_t>& prefixes) {
   std::vector<uint16_t> used;
   for (const auto& [node, prefix] : prefixes) {
     if (prefix == 0) return "prefix 0 given to a node";
@@ -458,21 +439,16 @@ std::optional<std::string> numbering_fault(const std::map<NodeId, uint16_t>& pre
   }
   std::sort(used.begin(), used.end());
   if (std::adjacent_find(used.begin(), used.end()) != used.end()) return "one prefix given to two nodes";
-  for (const auto& [prefix, counter] : counters) {
-    if (!std::binary_search(used.begin(), used.end(), prefix)) return "a counter for a prefix no node has";
-    if (counter > ino_counter_max) return "a counter past its 48 bits";
-  }
   return std::nullopt;
 }
 
 std::optional<std::string> head_fault(const Head& head) {
   if (head.floor == 0) {
-    const bool empty =
-        head.clock.empty() && head.merge_parents.empty() && !head.root && head.prefixes.empty() && head.counters.empty() && head.application.empty();
+    const bool empty = head.clock.empty() && head.merge_parents.empty() && !head.root && head.prefixes.empty() && head.application.empty();
     return empty ? std::nullopt : std::optional<std::string>("genesis holds nothing");
   }
   if (head.application.size() > application_max) return "an application root past its bound";
-  return numbering_fault(head.prefixes, head.counters);
+  return numbering_fault(head.prefixes);
 }
 
 // Dagda's clock, refused unless in its written order, so a head reads back to its own bytes. `all`
@@ -894,7 +870,6 @@ Bytes encode_head(const Head& head) {
   out.u8(head.root ? 1 : 0);
   if (head.root) out.fixed(head.root->bytes);
   write_prefixes(out, head.prefixes);
-  write_counters(out, head.counters);
   out.bytes(head.application);
   return out.take();
 }
@@ -924,7 +899,6 @@ Head decode_head(std::span<const uint8_t> payload) {
       throw DecodeError("merged format: a bad root flag");
   }
   head.prefixes = read_prefixes(in);
-  head.counters = read_counters(in);
   head.application = in.bytes(application_max);
   in.finish();
   if (const auto fault = head_fault(head)) throw DecodeError("merged format: " + *fault);
@@ -942,7 +916,6 @@ Bytes encode_delta(const HeadDelta& delta) {
   dagda::heads::encode_clock(out, delta.clock);
   out.u8(delta.merge_parents ? 1 : 0);
   if (delta.merge_parents) dagda::heads::encode_merge_parents(out, *delta.merge_parents);
-  write_counters(out, delta.counters);
   out.u8(delta.application ? 1 : 0);
   if (delta.application) out.bytes(*delta.application);
   out.u32(static_cast<uint32_t>(erase.size()));
@@ -973,10 +946,6 @@ HeadDelta decode_delta(std::span<const uint8_t> bytes) {
       break;
     default:
       throw DecodeError("merged format: a bad merge parents flag");
-  }
-  delta.counters = read_counters(in);
-  for (const auto& [prefix, counter] : delta.counters) {
-    if (prefix == 0 || counter > ino_counter_max) throw DecodeError("merged format: a counter out of its bounds");
   }
   switch (in.u8()) {
     case 0:
@@ -1019,14 +988,6 @@ std::optional<HeadDelta> head_delta(const Head& before, const Head& after) {
   for (const auto& [author, sequence] : after.clock) {
     const auto found = before.clock.find(author);
     if (found == before.clock.end() || found->second != sequence) delta.clock[author] = sequence;
-  }
-  for (const auto& [prefix, counter] : before.counters) {
-    const auto found = after.counters.find(prefix);
-    if (found == after.counters.end() || found->second < counter) return std::nullopt;
-  }
-  for (const auto& [prefix, counter] : after.counters) {
-    const auto found = before.counters.find(prefix);
-    if (found == before.counters.end() || found->second != counter) delta.counters[prefix] = counter;
   }
   if (before.merge_parents != after.merge_parents) delta.merge_parents = after.merge_parents;
   if (before.application != after.application) delta.application = after.application;
@@ -1072,11 +1033,6 @@ State Codec::apply_delta(const State& parent, std::span<const uint8_t> bytes, da
     if (found != from.clock.end() && found->second > sequence) throw DecodeError("merged format: a delta moving a clock back");
     next->clock[author] = sequence;
   }
-  for (const auto& [prefix, counter] : delta.counters) {
-    const auto found = from.counters.find(prefix);
-    if (found != from.counters.end() && found->second > counter) throw DecodeError("merged format: a delta moving a counter back");
-    next->counters[prefix] = counter;
-  }
   if (delta.merge_parents) next->merge_parents = *delta.merge_parents;
   if (delta.application) next->application = *delta.application;
   if (const auto fault = head_fault(*next)) throw DecodeError("merged format: " + *fault);
@@ -1110,8 +1066,7 @@ dagda::heads::HeadFields Codec::head_fields(const State& state) const {
 
 uint64_t Codec::resident_bytes(const State& state) const {
   const auto& head = head_cast(state);
-  return sizeof(Head) + head.clock.size() * 64 + head.merge_parents.size() * 32 + head.prefixes.size() * 48 + head.counters.size() * 48 +
-         head.application.size();
+  return sizeof(Head) + head.clock.size() * 64 + head.merge_parents.size() * 32 + head.prefixes.size() * 48 + head.application.size();
 }
 
 }  // namespace ath::merged

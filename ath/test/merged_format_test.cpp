@@ -7,7 +7,8 @@
 
 // The merged engine's stored form (ath/merged/format.h), against its specification:
 // - decision 29: an inode number is a 16-bit prefix above a 48-bit counter; the head carries the
-//   prefixes as policy, which no ordinary commit moves, and each prefix's counter, which only rises;
+//   prefixes as policy, which no ordinary commit moves, and no counter (decision 50);
+// - decision 51: a record carries its birth stamp, read back as written;
 // - decision 30: one record per file under its inode number, a name index under (parent, name), a
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
 // - decision 40: a keyed file holds its size and stored byte count alone, and each extent is an entry under (inode, end),
@@ -83,6 +84,7 @@ FileRecord file(Ino ino, const std::string& name, size_t extents) {
   out.ctime = 1001;
   out.parent = meta::root_ino;
   out.name = name;
+  out.born = stamp(9, 1, 1);
   out.name_stamp = stamp(10, 1, 1);
   out.content_stamp = stamp(11, 1, 2);
   out.xattrs["user.a"] = Bytes{1, 2, 3};
@@ -353,8 +355,6 @@ Head sample_head() {
   head.root = ObjectId{};
   head.prefixes[node(1)] = 1;
   head.prefixes[node(2)] = 2;
-  head.counters[1] = 10;
-  head.counters[2] = 3;
   head.application = Bytes{9, 9};
   return head;
 }
@@ -374,7 +374,10 @@ TEST(MergedFormatHeadTest, GenesisIsFloorZeroAndHoldsNothing) {
   const auto again = encode_head(genesis);
   EXPECT_TRUE(std::equal(again.begin(), again.end(), genesis_payload().begin(), genesis_payload().end()));
   Head bad = genesis;
-  bad.counters[1] = 1;
+  bad.prefixes[node(1)] = 1;
+  EXPECT_THROW(encode_head(bad), std::invalid_argument);
+  bad = genesis;
+  bad.application = Bytes{1};
   EXPECT_THROW(encode_head(bad), std::invalid_argument);
   Bytes longer(genesis_payload().begin(), genesis_payload().end());
   longer.push_back(0);
@@ -387,12 +390,6 @@ TEST(MergedFormatHeadTest, NumberingFaultsAreRefused) {
   EXPECT_THROW(encode_head(head), std::invalid_argument);
   head = sample_head();
   head.prefixes[node(3)] = 0;
-  EXPECT_THROW(encode_head(head), std::invalid_argument);
-  head = sample_head();
-  head.counters[7] = 1;
-  EXPECT_THROW(encode_head(head), std::invalid_argument);
-  head = sample_head();
-  head.counters[1] = ino_counter_max + 1;
   EXPECT_THROW(encode_head(head), std::invalid_argument);
   head = sample_head();
   head.application = Bytes(application_max + 1);
@@ -432,7 +429,7 @@ TEST(MergedFormatHeadTest, ThePrefixesArePolicy) {
   EXPECT_EQ(fields.clock, head.clock);
   EXPECT_EQ(fields.root, head.root);
   EXPECT_FALSE(fields.policy.empty());
-  head.counters[1] = 11;
+  head.application = Bytes{7};
   EXPECT_EQ(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
   head.prefixes[node(3)] = 3;
   EXPECT_NE(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
@@ -461,7 +458,6 @@ TEST_F(MergedFormatDeltaTest, ADeltaGivesTheHeadItWasMadeFrom) {
   HeadDelta delta;
   delta.clock[node(1)] = 5;
   delta.clock[node(3)] = 1;
-  delta.counters[1] = 11;
   delta.merge_parents = std::vector<dagda::heads::Hash256>{};
   const auto r = root();
   const auto f = file(make_ino(1, 11), "a", 10);
@@ -478,7 +474,6 @@ TEST_F(MergedFormatDeltaTest, ADeltaGivesTheHeadItWasMadeFrom) {
   EXPECT_EQ(head.clock.at(node(1)), 5u);
   EXPECT_EQ(head.clock.at(node(2)), 1u);
   EXPECT_EQ(head.clock.at(node(3)), 1u);
-  EXPECT_EQ(head.counters.at(1), 11u);
   EXPECT_TRUE(head.merge_parents.empty());
   EXPECT_EQ(head.prefixes, parent.prefixes);
   ASSERT_TRUE(head.root.has_value());
@@ -497,12 +492,10 @@ TEST_F(MergedFormatDeltaTest, HeadDeltaSaysOnlyWhatADeltaCan) {
   const auto before = sample_head();
   auto after = before;
   after.clock[node(1)] = 9;
-  after.counters[2] = 4;
   after.application = Bytes{1};
   const auto delta = head_delta(before, after);
   ASSERT_TRUE(delta.has_value());
   EXPECT_EQ(delta->clock.size(), 1u);
-  EXPECT_EQ(delta->counters.size(), 1u);
   EXPECT_FALSE(delta->merge_parents.has_value());
   EXPECT_EQ(delta->application, Bytes{1});
   const auto applied = codec.apply_delta(std::make_shared<const Head>(before), encode_delta(*delta), &store);
@@ -522,9 +515,6 @@ TEST_F(MergedFormatDeltaTest, HeadDeltaSaysOnlyWhatADeltaCan) {
   moved = before;
   moved.clock[node(1)] = 3;
   EXPECT_FALSE(head_delta(before, moved).has_value());
-  moved = before;
-  moved.counters[1] = 9;
-  EXPECT_FALSE(head_delta(before, moved).has_value());
   Head genesis;
   genesis.floor = 0;
   EXPECT_FALSE(head_delta(genesis, before).has_value());
@@ -535,12 +525,9 @@ TEST_F(MergedFormatDeltaTest, ADeltaThatCannotApplyIsRefused) {
   HeadDelta back;
   back.clock[node(1)] = 3;
   EXPECT_THROW(codec.apply_delta(parent, encode_delta(back), &store), DecodeError);
-  HeadDelta lower;
-  lower.counters[1] = 9;
-  EXPECT_THROW(codec.apply_delta(parent, encode_delta(lower), &store), DecodeError);
-  HeadDelta unknown;
-  unknown.counters[7] = 1;
-  EXPECT_THROW(codec.apply_delta(parent, encode_delta(unknown), &store), DecodeError);
+  HeadDelta wide;
+  wide.application = Bytes(application_max + 1);
+  EXPECT_THROW(encode_delta(wide), std::invalid_argument);
   HeadDelta keys;
   keys.upsert[listing_key(1, 5)] = Listed{};
   EXPECT_THROW(codec.apply_delta(parent, encode_delta(keys), nullptr), DecodeError);

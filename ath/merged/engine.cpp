@@ -35,7 +35,7 @@ dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& node
   if (const auto fault = volume_fault(volume)) throw std::invalid_argument("merged founding: " + *fault);
 
   // The root is inode 1, under prefix 0: founding numbers nothing.
-  Edit made(tree, std::nullopt, nodes, Stamp{time_ns, NodeId{}, dagda::heads::Dot{}}, 0, 0);
+  Edit made(tree, std::nullopt, nodes, Stamp{time_ns, NodeId{}, dagda::heads::Dot{}}, 0, nullptr);
   if (!made.found(root).ok()) throw std::logic_error("merged founding: the root was not made");
   if (!made.found_volume(volume).ok()) throw std::logic_error("merged founding: the volume record was not made");
   Head head;
@@ -45,9 +45,9 @@ dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& node
   return std::make_shared<const Head>(std::move(head));
 }
 
-Engine::Engine(const Tree& tree, Heads& heads, Joining& joining, Executor work, const dannan::contract::Schedule& schedule,
+Engine::Engine(const Tree& tree, Heads& heads, Joining& joining, Edit::Draw draw, Executor work, const dannan::contract::Schedule& schedule,
                const dannan::contract::WallClock& wall, Limits limits)
-    : _tree(tree), _heads(heads), _joining(joining), _work(std::move(work)), _schedule(schedule), _wall(wall), _limits(limits) {}
+    : _tree(tree), _heads(heads), _joining(joining), _draw(std::move(draw)), _work(std::move(work)), _schedule(schedule), _wall(wall), _limits(limits) {}
 
 void Engine::join() {
   if (_joining.holds()) return;
@@ -85,7 +85,7 @@ Reply<T> Engine::read(const std::function<Reply<T>(Edit&)>& operation) {
   Reply<T> reply;
   _heads.read([&](const dagda::heads::State& head, const dagda::heads::TreeNodeStore& reader) {
     // A read numbers nothing: prefix 0.
-    Edit view(_tree, Codec::head_of(head).root, reader, Stamp{}, 0, 0);
+    Edit view(_tree, Codec::head_of(head).root, reader, Stamp{}, 0, nullptr);
     reply = operation(view);
   });
   return reply;
@@ -96,7 +96,7 @@ Reply<T> Engine::change(const std::function<Reply<T>(Edit&)>& operation) {
   Reply<T> reply;
   try {
     _heads.commit([&](const dagda::heads::State& parent) {
-      return std::make_unique<EditMutation>(_tree, parent, [&](Edit& edit) {
+      return std::make_unique<EditMutation>(_tree, parent, _draw, [&](Edit& edit) {
         reply = operation(edit);
         // Before the commit, so no read finds the head without the file and no copy of it.
         if (reply.ok()) keep_held(edit.removed());
@@ -118,7 +118,7 @@ Reply<T> Engine::on_inode(meta::Ino ino, bool changes, const std::function<Reply
   const auto kept = _kept.find(ino);
   if (kept == _kept.end()) return reply;
   const Stamp now{static_cast<int64_t>(_wall.unix_us()) * 1000, NodeId{}, dagda::heads::Dot{}};
-  Edit copy(_tree, kept->second.root, *kept->second.store, now, 0, 0);
+  Edit copy(_tree, kept->second.root, *kept->second.store, now, 0, nullptr);
   Reply<T> local = operation(copy);
   if (changes && local.ok() && !copy.changes().empty()) kept->second.root = _tree.update(kept->second.root, *kept->second.store, copy.changes());
   if constexpr (std::is_same_v<T, meta::Attr>) {

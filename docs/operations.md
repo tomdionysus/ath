@@ -231,7 +231,11 @@ P.1 and P.5, and these additions.
 - **M.16** Locks exclude only among clients of one node.
 - **M.17** Quota is enforced on each side of a split. After a merge the total may be over; further writes then give
   `EDQUOT` until it is under.
-- **M.18** Inode numbers follow C.2, derived from the file's identity in the namespace.
+- **M.18** Inode numbers follow C.2. A number is the making node's 16-bit prefix above a 48-bit counter drawn at
+  random, drawn again past any number the node's head holds. Each file carries the stamp of the change that made
+  it. Two files a merge finds under one number with different births both stand: the later born moves, with its
+  entries, extents and conflicts, to a number derived from its number and birth under the same prefix, the same on
+  every node that merges.
 - **M.19** atime always equals mtime; a read never commits a change, and T.6 does not apply.
 - **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
   request.

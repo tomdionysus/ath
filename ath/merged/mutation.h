@@ -45,8 +45,9 @@ class EditMutation final : public dagda::heads::Mutation {
   // answer (an Attr, a page) where its caller can take it after the commit.
   using Operation = std::function<meta::Error(Edit&)>;
 
-  // `tree` outlives the mutation; `parent` is the attempt's parent state, a merged Head.
-  EditMutation(const Tree& tree, const dagda::heads::State& parent, Operation operation);
+  // `tree` outlives the mutation; `parent` is the attempt's parent state, a merged Head; `draw`
+  // numbers a made file (Edit).
+  EditMutation(const Tree& tree, const dagda::heads::State& parent, Edit::Draw draw, Operation operation);
 
   void edit(const dagda::heads::MutationContext& context) override;
   void stamp(const dagda::heads::MutationContext& context) override;
@@ -61,14 +62,12 @@ class EditMutation final : public dagda::heads::Mutation {
 
  private:
   const Tree& _tree;
+  const Edit::Draw _draw;
   const Operation _operation;
   // The working head, from the parent with its merge parents cleared.
   Head _head;
   bool _had_parents = false;
   Tree::Changes _changes;
-  std::optional<uint16_t> _prefix;
-  uint64_t _counter = 0;
-  bool _counter_moved = false;
   HeadClock _clock;
   std::vector<FileRecord> _removed;
   std::vector<ObjectId> _introduced;

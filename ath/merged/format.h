@@ -39,8 +39,9 @@
 // cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
 // two heads holding different records is refused: they are of two volumes.
 //
-// Inode numbers are a node's 16-bit prefix above its own 48-bit counter (decision 29). The head
-// holds the prefixes, which only founding sets, and each prefix's counter.
+// Inode numbers are a node's 16-bit prefix above a 48-bit counter drawn at random (decisions 29,
+// 50, 51). The head holds the prefixes, which founding and a joiner's policy commit set. Each file
+// record holds its birth stamp, so a merge tells two files given one number apart.
 //
 // Plain code: no I/O, no clock. Every reader here is a parser of untrusted bytes (they come from
 // other nodes): bounded, refusing what it does not understand by throwing dannan::net::DecodeError,
@@ -96,6 +97,9 @@ inline constexpr size_t delta_changes_max = 65536;
 // The inode number of `counter` under `prefix`.
 constexpr Ino make_ino(uint16_t prefix, uint64_t counter) noexcept { return (uint64_t{prefix} << ino_counter_bits) | (counter & ino_counter_max); }
 constexpr uint16_t ino_prefix(Ino ino) noexcept { return static_cast<uint16_t>(ino >> ino_counter_bits); }
+// Whether a file may take `counter` (decision 50): not 0, and below the highest, kept clear so a
+// listing cookie, the number and 2, cannot wrap.
+constexpr bool counter_usable(uint64_t counter) noexcept { return counter != 0 && counter < ino_counter_max - 2; }
 
 // Who gave a record its name or content, and when: the commit time on the committing node's
 // bounded clock, the node, and the change's dot. Ordered as decision 21 orders changes: by time, the
@@ -126,6 +130,9 @@ struct FileRecord {
   // them; a merge recounts them from what it changed.
   uint32_t subdirs = 0;
   uint64_t entries = 0;
+
+  // The stamp of the change that made the file (decision 51); it never changes.
+  Stamp born;
 
   Ino parent = 0;
   std::string name;
@@ -291,8 +298,6 @@ struct Head {
   std::optional<ObjectId> root;
   // Decision 29: each node's prefix, set at founding and moved only by a policy commit.
   std::map<NodeId, uint16_t> prefixes;
-  // The highest counter used under each prefix; a merge takes the larger.
-  std::map<uint16_t, uint64_t> counters;
   // The application's root (decision 12), opaque here.
   Bytes application;
 
@@ -300,12 +305,11 @@ struct Head {
 };
 
 // What a delta does to a head: the clock's entries that moved, the parents when they changed, the
-// counters that moved, the application root when it changed, and the tree's keys. Floor and
+// application root when it changed, and the tree's keys. Floor and
 // prefixes never change in a delta.
 struct HeadDelta {
   HeadClock clock;
   std::optional<std::vector<Hash256>> merge_parents;
-  std::map<uint16_t, uint64_t> counters;
   std::optional<Bytes> application;
   std::vector<std::string> erase;
   std::map<std::string, Item> upsert;

@@ -13,7 +13,7 @@
 // two, minted alike on both sides). What it proves, once the last split has healed and the nodes
 // have reconciled:
 //
-//   M.3, M.8     every node holds the same namespace, clock and counters.
+//   M.3, M.8     every node holds the same namespace and clock.
 //   M.1, M.7     no acknowledged change is lost: a made file is there, in the namespace or kept as a
 //                conflict, unless a removal of it was acknowledged; an attribute set is on its file
 //                or on a conflict kept of it, unless a later change to that file saw it (M.8, M.12).
@@ -77,8 +77,9 @@ struct SimNode {
         author(node(static_cast<uint8_t>(100 + tag))),
         claim(prefixes, node(tag)),
         joining(node(tag), claim),
+        draws(tag),
         heads(store, founded, node(tag), author, wall),
-        engine(tree, heads, joining, work.get_executor(), schedule, wall, Engine::Limits{}) {}
+        engine(tree, heads, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{}) {}
 
   test::WallFake wall;
   const NodeId author;
@@ -88,6 +89,7 @@ struct SimNode {
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim;
   Joining joining;
+  test::DrawFake draws;
   test::HeadsFake heads;
   Engine engine;
 };
@@ -105,7 +107,7 @@ struct Change {
   HeadClock clock;
 };
 
-// A namespace as the checker compares it: every tree entry, the clock and the counters.
+// A namespace as the checker compares it: every tree entry and the clock.
 struct Snapshot {
   std::map<std::string, Item> items;
 };
@@ -350,18 +352,13 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     }
   }
 
-  // The bytes the checker compares: every entry, the clock and the counters.
+  // The bytes the checker compares: every entry and the clock.
   Bytes value_of(const Head& head) {
     dannan::net::Writer out;
     out.u32(static_cast<uint32_t>(head.clock.size()));
     for (const auto& [author, sequence] : head.clock) {
       out.fixed(author.bytes);
       out.u64(sequence);
-    }
-    out.u32(static_cast<uint32_t>(head.counters.size()));
-    for (const auto& [prefix, counter] : head.counters) {
-      out.u16(prefix);
-      out.u64(counter);
     }
     const auto items = items_of(head);
     out.u32(static_cast<uint32_t>(items.size()));

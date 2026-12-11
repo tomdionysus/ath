@@ -46,6 +46,27 @@ struct Version {
   bool content_secondary = false;
 };
 
+// Decision 51: the fixed mixer a moved file's number is derived from (splitmix64's finaliser), so
+// every node merging the same heads moves it to the same number.
+uint64_t mix(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+uint64_t move_seed(Ino ino, const Stamp& born) {
+  uint64_t h = mix(ino);
+  h = mix(h ^ static_cast<uint64_t>(born.time));
+  for (const uint8_t byte : born.node.bytes) h = mix(h ^ byte);
+  for (const uint8_t byte : born.dot.author.bytes) h = mix(h ^ byte);
+  return mix(h ^ born.dot.sequence);
+}
+
+// Numbers one move tries before the merge gives up: with a prefix held to half its numbers, the
+// chance that every one is held is 2^-32.
+constexpr unsigned moves_max = 32;
+
 // A name a merge gives a directory holding entries that gave way to another (M.11b): its own, cut
 // to leave room, and its inode number.
 std::string beside_name(const std::string& name, Ino ino) {
@@ -83,6 +104,7 @@ class Merging {
         _held[held->first].emplace_back(key, difference);
       }
     }
+    if (auto why = renumber()) return why;
     for (auto& [ino, version] : _files) {
       if (auto why = settle(version)) return why;
     }
@@ -103,6 +125,14 @@ class Merging {
 
  private:
   enum class Side { primary, secondary };
+
+  // A file the merge moved to a new number (decision 51): the number it left, the side that held it
+  // there, and its birth.
+  struct Move {
+    Ino from = 0;
+    Side side = Side::primary;
+    Stamp born;
+  };
 
   // The walk's stop, when Dagda gave one.
   void pause() const {
@@ -174,6 +204,70 @@ class Merging {
       settled.ctime = std::max(primary.ctime, secondary.ctime);
     }
     version.settled = std::move(settled);
+    return std::nullopt;
+  }
+
+  // Decision 51: two records under one number with different births are two files, the later born
+  // made where the earlier was not yet seen (a node restored from a backup). The later born moves,
+  // on the side that holds it, to a number derived from its number and birth; its children on that
+  // side follow it, and its extents and conflicts are moved as the changes are written.
+  std::optional<std::string> renumber() {
+    std::vector<std::pair<Ino, Side>> collided;
+    for (const auto& [ino, version] : _files) {
+      if (version.primary && version.secondary && version.primary->born != version.secondary->born) {
+        collided.emplace_back(ino, version.secondary->born > version.primary->born ? Side::secondary : Side::primary);
+      }
+    }
+    std::map<std::pair<Ino, Side>, Ino> moved_to;
+    for (const auto& [from, side] : collided) {
+      auto& held = side == Side::primary ? _files[from].primary : _files[from].secondary;
+      FileRecord record = std::move(*held);
+      held.reset();
+      const auto target = number_for(record);
+      if (!target) return "no number to move a file to";
+      if (side == Side::primary) {
+        _original[from] = record;
+        _original[*target] = std::nullopt;
+      }
+      _moved[*target] = Move{from, side, record.born};
+      moved_to[{from, side}] = *target;
+      record.ino = *target;
+      auto& there = side == Side::primary ? _files[*target].primary : _files[*target].secondary;
+      if (there) return "a file under two numbers";
+      there = std::move(record);
+    }
+    if (moved_to.empty()) return std::nullopt;
+    for (auto& [ino, version] : _files) {
+      for (const Side side : {Side::primary, Side::secondary}) {
+        auto& record = side == Side::primary ? version.primary : version.secondary;
+        if (!record) continue;
+        const auto found = moved_to.find({record->parent, side});
+        if (found == moved_to.end()) continue;
+        if (side == Side::primary && _original.count(ino) == 0) _original[ino] = record;
+        record->parent = found->second;
+      }
+    }
+    return std::nullopt;
+  }
+
+  // The number a moved file takes: derived from its number and birth, under the same prefix, past
+  // any number either head holds for another file. A head holding this file there already (moved by
+  // an earlier merge) is the same file.
+  std::optional<Ino> number_for(const FileRecord& record) {
+    const uint64_t seed = move_seed(record.ino, record.born);
+    for (unsigned attempt = 0; attempt < moves_max; ++attempt) {
+      const uint64_t counter = mix(seed + attempt) & ino_counter_max;
+      if (!counter_usable(counter)) continue;
+      const Ino ino = make_ino(ino_prefix(record.ino), counter);
+      if (ino == record.ino || _moved.count(ino) != 0) continue;
+      bool free = true;
+      for (const Head* head : {&_p, &_s}) {
+        pause();
+        const auto item = _tree.lookup(*head->root, file_key(ino), _reader, false);
+        if (item && std::get<FileRecord>(*item).born != record.born) free = false;
+      }
+      if (free) return ino;
+    }
     return std::nullopt;
   }
 
@@ -460,6 +554,7 @@ class Merging {
       _conflicts[key] = std::move(conflict);
       ++_created;
     }
+    move_conflicts();
     // A file gone takes its content and cycle conflicts with it.
     std::set<Ino> gone;
     for (const auto& [ino, version] : _files) {
@@ -473,6 +568,42 @@ class Merging {
     }
     for (auto& [key, conflict] : _conflicts) {
       if (conflict && conflict->kind != Conflict::Kind::name && gone.count(conflict->alternative.ino) != 0) conflict.reset();
+    }
+  }
+
+  // A moved file's conflicts, from the side it moved on, go with it to its new number, each with its
+  // extents; under the number it left, the primary's are erased and the secondary's not taken.
+  void move_conflicts() {
+    for (const auto& [ino, move] : _moved) {
+      const Head& from = move.side == Side::primary ? _p : _s;
+      std::vector<std::pair<std::string, Conflict>> found;
+      pause();
+      _tree.for_each_with_prefix(*from.root, _reader, conflict_prefix(move.from), [&](const std::string& key, const Item& item) {
+        const auto& conflict = std::get<Conflict>(item);
+        if (conflict.alternative.born == move.born) found.emplace_back(key, conflict);
+      });
+      for (auto& [old, conflict] : found) {
+        if (move.side == Side::primary) {
+          _conflicts[old] = std::nullopt;
+        } else {
+          _conflicts.erase(old);
+          _kept.erase(old);
+        }
+        conflict.alternative.ino = ino;
+        const std::string key = conflict_key(conflict);
+        if (const auto there = _conflicts.find(key); there != _conflicts.end()) {
+          if (there->second && !supersedes(conflict, *there->second)) continue;
+        } else if (auto item = _tree.lookup(*_p.root, key, _reader, true)) {
+          if (!supersedes(conflict, std::get<Conflict>(*item))) continue;
+          _replaced.insert(key);
+        }
+        auto& kept = _kept[key];
+        kept.clear();
+        pause();
+        _tree.for_each_with_prefix(*from.root, _reader, conflict_extent_prefix(old),
+                                   [&](const std::string& at, const Item& item) { kept[conflict_extent_key(key, conflict_extent_of_key(at)->second)] = item; });
+        _conflicts[key] = std::move(conflict);
+      }
     }
   }
 
@@ -493,7 +624,9 @@ class Merging {
     Tree::Changes erase;
     Tree::Changes put;
     for (const auto& [ino, version] : _files) {
-      const auto& was = version.primary;
+      // The primary's tree as it is, where a move changed what the merge holds for it.
+      const auto original = _original.find(ino);
+      const auto& was = original != _original.end() ? original->second : version.primary;
       const auto& now = version.settled;
       if (was && !now) erase[file_key(ino)] = std::nullopt;
       if (was && was->parent != 0 && (!now || now->parent != was->parent || now->name != was->name)) {
@@ -509,7 +642,19 @@ class Merging {
       // extent entries where the heads differ; where they agree, the primary's tree holds them
       // already. Entries of a file gone, or whose record the heads agree on, are left for
       // collection (decision 41).
-      if (version.content_secondary) {
+      const auto move = _moved.find(ino);
+      if (move != _moved.end() && (move->second.side == Side::secondary) == version.content_secondary) {
+        // A moved file's content from the side it moved on: its extents, from under the number it
+        // left, replace any the primary holds under its new one.
+        const Head& from = move->second.side == Side::primary ? _p : _s;
+        pause();
+        _tree.for_each_with_prefix(*_p.root, _reader, extent_prefix(ino), [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        pause();
+        _tree.for_each_with_prefix(*from.root, _reader, extent_prefix(move->second.from), [&](const std::string& at, const Item& item) {
+          claim(std::get<ExtentEntry>(item).piece);
+          put[extent_key(ino, extent_of_key(at)->second)] = item;
+        });
+      } else if (version.content_secondary) {
         if (const auto entries = _entries.find(ino); entries != _entries.end()) {
           for (const auto& [key, difference] : entries->second) {
             if (!difference.after) {
@@ -562,6 +707,11 @@ class Merging {
   const dagda::heads::TreeNodeStore& _reader;
   const dagda::heads::TreePause& _pause;
   std::map<Ino, Version> _files;
+  // Files moved to a new number, by that number (decision 51).
+  std::map<Ino, Move> _moved;
+  // The primary's record of a file as its tree holds it, where a move changed it: the file that left
+  // a number, nothing under the number it took, a child whose parent moved.
+  std::map<Ino, std::optional<FileRecord>> _original;
   // The extent entries the heads differ on, by file.
   std::map<Ino, std::vector<std::pair<std::string, Tree::Difference>>> _entries;
   std::map<Ino, std::optional<FileRecord>> _agreed;
@@ -609,8 +759,6 @@ Merge::Result Merge::merge(const std::optional<State>&, const dagda::heads::Merg
     result.why = "merged merge: " + *why;
     return result;
   }
-  head.counters = p.counters;
-  for (const auto& [prefix, counter] : s.counters) head.counters[prefix] = std::max(head.counters[prefix], counter);
   // M.11c: no application hook is given yet; the larger root stands, so the choice is the heads'.
   head.application = std::max(p.application, s.application);
 
@@ -641,10 +789,6 @@ Merge::Result Merge::merge(const std::optional<State>&, const dagda::heads::Merg
       if (found == p.clock.end() || found->second != sequence) delta.clock[author] = sequence;
     }
     delta.merge_parents = head.merge_parents;
-    for (const auto& [prefix, counter] : head.counters) {
-      const auto found = p.counters.find(prefix);
-      if (found == p.counters.end() || found->second != counter) delta.counters[prefix] = counter;
-    }
     if (head.application != p.application) delta.application = head.application;
     if (changes) {
       for (const auto& [key, value] : *changes) {

@@ -11,8 +11,9 @@
 //   decides them: a file has one name, link gives not_permitted and a file's nlink is 1 (M.14);
 //   atime is mtime (M.19); a directory's nlink is 2 and its subdirectories, its size its entries;
 // - a refused operation changes nothing;
-// - a file is numbered by the node's prefix and the next counter; a node without a prefix makes no
-//   file (decision 29);
+// - a file is numbered by the node's prefix and a drawn counter, drawn again past a number held, 0
+//   or the top kept clear, and bounded; a node without a prefix makes no file (decisions 29, 50);
+// - a made file's birth is its make's stamp and never moves (decision 51);
 // - a listing's cookie is the inode number and 2, so it survives changes to the directory (L.1);
 // - the name stamp moves on make and rename, the content stamp on make and on the file's own
 //   changes, and a directory's entries leave its stamps alone (decision 21);
@@ -37,6 +38,7 @@
 
 #include "ath/merged/edit.h"
 #include "ath/merged/mutation.h"
+#include "ath/test/fakes/merged_fakes.h"
 
 namespace ath::merged {
 namespace {
@@ -113,13 +115,12 @@ class MergedEditTest : public ::testing::Test {
   Edit edit(uint16_t prefix = 1) {
     ++_time;
     ++_sequence;
-    return Edit(tree, root, store, stamp(_time, 1, _sequence), prefix, counter);
+    return Edit(tree, root, store, stamp(_time, 1, _sequence), prefix, draws.draw());
   }
 
-  // Commits a change: its set on the tree, its counter kept.
+  // Commits a change: its set on the tree.
   void keep(const Edit& change) {
     if (!change.changes().empty()) root = tree.update(root ? *root : tree.build({}, store), store, change.changes());
-    counter = change.counter();
     for (const auto& gone : change.removed()) removed.push_back(gone);
   }
 
@@ -169,7 +170,7 @@ class MergedEditTest : public ::testing::Test {
   const Tree tree{values, tree_form()};
   MemoryTreeNodeStore store;
   std::optional<ObjectId> root;
-  uint64_t counter = 0;
+  test::DrawFake draws{7};
   std::vector<FileRecord> removed;
 
  private:
@@ -199,14 +200,51 @@ TEST_F(MergedEditTest, TheVolumeRecordIsWrittenOnceAndReadBack) {
 }
 
 TEST_F(MergedEditTest, MakeNumbersByPrefixAndCounter) {
+  draws.line_up({1, 2, 3});
   const Attr a = make(root_ino, "a", regular());
   const Attr b = make(root_ino, "b", regular());
   EXPECT_EQ(a.ino, make_ino(1, 1));
   EXPECT_EQ(b.ino, make_ino(1, 2));
-  EXPECT_EQ(counter, 2u);
   EXPECT_EQ(edit(7).make(root_ino, "c", regular(), owner).value.ino, make_ino(7, 3));
-  // Decision 29: prefix 0 is no node's.
+  // Decision 29: prefix 0 is no node's, and it draws nothing.
+  const uint64_t before = draws.draws();
   EXPECT_EQ(edit(0).make(root_ino, "c", regular(), owner).error, Error::read_only);
+  // Without a draw nothing is numbered.
+  EXPECT_EQ(Edit(tree, root, store, stamp(5000, 1, 900), 1, nullptr).make(root_ino, "c", regular(), owner).error, Error::read_only);
+  EXPECT_EQ(draws.draws(), before);
+}
+
+// Decision 50: a draw that names a held number, 0, or the top kept clear for cookies is drawn
+// again; the draws are bounded, and a make that exhausts them answers no_space and changes nothing.
+TEST_F(MergedEditTest, MakeDrawsAgainAndIsBounded) {
+  draws.line_up({5});
+  const Attr a = make(root_ino, "a", regular());
+  ASSERT_EQ(a.ino, make_ino(1, 5));
+  draws.line_up({5, 0, ino_counter_max, ino_counter_max - 1, 6});
+  EXPECT_EQ(make(root_ino, "b", regular()).ino, make_ino(1, 6));
+  for (int i = 0; i < 40; ++i) draws.line_up({5});
+  Edit change = edit();
+  EXPECT_EQ(change.make(root_ino, "c", regular(), owner).error, Error::no_space);
+  EXPECT_TRUE(change.changes().empty());
+}
+
+// Decision 51: a made file's birth is its make's stamp, and neither a rename nor a change to the
+// file moves it.
+TEST_F(MergedEditTest, MakeStampsTheFilesBirthAndNothingMovesIt) {
+  const Attr f = make(root_ino, "f", regular());
+  const FileRecord made = record(f.ino);
+  EXPECT_EQ(made.born, made.name_stamp);
+  EXPECT_EQ(made.born, made.content_stamp);
+  const Attr d = make(root_ino, "d", directory());
+  EXPECT_GT(record(d.ino).born, made.born);
+  EXPECT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", d.ino, "g", RenameFlag::none, owner); }).ok());
+  EXPECT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); }).ok());
+  const FileRecord after = record(f.ino);
+  EXPECT_GT(after.name_stamp, made.name_stamp);
+  EXPECT_GT(after.content_stamp, made.content_stamp);
+  EXPECT_EQ(after.born, made.born);
+  // The root's birth is founding's.
+  EXPECT_EQ(record(root_ino).born, record(root_ino).name_stamp);
 }
 
 TEST_F(MergedEditTest, MakeGivesTheAttributesOfK2) {
@@ -242,7 +280,6 @@ TEST_F(MergedEditTest, MakeRefusesAndChangesNothing) {
     Edit change = edit();
     EXPECT_EQ(operation(change).error, expected);
     EXPECT_TRUE(change.changes().empty());
-    EXPECT_EQ(change.counter(), counter);
   };
   refused(Error::exists, [&](Edit& e) { return e.make(root_ino, "f", regular(), owner); });
   refused(Error::not_directory, [&](Edit& e) { return e.make(f.ino, "x", regular(), owner); });
@@ -431,6 +468,8 @@ TEST_F(MergedEditTest, ExchangeSwapsTheNames) {
 
 TEST_F(MergedEditTest, ReaddirPagesByCookie) {
   std::vector<Ino> made;
+  // Rising draws, so the inode order is the order made, which is not the names' order.
+  draws.line_up({10, 20, 30, 40, 50, 60});
   for (const char* name : {"c", "a", "b", "d", "e"}) made.push_back(make(root_ino, name, regular()).ino);
   // In inode order, after "." and "..", whatever the names.
   EXPECT_EQ(names(root_ino), (std::vector<std::string>{".", "..", "c", "a", "b", "d", "e"}));
@@ -778,7 +817,6 @@ class MergedMutationTest : public MergedEditTest {
     head.root = root;
     head.prefixes[node(1)] = 1;
     head.prefixes[node(2)] = 2;
-    head.counters[1] = counter;
     return std::make_shared<const Head>(head);
   }
 
@@ -800,7 +838,8 @@ class MergedMutationTest : public MergedEditTest {
 TEST_F(MergedMutationTest, ADeltaGivesTheHeadTheMutationMade) {
   const auto state = parent();
   Attr made;
-  EditMutation mutation(tree, state, [&](Edit& e) {
+  draws.line_up({1});
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) {
     const auto reply = e.make(root_ino, "f", regular(), owner);
     made = reply.value;
     return reply.error;
@@ -815,7 +854,6 @@ TEST_F(MergedMutationTest, ADeltaGivesTheHeadTheMutationMade) {
   const auto made_state = mutation.state();
   const Head& after = Codec::head_of(made_state);
   EXPECT_EQ(made.ino, make_ino(1, 1));
-  EXPECT_EQ(after.counters.at(1), 1u);
   EXPECT_EQ(after.clock.at(node(200)), 7u);
   EXPECT_EQ(after.clock.at(node(50)), 4u);
   EXPECT_EQ(after.clock.at(node(9)), 3u);
@@ -825,6 +863,7 @@ TEST_F(MergedMutationTest, ADeltaGivesTheHeadTheMutationMade) {
   const auto& file = std::get<FileRecord>(*found);
   // The change's stamp: the attempt's time, node and dot.
   EXPECT_EQ(file.name_stamp, (Stamp{5000, node(1), Dot{node(200), 7}}));
+  EXPECT_EQ(file.born, file.name_stamp);
   EXPECT_EQ(file.mtime, 5000);
 
   const Bytes delta = mutation.delta();
@@ -836,7 +875,7 @@ TEST_F(MergedMutationTest, ADeltaGivesTheHeadTheMutationMade) {
 TEST_F(MergedMutationTest, ARefusalEndsTheMutation) {
   make(root_ino, "f", regular());
   const auto state = parent();
-  EditMutation mutation(tree, state, [&](Edit& e) { return e.make(root_ino, "f", regular(), owner).error; });
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) { return e.make(root_ino, "f", regular(), owner).error; });
   Attempt attempt;
   try {
     mutation.edit(context(attempt, state, 1));
@@ -849,7 +888,8 @@ TEST_F(MergedMutationTest, ARefusalEndsTheMutation) {
 TEST_F(MergedMutationTest, ANodeNumbersUnderItsOwnPrefix) {
   const auto state = parent();
   Attr made;
-  EditMutation mutation(tree, state, [&](Edit& e) {
+  draws.line_up({1});
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) {
     const auto reply = e.make(root_ino, "g", regular(), owner);
     made = reply.value;
     return reply.error;
@@ -860,11 +900,9 @@ TEST_F(MergedMutationTest, ANodeNumbersUnderItsOwnPrefix) {
   mutation.advance_clock(ctx);
   mutation.apply(ctx);
   EXPECT_EQ(made.ino, make_ino(2, 1));
-  EXPECT_EQ(Codec::head_of(mutation.state()).counters.at(2), 1u);
-  EXPECT_EQ(Codec::head_of(mutation.state()).counters.at(1), counter);
 
   // A node with no prefix makes no file.
-  EditMutation none(tree, state, [&](Edit& e) { return e.make(root_ino, "h", regular(), owner).error; });
+  EditMutation none(tree, state, draws.draw(), [&](Edit& e) { return e.make(root_ino, "h", regular(), owner).error; });
   Attempt other;
   EXPECT_THROW(none.edit(context(other, state, 3)), Refused);
 }
@@ -872,7 +910,7 @@ TEST_F(MergedMutationTest, ANodeNumbersUnderItsOwnPrefix) {
 TEST_F(MergedMutationTest, AWriteClaimsItsPiece) {
   const Attr f = make(root_ino, "f", regular());
   const auto state = parent();
-  EditMutation mutation(tree, state, [&](Edit& e) { return e.write(f.ino, 0, piece(9, 100), 0, 100, owner).error; });
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) { return e.write(f.ino, 0, piece(9, 100), 0, 100, owner).error; });
   Attempt attempt;
   const auto ctx = context(attempt, state, 1);
   mutation.edit(ctx);
@@ -892,7 +930,7 @@ dagda::heads::State genesis_state() {
 
 TEST_F(MergedMutationTest, GenesisTakesNoChange) {
   const dagda::heads::State genesis = genesis_state();
-  EditMutation mutation(tree, genesis, [](Edit&) { return Error::none; });
+  EditMutation mutation(tree, genesis, draws.draw(), [](Edit&) { return Error::none; });
   Attempt attempt;
   EXPECT_THROW(mutation.edit(context(attempt, genesis, 1)), std::logic_error);
 }

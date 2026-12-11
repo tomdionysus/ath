@@ -137,7 +137,8 @@ TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {
   boost::asio::io_context work;
   boost::asio::io_context caller;
   const dannan::contract::Schedule schedule = [](std::chrono::milliseconds, std::function<void()>) {};
-  merged::Engine engine(parts->tree, heads, joined.joining, work.get_executor(), schedule, wall, merged::Engine::Limits{});
+  test::DrawFake draws(1);
+  merged::Engine engine(parts->tree, heads, joined.joining, draws.draw(), work.get_executor(), schedule, wall, merged::Engine::Limits{});
 
   std::optional<dannan::contract::Outcome<meta::Reply<merged::Volume>>> volume;
   engine.volume(std::chrono::milliseconds(1000), caller.get_executor(), [&](auto answer) { volume = std::move(answer); });

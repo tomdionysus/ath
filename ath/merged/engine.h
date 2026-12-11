@@ -76,9 +76,10 @@ class Engine final : public meta::Metadata {
 
   // `tree`, `heads`, `joining`, `wall` and `schedule` outlive the engine; `work` runs the space's
   // blocking calls. `joining` claims this node's prefix before its first make when its head gives it
-  // none (decision 48). `wall` stamps a change to a file kept for its holds.
-  Engine(const Tree& tree, Heads& heads, Joining& joining, Executor work, const dannan::contract::Schedule& schedule, const dannan::contract::WallClock& wall,
-         Limits limits);
+  // none (decision 48). `draw` numbers a made file (decision 50), called on the work executor's
+  // threads, so it is safe from any thread. `wall` stamps a change to a file kept for its holds.
+  Engine(const Tree& tree, Heads& heads, Joining& joining, Edit::Draw draw, Executor work, const dannan::contract::Schedule& schedule,
+         const dannan::contract::WallClock& wall, Limits limits);
 
   void getattr(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
   void lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
@@ -149,6 +150,7 @@ class Engine final : public meta::Metadata {
   const Tree& _tree;
   Heads& _heads;
   Joining& _joining;
+  const Edit::Draw _draw;
   const Executor _work;
   const dannan::contract::Schedule& _schedule;
   const dannan::contract::WallClock& _wall;

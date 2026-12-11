@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## 4b step 8 (a) to (d): drawn inode numbers and renumbering at the merge (2026-12-11)
+
+Decisions 50 and 51. The form at version 1 in place: `FileRecord` carries `born`, `Head` and `HeadDelta` carry no
+counters. A make draws its 48-bit counter under the node's prefix through an injected `Edit::Draw` (EditMutation and
+Engine take it; `test::DrawFake` in tests), draws again past a held or unusable number, at most 32 times, then
+answers ENOSPC; `counter_usable` is shared by the make and the merge. The merge treats two records under one number
+with different births as two files and moves the later born to a number derived from (number, birth) by a fixed
+mixer, past any number either head holds for another file, with its children, extents and conflicts. Proved: the
+restore test enabled (the fake restoring under a new dot author, as Dagda 0.8.6's guard), a collision alike in either
+order, a moved directory keeping its child and a later merge finding it where it moved, a moved conflict, a moved
+keyed file's entries; the readdir test given rising draws. Gate: `check` and `release` 309 of 309, none disabled, on
+a build node. Left: (e), ESTALE for a handle on the number a file left; the root's wiring of the draw (step 3).
+
 ## 4b step 7a: a joiner's prefix (2026-12-11)
 
 `ath/merged/joining.{h,cpp}`: the `PrefixClaim` port and `Joining`, the engine claiming before a joiner's first

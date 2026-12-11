@@ -101,6 +101,7 @@ merged::FileRecord sample_file() {
   file.name_stamp.time = 5;
   file.name_stamp.dot.sequence = 1;
   file.content_stamp = file.name_stamp;
+  file.born = file.name_stamp;
   file.xattrs["user.k"] = Bytes{1, 2};
   data::PieceRef piece;
   piece.name = Bytes(data::piece_name_size, 3);
@@ -133,13 +134,11 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   std::vector<Bytes> out;
   merged::Head head;
   head.prefixes[dagda::heads::NodeId{}] = 1;
-  head.counters[1] = 9;
   head.clock[dagda::heads::NodeId{}] = 3;
   out.push_back(with_pick(pick_head, merged::encode_head(head)));
   const auto genesis = merged::genesis_payload();
   out.push_back(with_pick(pick_head, Bytes(genesis.begin(), genesis.end())));
   merged::HeadDelta delta;
-  delta.counters[1] = 10;
   const auto file = sample_file();
   delta.upsert[merged::file_key(file.ino)] = file;
   delta.upsert[merged::name_key(file.parent, file.name)] = merged::NameLink{file.ino};

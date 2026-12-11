@@ -17,11 +17,16 @@
 // And a fake of the PrefixClaim port (ath/merged/joining.h): every node's claim on one register in
 // memory, as the agreement keeps it, each node given the prefix after the highest it was told of or
 // given before, and the same one each time it asks. A test may fail the next claims.
+//
+// And a seeded draw for a made file's counter (Edit::Draw): splitmix64 from the seed, so a run
+// replays, after any values a test lines up first. Thread-safe: one lock.
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -185,6 +190,44 @@ class PrefixClaimFake final : public merged::PrefixClaim {
   PrefixRegister& _prefixes;
   const dagda::heads::NodeId _self;
   std::atomic<uint64_t> _claims{0};
+};
+
+class DrawFake {
+ public:
+  explicit DrawFake(uint64_t seed) : _state(seed) {}
+
+  // The next draws give these, in order, before the seeded ones.
+  void line_up(std::initializer_list<uint64_t> values) {
+    dannan::contract::Lock lock(_mutex);
+    _lined.insert(_lined.end(), values.begin(), values.end());
+  }
+  uint64_t next() {
+    dannan::contract::Lock lock(_mutex);
+    ++_draws;
+    if (!_lined.empty()) {
+      const uint64_t value = _lined.front();
+      _lined.pop_front();
+      return value;
+    }
+    uint64_t z = (_state += 0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+  }
+  uint64_t draws() const {
+    dannan::contract::Lock lock(_mutex);
+    return _draws;
+  }
+  // A draw for an Edit or an engine; this outlives it.
+  merged::Edit::Draw draw() {
+    return [this] { return next(); };
+  }
+
+ private:
+  mutable dannan::contract::Mutex _mutex;
+  uint64_t _state DANNAN_GUARDED_BY(_mutex);
+  std::deque<uint64_t> _lined DANNAN_GUARDED_BY(_mutex);
+  uint64_t _draws DANNAN_GUARDED_BY(_mutex) = 0;
 };
 
 }  // namespace ath::test

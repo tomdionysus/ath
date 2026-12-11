@@ -15,8 +15,8 @@
 
 namespace ath::merged {
 
-EditMutation::EditMutation(const Tree& tree, const dagda::heads::State& parent, Operation operation)
-    : _tree(tree), _operation(std::move(operation)), _head(Codec::head_of(parent)) {
+EditMutation::EditMutation(const Tree& tree, const dagda::heads::State& parent, Edit::Draw draw, Operation operation)
+    : _tree(tree), _draw(std::move(draw)), _operation(std::move(operation)), _head(Codec::head_of(parent)) {
   _had_parents = !_head.merge_parents.empty();
   _head.merge_parents.clear();
 }
@@ -25,18 +25,13 @@ void EditMutation::edit(const dagda::heads::MutationContext& context) {
   // Founding writes the first head whole (decision 29): a change is made on a founded one.
   if (_head.floor == 0) throw std::logic_error("merged mutation: a change on genesis");
   const auto prefix = _head.prefixes.find(context.node);
-  if (prefix != _head.prefixes.end()) _prefix = prefix->second;
-  const uint16_t mine = _prefix.value_or(0);
-  const auto counter = _head.counters.find(mine);
-  _counter = counter == _head.counters.end() ? 0 : counter->second;
+  const uint16_t mine = prefix == _head.prefixes.end() ? 0 : prefix->second;
 
-  Edit change(_tree, _head.root, context.reader, Stamp{context.now_ns, context.node, context.dot}, mine, _counter);
+  Edit change(_tree, _head.root, context.reader, Stamp{context.now_ns, context.node, context.dot}, mine, _draw);
   if (const meta::Error refused = _operation(change); refused != meta::Error::none) throw Refused(refused);
 
   _changes = change.changes();
   _removed = change.removed();
-  _counter_moved = change.counter() != _counter;
-  _counter = change.counter();
   for (const auto& object : change.introduced()) {
     std::array<uint8_t, object_id_size> raw{};
     if (object.size() != raw.size()) throw std::logic_error("merged mutation: a piece id of the wrong size");
@@ -55,7 +50,6 @@ void EditMutation::advance_clock(const dagda::heads::MutationContext& context) {
 }
 
 void EditMutation::apply(const dagda::heads::MutationContext& context) {
-  if (_counter_moved) _head.counters[*_prefix] = _counter;
   if (_changes.empty()) return;
   const ObjectId root = _head.root ? *_head.root : _tree.build({}, context.nodes);
   _head.root = _tree.update(root, context.nodes, _changes);
@@ -67,7 +61,6 @@ Bytes EditMutation::delta() const {
   HeadDelta delta;
   delta.clock = _clock;
   if (_had_parents) delta.merge_parents = std::vector<Hash256>{};
-  if (_counter_moved) delta.counters[*_prefix] = _counter;
   for (const auto& [key, value] : _changes) {
     if (value) {
       delta.upsert.emplace(key, *value);

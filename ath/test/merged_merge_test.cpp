@@ -25,6 +25,9 @@
 // - two nodes for one prefix refuse the merge;
 // - a node restored from a backup that commits before it has its peers' heads loses no
 //   acknowledged file, neither to a reused dot nor to a reused inode number (design 4.8);
+// - decision 51: two files born under one number both stand; the later born moves to a number
+//   derived from its number and birth, the same whichever head is primary and in a later merge,
+//   with its children, its extents and its conflicts;
 // - decision 45: heads of one volume merge, their one record left alone; heads holding two volume
 //   records are of two volumes, and refuse the merge.
 
@@ -41,6 +44,7 @@
 #include <vector>
 
 #include "ath/merged/edit.h"
+#include "ath/test/fakes/merged_fakes.h"
 
 namespace ath::merged {
 namespace {
@@ -78,11 +82,10 @@ NewNode directory(uint32_t mode = 0755) { return NewNode{Type::directory, mode, 
 
 const Caller owner{501, 20, {}};
 
-// One line of history: a tree, the clock of what it has seen, the counters it used.
+// One line of history: a tree and the clock of what it has seen.
 struct Branch {
   std::optional<ObjectId> root;
   HeadClock clock;
-  std::map<uint16_t, uint64_t> counters;
 };
 
 class MergedMergeTest : public ::testing::Test {
@@ -97,13 +100,15 @@ class MergedMergeTest : public ::testing::Test {
   void on(Branch& branch, uint8_t author, Operation operation) {
     const uint16_t prefix = author;
     const uint64_t sequence = ++_sequences[author];
-    Stamp stamp{++_time, node(author), Dot{node(static_cast<uint8_t>(author + 100)), sequence}};
-    Edit change(tree, branch.root, store, stamp, prefix, branch.counters[prefix]);
+    Stamp stamp{++_time, node(author), Dot{node(dot_author(author)), sequence}};
+    Edit change(tree, branch.root, store, stamp, prefix, draws.draw());
     ASSERT_EQ(operation(change), meta::Error::none);
     if (!change.changes().empty()) branch.root = tree.update(branch.root ? *branch.root : tree.build({}, store), store, change.changes());
     branch.clock[stamp.dot.author] = sequence;
-    branch.counters[prefix] = change.counter();
   }
+
+  // The dot author node `author` commits under: a new one after each restore.
+  uint8_t dot_author(uint8_t author) { return static_cast<uint8_t>(author + 100 + 20 * _restores[author]); }
 
   Attr make(Branch& branch, uint8_t author, Ino parent, const std::string& name, const NewNode& made) {
     Attr out;
@@ -120,7 +125,6 @@ class MergedMergeTest : public ::testing::Test {
     head.clock = branch.clock;
     head.root = branch.root;
     for (uint8_t n = 1; n <= 3; ++n) head.prefixes[node(n)] = n;
-    head.counters = branch.counters;
     return std::make_shared<const Head>(head);
   }
 
@@ -147,11 +151,10 @@ class MergedMergeTest : public ::testing::Test {
     const Head& head = Codec::head_of(result.state);
     out.root = head.root;
     out.clock = head.clock;
-    out.counters = head.counters;
     return out;
   }
 
-  Edit reader(const Branch& branch) { return Edit(tree, branch.root, store, Stamp{}, 0, 0); }
+  Edit reader(const Branch& branch) { return Edit(tree, branch.root, store, Stamp{}, 0, nullptr); }
 
   std::optional<Attr> find(const Branch& branch, Ino parent, const std::string& name) {
     const auto reply = reader(branch).lookup(parent, name);
@@ -213,19 +216,25 @@ class MergedMergeTest : public ::testing::Test {
     }
   }
 
-  // Node `author` restored from a backup: its next change counts on from `sequence`.
-  void restore(uint8_t author, uint64_t sequence) { _sequences[author] = sequence; }
+  // Node `author` restored from a backup, as Dagda 0.8.6's guard does it: it commits under a new
+  // dot author from its first change on, so it reuses no dot; its prefix, and so its numbers, stay.
+  void restore(uint8_t author) {
+    ++_restores[author];
+    _sequences[author] = 0;
+  }
 
   const Values values;
   const Tree tree{values, tree_form()};
   const Codec codec{tree};
   const Merge merger{tree};
   MemoryTreeNodeStore store;
+  test::DrawFake draws{3};
   Branch base;
 
  private:
   int64_t _time = 1000;
   std::map<uint8_t, uint64_t> _sequences;
+  std::map<uint8_t, unsigned> _restores;
 };
 
 TEST_F(MergedMergeTest, ChangesNeitherSawBothStand) {
@@ -239,8 +248,6 @@ TEST_F(MergedMergeTest, ChangesNeitherSawBothStand) {
   EXPECT_EQ(record(m, root_ino).entries, 2u);
   EXPECT_EQ(record(m, root_ino).subdirs, 1u);
   EXPECT_EQ(record(m, d.ino).entries, 1u);
-  EXPECT_EQ(m.counters.at(2), 1u);
-  EXPECT_EQ(m.counters.at(3), 1u);
   EXPECT_TRUE(conflicts(m).empty());
   counts_agree(m);
 }
@@ -261,18 +268,19 @@ TEST_F(MergedMergeTest, ARemovalStandsOnlyWhenTheRemoverSawEverything) {
 }
 
 // Design 4.8: node 2 is restored from a backup taken before it made "f", and makes "g" before it
-// has its peers' heads. Its author counts on from the backup, so "g" carries the dot "f" carried,
-// which the peers' clock covers; its counter does too, so "g" takes the inode "f" has. Both files
-// were acknowledged, and both must stand, each under its own inode. Disabled until Dagda 0.8.6's
-// author chain and Ath's answer to a restored node's counters land: today "g" is taken as seen and
-// removed, and the two files are merged as one.
-TEST_F(MergedMergeTest, DISABLED_ANodeRestoredFromABackupLosesNoAcknowledgedFile) {
+// has its peers' heads. It commits under a new dot author (Dagda 0.8.6's guard), so "g" is not
+// taken as seen; it draws the number "f" was given, which its backup does not hold. Both files were
+// acknowledged, and both must stand, each under its own inode.
+TEST_F(MergedMergeTest, ANodeRestoredFromABackupLosesNoAcknowledgedFile) {
   make(base, 1, root_ino, "d", directory());
   Branch backup = base;
+  draws.line_up({77});
   const Attr f = make(base, 2, root_ino, "f", regular());
   const Branch peers = base;
-  restore(2, 0);
+  restore(2);
+  draws.line_up({77});
   const Attr g = make(backup, 2, root_ino, "g", regular());
+  ASSERT_EQ(f.ino, g.ino);
   const Branch m = merged(merge(peers, backup));
   const auto kept_f = find(m, root_ino, "f");
   const auto kept_g = find(m, root_ino, "g");
@@ -280,6 +288,102 @@ TEST_F(MergedMergeTest, DISABLED_ANodeRestoredFromABackupLosesNoAcknowledgedFile
   ASSERT_TRUE(kept_g.has_value()) << "the file made after the restore was lost";
   EXPECT_NE(kept_f->ino, kept_g->ino) << "two files share inode " << f.ino << " (g was given " << g.ino << ")";
   counts_agree(m);
+}
+
+TEST_F(MergedMergeTest, TwoFilesBornUnderOneNumberBothStandWhicheverHeadIsPrimary) {
+  Branch a = base, b = base;
+  draws.line_up({500});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  restore(2);
+  draws.line_up({500});
+  const Attr g = make(b, 2, root_ino, "g", directory());
+  ASSERT_EQ(f.ino, g.ino);
+  const auto one = merge(a, b);
+  const auto two = merge(b, a);
+  const Branch m = merged(one);
+  EXPECT_EQ(everything(m), everything(merged(two)));
+  const auto kept_f = find(m, root_ino, "f");
+  const auto kept_g = find(m, root_ino, "g");
+  ASSERT_TRUE(kept_f && kept_g);
+  // The earlier born keeps its number; the later moves, under the same prefix.
+  EXPECT_EQ(kept_f->ino, f.ino);
+  EXPECT_NE(kept_g->ino, g.ino);
+  EXPECT_EQ(ino_prefix(kept_g->ino), ino_prefix(g.ino));
+  EXPECT_EQ(kept_g->type, Type::directory);
+  EXPECT_EQ(record(m, kept_g->ino).born, record(b, g.ino).born);
+  EXPECT_EQ(record(m, kept_f->ino).born, record(a, f.ino).born);
+  EXPECT_EQ(record(m, root_ino).entries, 2u);
+  counts_agree(m);
+  // Nothing is left under the number for the file that moved: no second name, listing or record.
+  size_t listed = 0;
+  for (const auto& [key, item] : everything(m)) {
+    if (key[0] == 'l') ++listed;
+  }
+  EXPECT_EQ(listed, 2u);
+}
+
+TEST_F(MergedMergeTest, AMovedDirectoryTakesItsChildrenAndALaterMergeAgrees) {
+  Branch a = base, b = base;
+  draws.line_up({600});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  restore(2);
+  draws.line_up({600});
+  const Attr g = make(b, 2, root_ino, "g", directory());
+  ASSERT_EQ(f.ino, g.ino);
+  const Attr h = make(b, 2, g.ino, "h", regular());
+  for (const bool b_primary : {false, true}) {
+    const auto result = b_primary ? merge(b, a) : merge(a, b);
+    const Branch m = merged(result);
+    const auto moved = find(m, root_ino, "g");
+    ASSERT_TRUE(moved.has_value()) << b_primary;
+    EXPECT_EQ(names(m, moved->ino), (std::vector<std::string>{"h"})) << b_primary;
+    EXPECT_EQ(record(m, h.ino).parent, moved->ino) << b_primary;
+    EXPECT_EQ(attr(m, f.ino).type, Type::regular) << b_primary;
+    counts_agree(m);
+    const auto pa = b_primary ? state(b) : state(a);
+    EXPECT_EQ(Codec::head_of(codec.apply_delta(pa, result.delta, &store)), Codec::head_of(result.state)) << b_primary;
+  }
+  // A head that has merged meets b again, which still holds "g" under the number it left: the
+  // file is found where it moved to, and changes made to it there and on b both stand.
+  Branch m = merged(merge(a, b));
+  const Ino moved = find(m, root_ino, "g")->ino;
+  on(m, 1, [&](Edit& e) { return e.setattr(moved, set_mode(0700), owner).error; });
+  make(b, 2, g.ino, "i", regular());
+  for (const bool b_primary : {false, true}) {
+    const Branch again = merged(b_primary ? merge(b, m) : merge(m, b));
+    const auto kept = find(again, root_ino, "g");
+    ASSERT_TRUE(kept.has_value()) << b_primary;
+    EXPECT_EQ(kept->ino, moved) << b_primary;
+    EXPECT_EQ(kept->mode & 07777, 0700u) << b_primary;
+    EXPECT_EQ(names(again, moved), (std::vector<std::string>{"h", "i"})) << b_primary;
+    EXPECT_EQ(names(again, root_ino), (std::vector<std::string>{"f", "g"})) << b_primary;
+    EXPECT_EQ(attr(again, f.ino).type, Type::regular) << b_primary;
+    counts_agree(again);
+  }
+}
+
+TEST_F(MergedMergeTest, AMovedFileTakesItsConflicts) {
+  Branch a = base, b = base;
+  draws.line_up({700});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  restore(2);
+  draws.line_up({700});
+  const Attr g = make(b, 2, root_ino, "g", regular());
+  ASSERT_EQ(f.ino, g.ino);
+  Branch b1 = b, b2 = b;
+  on(b1, 3, [&](Edit& e) { return e.setattr(g.ino, set_mode(0600), owner).error; });
+  on(b2, 2, [&](Edit& e) { return e.setattr(g.ino, set_mode(0640), owner).error; });
+  b = merged(merge(b1, b2));
+  ASSERT_EQ(conflicts(b).size(), 1u);
+  for (const bool b_primary : {false, true}) {
+    const Branch m = merged(b_primary ? merge(b, a) : merge(a, b));
+    const auto moved = find(m, root_ino, "g");
+    ASSERT_TRUE(moved.has_value()) << b_primary;
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u) << b_primary;
+    EXPECT_EQ(found[0].alternative.ino, moved->ino) << b_primary;
+    EXPECT_EQ(found[0].alternative.mode & 07777, conflicts(b)[0].alternative.mode & 07777) << b_primary;
+  }
 }
 
 TEST_F(MergedMergeTest, ConcurrentContentChangesKeepTheEarlierAsAConflict) {
@@ -584,6 +688,31 @@ TEST_F(MergedMergeKeyedTest, AKeyedFileMadeOnOneSideComesWithItsEntries) {
   EXPECT_EQ(extents(m, g.ino), extents(b, g.ino));
   EXPECT_EQ(entries(m, g.ino).size(), held_extents_max + 5);
   EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"a", "g"}));
+}
+
+TEST_F(MergedMergeKeyedTest, AMovedKeyedFileTakesItsEntries) {
+  Branch a = base, b = base;
+  draws.line_up({800});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  scatter(a, 2, f.ino, held_extents_max + 3);
+  restore(2);
+  draws.line_up({800});
+  const Attr g = make(b, 2, root_ino, "g", regular());
+  ASSERT_EQ(f.ino, g.ino);
+  scatter(b, 2, g.ino, held_extents_max + 5);
+  ASSERT_TRUE(record(a, f.ino).keyed && record(b, g.ino).keyed);
+  for (const bool b_primary : {false, true}) {
+    const auto pa = b_primary ? state(b) : state(a);
+    const auto result = merge_states(pa, b_primary ? state(a) : state(b));
+    const Branch m = merged(result);
+    const auto moved = find(m, root_ino, "g");
+    ASSERT_TRUE(moved.has_value()) << b_primary;
+    EXPECT_EQ(extents(m, moved->ino), extents(b, g.ino)) << b_primary;
+    EXPECT_EQ(entries(m, moved->ino).size(), held_extents_max + 5) << b_primary;
+    EXPECT_EQ(extents(m, f.ino), extents(a, f.ino)) << b_primary;
+    EXPECT_EQ(entries(m, f.ino), entries(a, f.ino)) << b_primary;
+    EXPECT_EQ(Codec::head_of(codec.apply_delta(pa, result.delta, &store)), Codec::head_of(result.state)) << b_primary;
+  }
 }
 
 TEST_F(MergedMergeKeyedTest, AKeyedWinnerReplacesAHeldMapAndAHeldWinnerClearsTheEntries) {
