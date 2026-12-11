@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <boost/asio/post.hpp>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -44,9 +45,23 @@ dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& node
   return std::make_shared<const Head>(std::move(head));
 }
 
-Engine::Engine(const Tree& tree, Heads& heads, Executor work, const dannan::contract::Schedule& schedule, const dannan::contract::WallClock& wall,
-               Limits limits)
-    : _tree(tree), _heads(heads), _work(std::move(work)), _schedule(schedule), _wall(wall), _limits(limits) {}
+Engine::Engine(const Tree& tree, Heads& heads, Joining& joining, Executor work, const dannan::contract::Schedule& schedule,
+               const dannan::contract::WallClock& wall, Limits limits)
+    : _tree(tree), _heads(heads), _joining(joining), _work(std::move(work)), _schedule(schedule), _wall(wall), _limits(limits) {}
+
+void Engine::join() {
+  if (_joining.holds()) return;
+  std::optional<Head> head;
+  _heads.read([&](const dagda::heads::State& state, const dagda::heads::TreeNodeStore&) { head = Codec::head_of(state); });
+  if (!head) return;
+  try {
+    _joining.take(*head);
+  } catch (const std::logic_error&) {
+    throw;
+  } catch (const std::exception&) {
+    // No prefix now: the make answers read_only, and the next asks again.
+  }
+}
 
 template <typename T>
 void Engine::run(Deadline deadline, Executor executor, meta::Answer<T> done, std::function<Reply<T>()> work) {
@@ -150,6 +165,7 @@ void Engine::readlink(meta::Ino ino, Deadline deadline, Executor executor, meta:
 void Engine::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
                   meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, parent, name = std::move(name), node = std::move(node), caller = std::move(caller)] {
+    join();
     return change<meta::Attr>([&](Edit& e) { return e.make(parent, name, node, caller); });
   });
 }

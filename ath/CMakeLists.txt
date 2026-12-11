@@ -20,6 +20,7 @@ add_library(ath STATIC
   merged/edit.cpp
   merged/engine.cpp
   merged/format.cpp
+  merged/joining.cpp
   merged/merge.cpp
   merged/mutation.cpp
   merged/space_heads.cpp

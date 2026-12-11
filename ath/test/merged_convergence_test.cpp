@@ -75,13 +75,19 @@ struct SimNode {
           const dannan::contract::Schedule& schedule)
       : wall(wall_us),
         author(node(static_cast<uint8_t>(100 + tag))),
+        claim(prefixes, node(tag)),
+        joining(node(tag), claim),
         heads(store, founded, node(tag), author, wall),
-        engine(tree, heads, work.get_executor(), schedule, wall, Engine::Limits{}) {}
+        engine(tree, heads, joining, work.get_executor(), schedule, wall, Engine::Limits{}) {}
 
   test::WallFake wall;
   const NodeId author;
   boost::asio::io_context work;
   boost::asio::io_context caller;
+  // A founder: it never claims.
+  test::PrefixRegister prefixes;
+  test::PrefixClaimFake claim;
+  Joining joining;
   test::HeadsFake heads;
   Engine engine;
 };

@@ -27,7 +27,10 @@
 //   M.1           a peer that hears and never answers costs no commit after the first its wait.
 //   M.7, M.8      three nodes each cut off from the others reconcile to one namespace.
 //   M.3           a new node that founded nothing takes a gone founder's place: it adopts the
-//                 founders' head unmoved, recovers the namespace and commits.
+//                 founders' head unmoved, recovers the namespace, makes nothing while it holds no
+//                 prefix, and commits once it has claimed one.
+//   Decision 48   that node claims the prefix after the founders' once, a policy commit puts it in
+//                 the head, and no founder claims.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -49,6 +52,7 @@
 #include "ath/merged/engine.h"
 #include "ath/merged/space_heads.h"
 #include "ath/node/space.h"
+#include "ath/test/fakes/merged_fakes.h"
 #include "dagda/context.h"
 #include "dagda/node.h"
 #include "dagda/test/fixtures/sim_nodes.h"
@@ -87,13 +91,21 @@ class NodeWall final : public dannan::contract::WallClock {
   dannan::Time& _time;
 };
 
+// One node's claim on the volume's prefixes, and its Joining: its space's reconfigure and its
+// engine's, kept for as long as the node's store runs.
+struct Joined {
+  Joined(test::PrefixRegister& prefixes, NodeId self) : claim(prefixes, self), joining(self, claim) {}
+  test::PrefixClaimFake claim;
+  Joining joining;
+};
+
 // One node's engine on its space: the pool its blocking work runs on, its clock and its schedule.
 struct Rig {
-  Rig(const Tree& tree, dagda::heads::Space& space, dannan::Time& time)
+  Rig(const Tree& tree, dagda::heads::Space& space, Joining& joining, dannan::Time& time)
       : wall(time),
         heads(space),
         schedule([&time](std::chrono::milliseconds after, std::function<void()> task) { time.after(after, std::move(task)); }),
-        engine(tree, heads, pool.get_executor(), schedule, wall, Engine::Limits{}) {}
+        engine(tree, heads, joining, pool.get_executor(), schedule, wall, Engine::Limits{}) {}
 
   boost::asio::thread_pool pool{2};
   NodeWall wall;
@@ -106,7 +118,8 @@ class MergedNodesTest : public ::testing::Test {
  protected:
   // `total` simulated nodes, the first `node_count` the volume's founders; the rest start only
   // when a test starts them.
-  explicit MergedNodesTest(size_t total = node_count) : world(47), nodes(world, total, faults_of(), 0, 0, false), stores(nodes, options_of(*this)) {}
+  explicit MergedNodesTest(size_t total = node_count)
+      : world(47), nodes(world, total, faults_of(), 0, 0, false), joined(joined_of(prefixes, nodes)), stores(nodes, options_of(*this)) {}
 
   ~MergedNodesTest() override {
     // Healed first: a stop under a split waits on calls to the peers cut off.
@@ -120,13 +133,22 @@ class MergedNodesTest : public ::testing::Test {
     return out;
   }
 
+  // Each node's claim and Joining, in the nodes' order.
+  static std::vector<std::unique_ptr<Joined>> joined_of(test::PrefixRegister& prefixes, const SimNodes& nodes) {
+    std::vector<std::unique_ptr<Joined>> out;
+    for (const auto& id : nodes.ids()) out.push_back(std::make_unique<Joined>(prefixes, id));
+    return out;
+  }
+
   static dagda::test::SimStoreOptions options_of(MergedNodesTest& test) {
     dagda::test::SimStoreOptions out;
     // The space's tree nodes are objects: each store keeps DATA.
     out.keeps_backend = true;
     // Maintenance founds the space and merges the heads.
     out.maintenance = true;
-    out.configure = [&test](size_t, dagda::NodeOptions& options) { options.spaces = {node::space_spec(test.parts, test.volume())}; };
+    out.configure = [&test](size_t i, dagda::NodeOptions& options) {
+      options.spaces = {node::space_spec(test.parts, test.volume(), test.joined.at(i)->joining)};
+    };
     return out;
   }
 
@@ -155,19 +177,19 @@ class MergedNodesTest : public ::testing::Test {
   void build(size_t i) {
     auto* space = space_of(i);
     ASSERT_NE(space, nullptr) << "node " << i << " has no space";
-    rigs.at(i) = std::make_unique<Rig>(parts->tree, *space, nodes.node(i).context().time());
+    rigs.at(i) = std::make_unique<Rig>(parts->tree, *space, joined.at(i)->joining, nodes.node(i).context().time());
   }
 
   // Drops node `i`'s engine before its node stops, as athd does. Its pool's work may wait on the
   // network, which moves only while the world is stepped.
   void drop(size_t i) {
     if (!rigs.at(i)) return;
-    std::atomic<bool> joined{false};
+    std::atomic<bool> finished{false};
     std::thread joiner([&] {
       rigs.at(i)->pool.join();
-      joined = true;
+      finished = true;
     });
-    (void)run_paced(world, [&] { return joined.load(); }, std::chrono::minutes(2));
+    (void)run_paced(world, [&] { return finished.load(); }, std::chrono::minutes(2));
     joiner.join();
     rigs.at(i).reset();
   }
@@ -293,6 +315,9 @@ class MergedNodesTest : public ::testing::Test {
   const std::shared_ptr<const node::MergedParts> parts = std::make_shared<const node::MergedParts>();
   World world;
   SimNodes nodes;
+  // The agreement's register of the volume's prefixes (decision 48), and each node's claim on it.
+  test::PrefixRegister prefixes;
+  std::vector<std::unique_ptr<Joined>> joined;
   dagda::test::SimStore stores;
   std::vector<std::unique_ptr<Rig>> rigs;
 };
@@ -671,23 +696,27 @@ class MergedReplacementTest : public MergedNodesTest {
 };
 
 // rpc_cluster's replacement node, its first half: a new node, not a founder, adopts the volume the
-// founders made and recovers the namespace, and until it holds a prefix of its own it makes
-// nothing: read_only (decision 29).
+// founders made and recovers the namespace, and until it holds a prefix of its own (here its claim
+// cannot be had) it makes nothing: read_only (decision 29).
 TEST_F(MergedReplacementTest, ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPrefix) {
   ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+  prefixes.fail_next();
   const meta::NewNode made{Type::regular, 0644u, 0, {}};
   const auto refused = ask<Attr>(fresh, [&](Engine& e, auto executor, auto done) { e.make(dir->ino, "after", made, root_caller, deadline, executor, done); });
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->error, Error::read_only);
 }
 
-// rpc_cluster's replacement node, whole: the new node takes the next prefix once and commits with
-// the founders that remain. Disabled until a joiner takes its prefix through Dannan's agreement
-// (decision 29, the plan's step 7), which waits on Dagda's durable acceptor store.
-TEST_F(MergedReplacementTest, DISABLED_ANewNodeTakesAGoneFoundersPlace) {
+// rpc_cluster's replacement node, whole: the new node takes the next prefix once, adds it to the
+// head by a policy commit, and commits with the founders that remain (decisions 29 and 48; the
+// claim here is the fake register, the agreement's adapter being step 7b).
+TEST_F(MergedReplacementTest, ANewNodeTakesAGoneFoundersPlace) {
   ASSERT_NO_FATAL_FAILURE(replace_a_founder());
   const auto after = make(fresh, dir->ino, "after");
   ASSERT_TRUE(after) << "the new node could not commit: " << why_not_made(fresh, dir->ino, "after");
+  EXPECT_EQ(ino_prefix(after->ino), node_count + 1);
+  EXPECT_EQ(joined.at(fresh)->claim.claims(), 1u);
+  for (size_t n = 0; n < node_count; ++n) EXPECT_EQ(joined.at(n)->claim.claims(), 0u) << "founder " << n << " claimed";
   EXPECT_TRUE(eventually([&] { return names(0, dir->ino, "after", after->ino) && names(1, dir->ino, "after", after->ino); }));
   EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
 }

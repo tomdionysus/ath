@@ -51,9 +51,18 @@ VolumeSettings a_volume() {
   return out;
 }
 
+// A node's claim on the volume's prefixes, and its Joining.
+struct Joined {
+  explicit Joined(NodeId self) : claim(prefixes, self), joining(self, claim) {}
+  test::PrefixRegister prefixes;
+  test::PrefixClaimFake claim;
+  merged::Joining joining;
+};
+
 TEST(NodeSpace, TheSpaceIsTheVolumesOwnWithTheMergedEnginesParts) {
   const auto parts = std::make_shared<const MergedParts>();
-  const auto spec = space_spec(parts, a_volume());
+  Joined joined(node(1));
+  const auto spec = space_spec(parts, a_volume(), joined.joining);
   EXPECT_EQ(spec.name, "ath/volume/shared");
   EXPECT_EQ(space_name("apt"), "ath/volume/apt");
   EXPECT_EQ(spec.codec.get(), &parts->codec);
@@ -70,12 +79,33 @@ TEST(NodeSpace, TheSpaceIsTheVolumesOwnWithTheMergedEnginesParts) {
   EXPECT_FALSE(spec.majority);
   EXPECT_FALSE(spec.unaddressed);
   ASSERT_TRUE(spec.founding);
+  ASSERT_TRUE(spec.reconfigure);
+}
+
+// Decision 48: the spec's reconfigure is the node's Joining. A founder's head is left as it is; a
+// node that founded nothing and has claimed its prefix stands on the head with that prefix added.
+TEST(NodeSpace, TheSpecsReconfigureAddsAJoinersClaimedPrefix) {
+  const auto parts = std::make_shared<const MergedParts>();
+  MemoryTreeNodeStore store;
+  Joined founder(node(1));
+  const auto founded = space_spec(parts, a_volume(), founder.joining).founding(store);
+  EXPECT_FALSE(space_spec(parts, a_volume(), founder.joining).reconfigure(founded).has_value());
+
+  Joined joiner(node(9));
+  const auto spec = space_spec(parts, a_volume(), joiner.joining);
+  EXPECT_FALSE(spec.reconfigure(founded).has_value());
+  joiner.joining.take(Codec::head_of(founded));
+  const auto joined = spec.reconfigure(founded);
+  ASSERT_TRUE(joined.has_value());
+  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(node(9)), 4u);
+  EXPECT_EQ(founder.claim.claims(), 0u);
 }
 
 TEST(NodeSpace, TheSpecHoldsItsPartsAlive) {
   auto parts = std::make_shared<const MergedParts>();
   const auto* tree = &parts->tree;
-  const auto spec = space_spec(std::move(parts), a_volume());
+  Joined joined(node(1));
+  const auto spec = space_spec(std::move(parts), a_volume(), joined.joining);
   // Nothing else holds them now: the spec's codec still reads through the tree.
   EXPECT_EQ(spec.tree.get(), tree);
   EXPECT_FALSE(spec.codec->genesis().empty());
@@ -87,8 +117,9 @@ TEST(NodeSpace, FoundersInAnyOrderFoundOneHead) {
   reordered.founders = {node(2), node(3), node(1)};
   MemoryTreeNodeStore one;
   MemoryTreeNodeStore two;
-  const auto a = space_spec(parts, a_volume()).founding(one);
-  const auto b = space_spec(parts, reordered).founding(two);
+  Joined joined(node(1));
+  const auto a = space_spec(parts, a_volume(), joined.joining).founding(one);
+  const auto b = space_spec(parts, reordered, joined.joining).founding(two);
   const Head& head = Codec::head_of(a);
   EXPECT_EQ(head, Codec::head_of(b));
   EXPECT_EQ(head.prefixes.size(), 3u);
@@ -99,13 +130,14 @@ TEST(NodeSpace, FoundersInAnyOrderFoundOneHead) {
 TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {
   const auto parts = std::make_shared<const MergedParts>();
   MemoryTreeNodeStore store;
-  auto founded = space_spec(parts, a_volume()).founding(store);
+  Joined joined(node(1));
+  auto founded = space_spec(parts, a_volume(), joined.joining).founding(store);
   test::WallFake wall;
   test::HeadsFake heads(store, std::move(founded), node(1), node(101), wall);
   boost::asio::io_context work;
   boost::asio::io_context caller;
   const dannan::contract::Schedule schedule = [](std::chrono::milliseconds, std::function<void()>) {};
-  merged::Engine engine(parts->tree, heads, work.get_executor(), schedule, wall, merged::Engine::Limits{});
+  merged::Engine engine(parts->tree, heads, joined.joining, work.get_executor(), schedule, wall, merged::Engine::Limits{});
 
   std::optional<dannan::contract::Outcome<meta::Reply<merged::Volume>>> volume;
   engine.volume(std::chrono::milliseconds(1000), caller.get_executor(), [&](auto answer) { volume = std::move(answer); });

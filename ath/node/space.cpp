@@ -15,7 +15,7 @@ namespace ath::node {
 
 std::string space_name(const std::string& volume) { return "ath/volume/" + volume; }
 
-dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume) {
+dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume, merged::Joining& joining) {
   dagda::heads::SpaceSpec spec;
   spec.name = space_name(volume.name);
   // Each part shares the holder, so Dagda holding any of them holds all.
@@ -28,6 +28,8 @@ dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, con
   spec.majority = false;
   spec.founding = [parts, founders = volume.founders, root = volume.root, extent = volume.extent_size, founded = volume.founded_ns](
                       dagda::heads::TreeNodeStore& nodes) { return merged::founding(parts->tree, nodes, founders, root, merged::Volume{extent}, founded); };
+  // A node that founded nothing adds its claimed prefix to the head it stands on: a policy commit.
+  spec.reconfigure = [&joining](const dagda::heads::State& head) { return joining.reconfigure(head); };
   return spec;
 }
 

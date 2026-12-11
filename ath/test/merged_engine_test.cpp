@@ -9,6 +9,10 @@
 //
 //   Decision 29  founding gives the founders prefixes 1..N in NodeId order, a root and no counter,
 //                the same head from the same configuration; a node with no prefix makes nothing.
+//   Decision 48  a node that founded nothing claims the prefix after the highest before its first
+//                make, once, and a policy commit puts it in the head; a failed claim makes nothing
+//                and the next make claims again; Joining leaves genesis and a head that already
+//                gives it a prefix alone, and refuses a prefix another node holds.
 //   Decision 45  founding writes the volume's record, refusing one out of its bounds, and the
 //                engine reads it back; a head without one answers no_entry.
 //   M.1          a change is answered once it is committed here, and this node's reads see it.
@@ -69,7 +73,7 @@ class MergedEngineTest : public ::testing::Test {
  protected:
   MergedEngineTest()
       : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101), wall),
-        engine(tree, heads, work.get_executor(), schedule, wall, Engine::Limits{4}) {}
+        engine(tree, heads, joining, work.get_executor(), schedule, wall, Engine::Limits{4}) {}
 
   // Calls `call` with the caller's executor and an answer that keeps what it is given, runs the
   // work and then the answer, and returns it.
@@ -115,6 +119,10 @@ class MergedEngineTest : public ::testing::Test {
   boost::asio::io_context caller;
   std::vector<std::function<void()>> timers;
   const dannan::contract::Schedule schedule = [this](std::chrono::milliseconds, std::function<void()> task) { timers.push_back(std::move(task)); };
+  // The agreement's prefixes; this node, node(1), is a founder and never claims.
+  test::PrefixRegister prefixes;
+  test::PrefixClaimFake claim{prefixes, node(1)};
+  Joining joining{node(1), claim};
   test::HeadsFake heads;
   Engine engine;
 };
@@ -168,7 +176,7 @@ TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {
   head.root = tree.update(tree.build({}, bare_store), bare_store, made.changes());
   head.prefixes[node(1)] = 1;
   test::HeadsFake bare(bare_store, std::make_shared<const Head>(std::move(head)), node(1), node(101), wall);
-  Engine without(tree, bare, work.get_executor(), schedule, wall, Engine::Limits{4});
+  Engine without(tree, bare, joining, work.get_executor(), schedule, wall, Engine::Limits{4});
   const auto got = ask<Volume>([&](auto executor, auto done) { without.volume(deadline, executor, done); });
   ASSERT_TRUE(got.ok());
   EXPECT_EQ(got.value.error, Error::no_entry);
@@ -233,10 +241,94 @@ TEST_F(MergedEngineTest, ADeadlineFirstAnswersTimedOutAndSkipsTheWork) {
 
 TEST_F(MergedEngineTest, ANodeWithNoPrefixMakesNothing) {
   test::HeadsFake stranger(store, heads.head(), node(9), node(109), wall);
-  Engine other(tree, stranger, work.get_executor(), schedule, wall, Engine::Limits{});
+  test::PrefixClaimFake stranger_claim(prefixes, node(9));
+  Joining stranger_joining(node(9), stranger_claim);
+  stranger.reconfigure_with([&](const dagda::heads::State& head) { return stranger_joining.reconfigure(head); });
+  Engine other(tree, stranger, stranger_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+  // Its claim cannot be had now, so it holds no prefix.
+  prefixes.fail_next();
   const auto answer = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
   ASSERT_TRUE(answer.ok());
   EXPECT_EQ(answer.value.error, Error::read_only);
+  EXPECT_EQ(stranger.commits(), 0u);
+  EXPECT_EQ(stranger.policy_commits(), 0u);
+}
+
+// Decision 29's second half (decision 48): a node that founded nothing claims a prefix above every
+// one its head holds before its first make, once, and its head gives it that prefix by a policy commit.
+TEST_F(MergedEngineTest, ANodeThatJoinsLaterNumbersUnderThePrefixAfterTheHighest) {
+  test::HeadsFake joiner(store, heads.head(), node(9), node(109), wall);
+  test::PrefixClaimFake joiner_claim(prefixes, node(9));
+  Joining joiner_joining(node(9), joiner_claim);
+  joiner.reconfigure_with([&](const dagda::heads::State& head) { return joiner_joining.reconfigure(head); });
+  Engine other(tree, joiner, joiner_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+
+  const auto first = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(first.value.ok()) << meta::error_name(first.value.error);
+  // The founders hold 1 to 3.
+  EXPECT_EQ(first.value.value.ino, make_ino(4, 1));
+  const auto second = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "g", regular(), owner, deadline, executor, done); });
+  ASSERT_TRUE(second.value.ok());
+  EXPECT_EQ(second.value.value.ino, make_ino(4, 2));
+
+  EXPECT_EQ(joiner_claim.claims(), 1u);
+  EXPECT_EQ(joiner.policy_commits(), 1u);
+  const auto state = joiner.head();
+  const Head& head = Codec::head_of(state);
+  EXPECT_EQ(head.prefixes.at(node(9)), 4);
+  EXPECT_EQ(head.prefixes.size(), 4u);
+  EXPECT_EQ(head.counters.at(4), 2u);
+  // A founder never claims.
+  ASSERT_TRUE(make(root_ino, "h").ok());
+  EXPECT_EQ(claim.claims(), 0u);
+}
+
+// A claim that fails leaves the node no prefix, so its make is read_only; the next make claims again.
+TEST_F(MergedEngineTest, AFailedClaimIsAskedAgainByTheNextMake) {
+  test::HeadsFake joiner(store, heads.head(), node(9), node(109), wall);
+  test::PrefixClaimFake joiner_claim(prefixes, node(9));
+  Joining joiner_joining(node(9), joiner_claim);
+  joiner.reconfigure_with([&](const dagda::heads::State& head) { return joiner_joining.reconfigure(head); });
+  Engine other(tree, joiner, joiner_joining, work.get_executor(), schedule, wall, Engine::Limits{});
+
+  prefixes.fail_next();
+  const auto refused = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
+  ASSERT_TRUE(refused.ok());
+  EXPECT_EQ(refused.value.error, Error::read_only);
+  const auto made = ask<Attr>([&](auto executor, auto done) { other.make(root_ino, "f", regular(), owner, deadline, executor, done); });
+  ASSERT_TRUE(made.value.ok()) << meta::error_name(made.value.error);
+  EXPECT_EQ(made.value.value.ino, make_ino(4, 1));
+  EXPECT_EQ(joiner_claim.claims(), 2u);
+}
+
+// Joining as Dagda's reconfigure: genesis and a head that already gives this node a prefix are left
+// alone, and a claimed prefix another node holds is refused rather than given twice.
+TEST_F(MergedEngineTest, JoiningChangesOnlyAHeadThatLacksItsPrefix) {
+  test::PrefixClaimFake joiner_claim(prefixes, node(9));
+  Joining joiner_joining(node(9), joiner_claim);
+  // Nothing claimed: nothing to add.
+  EXPECT_FALSE(joiner_joining.reconfigure(heads.head()).has_value());
+  joiner_joining.take(Codec::head_of(heads.head()));
+  ASSERT_TRUE(joiner_joining.holds());
+  Head genesis;
+  genesis.floor = 0;
+  EXPECT_FALSE(joiner_joining.reconfigure(std::make_shared<const Head>(genesis)).has_value());
+
+  const auto joined = joiner_joining.reconfigure(heads.head());
+  ASSERT_TRUE(joined.has_value());
+  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(node(9)), 4);
+  EXPECT_TRUE(Codec::head_of(*joined).merge_parents.empty());
+  EXPECT_FALSE(joiner_joining.reconfigure(*joined).has_value());
+
+  Head taken = Codec::head_of(heads.head());
+  taken.prefixes[node(8)] = 4;
+  EXPECT_THROW(joiner_joining.reconfigure(std::make_shared<const Head>(taken)), std::logic_error);
+  // A founder's head gives it its prefix: it holds one without a claim.
+  Joining founder(node(2), joiner_claim);
+  founder.take(Codec::head_of(heads.head()));
+  EXPECT_TRUE(founder.holds());
+  EXPECT_EQ(joiner_claim.claims(), 1u);
 }
 
 TEST_F(MergedEngineTest, AHeldFileKeepsWorkingAfterItsLastNameGoes) {

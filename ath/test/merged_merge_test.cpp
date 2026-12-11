@@ -23,6 +23,8 @@
 // - the heads' order changes nothing but the merge parent;
 // - the delta, applied to the primary, gives the merged head; the claims name the pieces brought;
 // - two nodes for one prefix refuse the merge;
+// - a node restored from a backup that commits before it has its peers' heads loses no
+//   acknowledged file, neither to a reused dot nor to a reused inode number (design 4.8);
 // - decision 45: heads of one volume merge, their one record left alone; heads holding two volume
 //   records are of two volumes, and refuse the merge.
 
@@ -211,6 +213,9 @@ class MergedMergeTest : public ::testing::Test {
     }
   }
 
+  // Node `author` restored from a backup: its next change counts on from `sequence`.
+  void restore(uint8_t author, uint64_t sequence) { _sequences[author] = sequence; }
+
   const Values values;
   const Tree tree{values, tree_form()};
   const Codec codec{tree};
@@ -252,6 +257,28 @@ TEST_F(MergedMergeTest, ARemovalStandsOnlyWhenTheRemoverSawEverything) {
   const auto kept = find(m, root_ino, "g");
   ASSERT_TRUE(kept.has_value());
   EXPECT_EQ(kept->mode & 07777, 0600u);
+  counts_agree(m);
+}
+
+// Design 4.8: node 2 is restored from a backup taken before it made "f", and makes "g" before it
+// has its peers' heads. Its author counts on from the backup, so "g" carries the dot "f" carried,
+// which the peers' clock covers; its counter does too, so "g" takes the inode "f" has. Both files
+// were acknowledged, and both must stand, each under its own inode. Disabled until Dagda 0.8.6's
+// author chain and Ath's answer to a restored node's counters land: today "g" is taken as seen and
+// removed, and the two files are merged as one.
+TEST_F(MergedMergeTest, DISABLED_ANodeRestoredFromABackupLosesNoAcknowledgedFile) {
+  make(base, 1, root_ino, "d", directory());
+  Branch backup = base;
+  const Attr f = make(base, 2, root_ino, "f", regular());
+  const Branch peers = base;
+  restore(2, 0);
+  const Attr g = make(backup, 2, root_ino, "g", regular());
+  const Branch m = merged(merge(peers, backup));
+  const auto kept_f = find(m, root_ino, "f");
+  const auto kept_g = find(m, root_ino, "g");
+  ASSERT_TRUE(kept_f.has_value()) << "the file made before the restore was lost";
+  ASSERT_TRUE(kept_g.has_value()) << "the file made after the restore was lost";
+  EXPECT_NE(kept_f->ino, kept_g->ino) << "two files share inode " << f.ino << " (g was given " << g.ino << ")";
   counts_agree(m);
 }
 

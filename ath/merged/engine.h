@@ -38,6 +38,7 @@
 
 #include "ath/merged/edit.h"
 #include "ath/merged/format.h"
+#include "ath/merged/joining.h"
 #include "ath/meta/ports.h"
 #include "dagda/heads/space.h"
 #include "dannan/contract/completion.h"
@@ -73,9 +74,11 @@ class Engine final : public meta::Metadata {
     size_t holds_max = 1 << 20;
   };
 
-  // `tree`, `heads`, `wall` and `schedule` outlive the engine; `work` runs the space's blocking calls.
-  // `wall` stamps a change to a file kept for its holds.
-  Engine(const Tree& tree, Heads& heads, Executor work, const dannan::contract::Schedule& schedule, const dannan::contract::WallClock& wall, Limits limits);
+  // `tree`, `heads`, `joining`, `wall` and `schedule` outlive the engine; `work` runs the space's
+  // blocking calls. `joining` claims this node's prefix before its first make when its head gives it
+  // none (decision 48). `wall` stamps a change to a file kept for its holds.
+  Engine(const Tree& tree, Heads& heads, Joining& joining, Executor work, const dannan::contract::Schedule& schedule, const dannan::contract::WallClock& wall,
+         Limits limits);
 
   void getattr(meta::Ino ino, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
   void lookup(meta::Ino parent, std::string name, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
@@ -139,8 +142,13 @@ class Engine final : public meta::Metadata {
   // Drops the copy of a file no longer held.
   void settle(meta::Ino ino) DANNAN_REQUIRES(_mutex);
 
+  // Claims this node's prefix when it holds none; a claim that fails leaves it none, and the make
+  // read_only.
+  void join();
+
   const Tree& _tree;
   Heads& _heads;
+  Joining& _joining;
   const Executor _work;
   const dannan::contract::Schedule& _schedule;
   const dannan::contract::WallClock& _wall;

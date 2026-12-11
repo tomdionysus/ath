@@ -17,6 +17,7 @@
 #include <string>
 
 #include "ath/merged/format.h"
+#include "ath/merged/joining.h"
 #include "ath/merged/merge.h"
 #include "ath/node/settings.h"
 #include "dagda/heads/space.h"
@@ -38,7 +39,8 @@ struct MergedParts {
 // The space's name for the volume: "ath/volume/<name>".
 std::string space_name(const std::string& volume);
 
-// The space of `volume`, its parts `parts`. Every node of a cluster is given the same spec.
-dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume);
+// The space of `volume`, its parts `parts`. Every node of a cluster is given the same spec but its
+// reconfigure, this node's `joining` (decision 48), which outlives every space opened with it.
+dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume, merged::Joining& joining);
 
 }  // namespace ath::node
