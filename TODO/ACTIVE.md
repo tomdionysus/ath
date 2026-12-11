@@ -45,13 +45,23 @@ main) wait for G1.
 which also loses the peers' acknowledged writes) is Dagda's, fixed first in 0.8.6, with the `author-chain-broken`
 marker the remedy until then (proved on 0.8.5's code by Dagda's runs); build nothing round it. Ath's half: the
 restored head's inode counters reuse numbers. Dagda 0.8.6 gives the host a durable sign that its node was restored,
-readable at the open before its first commit. Decided (decision 50): the node's prefix stays, and the
-48-bit counter under it is drawn at random rather than counted. To do: `Edit::make` draws the counter from an
-injected randomness source and draws again when its own head already holds that inode; the merge detects a
-collision (one inode on both sides with different births) and renumbers one file under its maker's prefix
-(ESTALE for a handle on it); the head's `counters` no longer bound numbering, and what they become is part of the
-change (a stored-format change, so its version moves). On Dagda 0.8.6's restored sign the node may also claim a new
-prefix; the random counter covers it without the sign. Dagda accepted Ath's three requests (the late mark as an
+readable at the open before its first commit. Decided (decisions 50, 51). The work, next, in this order:
+  (a) Form, in place at version 1 (`ath/merged/format.{h,cpp}`, the fuzz target): `FileRecord` gains
+      `Stamp born`; `Head` and `HeadDelta` lose `counters` (write/read_counters, the checks at format.cpp
+      ~453-475, the delta diff ~1023 and apply ~1076); the format tests follow.
+  (b) Numbering: `Edit` (edit.cpp ~456-470) takes a draw `std::function<uint64_t()>` in place of the counter,
+      draws a 48-bit counter not 0 under its prefix and draws again while `file_key` is in its tree; `born` is
+      the make's stamp. `EditMutation` drops `_counter`/`_counter_moved`; the engine is given the draw, and
+      the root wires it to Dannan's randomness (a seeded fake in tests).
+  (c) Merge (`merge.cpp` `settle`, now refusing "one inode is two types"): two records under one inode with
+      different `born` are two files. The later-born moves to a number derived from (ino, born) by a fixed
+      mixer under the same prefix, again past any number either head holds, so every node merging alike
+      agrees; its record, name and listing entries, 'e' extents, conflicts ('x', 'y') and its children's
+      `parent` move with it; directory counts are recounted as now. Drop the counters' join (~612, ~644).
+  (d) Tests first, red: the merge test of a collision (both sides keep their file, distinct numbers, same on
+      either merge order), a make that draws a held number draws again, the restore test enabled once the
+      fake restores as 0.8.6's guard A does (a new author before the first commit).
+Dagda accepted Ath's three requests (the late mark as an
 event posted to the host's executor, like `Space::watch`; the four answers as a versioned enum; a commit dropped by
 its clocks alone counts towards no majority) and sends the sign's exact form before it merges: code against no
 name until then. Run red once on 7a's code: "the file made before the restore was lost", the merge taking the reused
@@ -383,3 +393,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     restored node then rarely reuses a number even before it knows it was restored, without waiting on Dagda's
     sign; collisions are still detected at make and at merge and one file renumbered. Chosen over pure random 64-bit
     (no prefix claim, but likelier collisions across nodes) and over a new prefix on the sign alone.
+51. Decision 50's form (Tom, 2026-12-11): each file record gains its birth stamp (the make's time, node and dot),
+    the head's counters go, and the stored form changes in place at version 1, as no volume holds real data. Two
+    heads holding one inode number for two files (different births) are merged by renumbering the later-born one,
+    moving its record, name and listing entries, extents and conflicts, and its children's parent; a handle on it
+    gets ESTALE. Chosen over keeping it aside as a conflict and over refusing the merge. The new number is derived
+    from the file's inode and birth, not drawn, so every node merging the same heads gives the same answer.

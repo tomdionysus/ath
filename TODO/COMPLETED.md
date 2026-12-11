@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 4b step 7a: a joiner's prefix (2026-12-11)
+
+`ath/merged/joining.{h,cpp}`: the `PrefixClaim` port and `Joining`, the engine claiming before a joiner's first
+make, `node::space_spec`'s reconfigure writing the prefix as a Dagda policy commit (decision 48), a fake register.
+Proved: a joiner numbers under the prefix after the highest, claims once, a failed claim makes nothing and is asked
+again, only a head lacking the prefix is changed; a fresh node replacing a gone founder adopts the head and claims.
+A restore test added disabled, run once red (the file made before the restore lost). Gate: `check` and `release`
+300 of 300, one disabled, on a build node; 4c5865e.
+
 ## 4b step 6: the three-node harness (2026-12-11)
 
 `ath/test/merged_nodes_test.cpp`, three real `dagda::Node`s in one binary on Dagda's SimStore over Dannan's SimNodes
