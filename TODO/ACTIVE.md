@@ -11,6 +11,12 @@ The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dag
 In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (d) done (decisions 50, 51;
 `TODO/COMPLETED.md`). Next: 8 (e), a handle on the number a file left answers ESTALE (today the kernel's handle
 reaches the earlier-born file, generation 1 in `fuse_session.cpp`); the root's wiring of the draw comes with step 3.
+The approach for (e): `meta::Attr` gains `generation`, derived from the record's `born` (the engine's attr_of); the
+FUSE entry carries it in place of 1; the mount's `Known` keeps the generation it gave the kernel for each inode, and
+an answer for that inode bearing another generation is turned into ESTALE (and so is a handle's read or write, the
+filesystem's `Open` keeping the generation it opened). Tests first, red: a mount test (a lookup, then the record
+under that number replaced by another birth, then getattr, open and read give ESTALE) and an engine test that the
+generation follows birth and survives every change but the move.
 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
