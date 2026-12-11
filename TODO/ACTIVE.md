@@ -19,6 +19,13 @@ of 1; the agreed engine's Namespace answers generation 1. Tests first, red: an e
 generation is refused stale on every operation, a change commits nothing) and a mount test (a lookup, the record
 under that number replaced by another birth, then getattr, setattr and write give ESTALE and the other file is
 untouched).
+Progress on (e), uncommitted in the working tree: `meta::InodeRef`, `Attr::generation` and the port's signatures
+(ports.h); the merged engine (engine.h/.cpp: refs passed to Edit, `ino.ino` for the holds and kept files); Edit
+(record and directory take a ref and check `generation_of(born)`; attr_of sets it). Still to do: `generation_of`
+and the shared `mix` in format.h/.cpp (merge.cpp's own `mix` removed); the Namespace (generation 1, a ref of
+another refused stale); MetadataFake (refs, plus a rebirth hook for the mount test); Filesystem (refs in its API;
+`Open` and `Inode` keep the generation; extents and the commit pass it); Mount (`Known::generation`, refs
+built from it, updated on an entry); fuse_session (entry and attr generation); the tests, then the gate.
 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
