@@ -2,6 +2,18 @@
 
 The record, newest first, with the gate counts.
 
+## 4b step 6: the three-node harness (2026-12-11)
+
+`ath/test/merged_nodes_test.cpp`, three real `dagda::Node`s in one binary on Dagda's SimStore over Dannan's SimNodes
+(decision 47), chosen over loopback because only the simulated world splits and heals and gives node ids before
+start. Proved: one volume founded alike; a change seen everywhere; both sides of a split kept, a name made on both
+naming one file; a silent peer holding no commit and catching up; commits with whichever nodes remain, one alone
+included; a touch while the holder's node is away; EISDIR and ENOTDIR renames across nodes; a wiped store recovering
+the namespace; a 40-change burst caught up within 20 s; one reconciliation under concurrent reads; a peer that
+never answers costing one wait; three nodes each cut off reconciling. A fresh node replacing a gone founder adopts
+the founders' head unmoved and recovers the namespace, and makes nothing without a prefix (the whole case waits on
+step 7). Gate: `check` and `release` 295 of 295 (one disabled) on a build node; d59ff35.
+
 ## Extents as tree keys and the full file size (2026-12-10, decisions 37, 38, 40 to 43)
 
 - 38: the largest file is 2^63 - 1 bytes.

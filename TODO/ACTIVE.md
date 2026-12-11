@@ -21,49 +21,15 @@ backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::
 StagePins are Dagda's real adapters from the first (decision 46). Dagda 0.8.2's and Dannan 0.14.1's headers are
 readable on a build node at `/home/tom/ath/deps/usr/include`.
 
-Steps: (1) the volume record (decision 45): done, 60ea845. (2) settings and the SpaceSpec builder: done, 221e90a
-(`ath/node/settings.{h,cpp}`, `ath/node/space.{h,cpp}`). (3) the root in `tools/athd.cpp`: held until Dagda's G1
-and staged hold (decision 46); it checks `Engine::volume` against the configured extent size before mounting,
-exit 2 on a mismatch. (4) the systemd unit: done, `debian/athd.service` (root, no mount namespace of its own so
-the mount is the node's, exit 2 not restarted), proved by `ath/test/packaging_unit_test.cpp`; `release` 275 of
-275 on a build node; the rest of `debian/` comes with the deb (item 5). (5) the convergence test:
-`ath/test/merged_convergence_test.cpp`, three Engines over `HeadsFake`s (now with `adopt`, the reconciler's move),
-300 seeded rounds of make, remove, rename and xattr sets across splits and heals, five seeds, reconciling as Dagda
-does (covering head taken, else the merge minted alike, lower hash primary); every merged head checked whole, and
-Dannan's `check_convergence` (`dannan::sim_checkers`) judges the replicas. Done: 1d10b63, with the two merge
-defects it caught in name conflicts (M.11) fixed in 90e8ca0; `release` 282 of 282 on a build node. (6) the node
-harness (decision 47), done: `ath/test/merged_nodes_test.cpp`, three real `dagda::Node`s in one binary on
-Dagda's `SimStore` over Dannan's `SimNodes` (the installed 0.8.2 fixtures, `dagda::test_fixtures`, nothing copied),
-chosen over loopback (`cluster.h`) because only the simulated world splits and heals
-(`nodes.network().partition`, `.heal()`, `.block(from, to)`) and gives node ids before start, so the founders are
-known when `SimStoreOptions::configure` puts `node::space_spec` into `NodeOptions::spaces`. Each node's Engine runs
-its blocking work on a pool of its own (the world moves only when the test's thread steps it, `run_paced`),
-answers on `world.io`, schedules on `context().time().after`, its wall `Time::unix_ms`; maintenance on founds and
-merges. Landed: one volume founded alike (record, 1 MiB extents, root owner and mode, one head), a change seen on
-every node, both sides of a split all there after the heal with a name made on both naming one file everywhere,
-a silent peer holding no commit and catching up; `check` and `release` 286 of 286 on a build node (green at first
-run: the engine already did it), 71249f4. Then: commits with whichever nodes remain (down to one alone), a touch
-while the holder's node is away, EISDIR and ENOTDIR rename across nodes, a node whose store was wiped recovering
-the namespace, a lagging replica catching up a 40-change burst within 20 s, and one reconciliation (generation one
-past the higher side) under concurrent reads; `check` and `release` 292 of 292 on a build node. The harness drops
-and rebuilds a node's engine around its stop. The reconciliation case's first failure was the test's: it healed
-before the larger side had merged its own two heads, so three heads were reconciled; it now waits for that side to
-hold one head, and its failure message lists every head each node held. Then a peer that hears and never
-answers costing no commit after the first its wait (each under 1 s of the world), and three nodes each cut off
-reconciling to one namespace: `check` and `release` 294 of 294. Macha's rpc_cluster rows not landing here: copy
-counts (Ath's volume has none; Dagda's store setting), repair coalescing, convergence retry, sibling notice, replica
-order, set-aside, truncation, live repair (Dagda's reconciler, its suite), a delete reclaimed while a node is away
-(file data, after G1). Last, a fresh node that founded nothing replacing a gone founder,
-`MergedReplacementTest` (the fixture takes a node count, starts only the three founders, and its one-head and
-roster checks count only nodes that are up): the new node adopts the founders' head unmoved and recovers
-the namespace, but every make it tries is refused `read_only` (EROFS): it has no inode prefix, because nothing yet
-does decision 29's second half, a node joining after founding taking the next prefix once through Dannan's
-agreement before it creates anything. So the case is split: `ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPrefix`
-proves the adoption and the refusal now, and `DISABLED_ANewNodeTakesAGoneFoundersPlace`, the whole case, is
-enabled by step 7; `check` and `release` 295 of 295 (one disabled). Step 6 is done; the merge of `feature/athd-node` to develop waits on the
-three-node gate (decision 44).
+Steps 1, 2, 4, 5 and 6 are done (record in `TODO/COMPLETED.md`): the volume record, settings and the SpaceSpec
+builder, the systemd unit, the convergence test, and the three-node harness (`ath/test/merged_nodes_test.cpp`,
+real `dagda::Node`s on Dagda's SimStore over Dannan's SimNodes; `check` and `release` 295 of 295, one disabled).
+Step 3, the root in `tools/athd.cpp`, is held until Dagda's G1 and staged hold (decision 46); it checks
+`Engine::volume` against the configured extent size before mounting, exit 2 on a mismatch. The merge of
+`feature/athd-node` to develop waits on the three-node gate (decision 44).
 
-(7) **A joiner's prefix (decision 29, done as decision 48), in progress.** (7a, now) `ath/merged/joining.{h,cpp}`:
+(7) **A joiner's prefix (decision 29, done as decision 48), in progress.** (7a, done: `check` and `release` 300 of 300,
+one disabled, the restore test of step 8) `ath/merged/joining.{h,cpp}`:
 the `PrefixClaim` port and `Joining`; the engine given a `Joining&`; `node::space_spec` given the reconfigure;
 `PrefixClaimFake` over a shared register in `ath/test/fakes/merged_fakes.h`, and HeadsFake running a reconfigure;
 engine tests (a joiner numbers under the prefix after the highest, claims once, a failed claim makes nothing), and
@@ -74,6 +40,24 @@ could then grant one prefix twice. So 7b waits on Dagda's DurableStore (0.11.0).
 offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
 an executor), so nothing is asked of Dannan. Macha's rpc_cluster file-data cases (`macha/docs/ath-map.md` on
 main) wait for G1.
+
+(8) **A node restored from a backup** (design 4.8). Dagda's half (reused dots; heads dropped by its ancestor rule,
+which also loses the peers' acknowledged writes) is Dagda's, fixed first in 0.8.6, with the `author-chain-broken`
+marker the remedy until then (proved on 0.8.5's code by Dagda's runs); build nothing round it. Ath's half: the
+restored head's inode counters reuse numbers. Dagda 0.8.6 gives the host a durable sign that its node was restored,
+readable at the open before its first commit. Decided (decision 50): the node's prefix stays, and the
+48-bit counter under it is drawn at random rather than counted. To do: `Edit::make` draws the counter from an
+injected randomness source and draws again when its own head already holds that inode; the merge detects a
+collision (one inode on both sides with different births) and renumbers one file under its maker's prefix
+(ESTALE for a handle on it); the head's `counters` no longer bound numbering, and what they become is part of the
+change (a stored-format change, so its version moves). On Dagda 0.8.6's restored sign the node may also claim a new
+prefix; the random counter covers it without the sign. Dagda accepted Ath's three requests (the late mark as an
+event posted to the host's executor, like `Space::watch`; the four answers as a versioned enum; a commit dropped by
+its clocks alone counts towards no majority) and sends the sign's exact form before it merges: code against no
+name until then. Run red once on 7a's code: "the file made before the restore was lost", the merge taking the reused
+dot as seen, which is Dagda's half; the random counter alone will not turn it green. The fake must then restore as
+0.8.6 will (guard A: a new author before the first commit), and the test check that the files keep distinct inodes.
+Enable the disabled merge test with the fix.
 
 Then, in order:
 
@@ -87,7 +71,10 @@ Then, in order:
    nodes from apt (`apt-get -s` first, pin what must not move, never restart two at once), mount
    `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
    `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
-   Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word.
+   Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word,
+   and, since it holds real data, on Dagda 0.8.6 (a node restored from a backup reuses its dots) and Ath's
+   restored-node counters (design 4.8; enable `ANodeRestoredFromABackupLosesNoAcknowledgedFile`). The 4b gate
+   restores no backup, so it does not wait on them.
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
 
@@ -158,7 +145,11 @@ Notes:
   `project.checked_against`, and its checker. The seven points close `../lir-develop-cluster/build/llms-yaml-order.md`;
   the format is LLMS.yaml's `docs/specification.md`, section 5.6. Gaps go to the LLMS.yaml session. At the first
   release, add the optional `project.version` (the latest release, a quoted string, after `status`); leave it out
-  while Ath has none (the coordinator, 2026-12-11).
+  while Ath has none (the coordinator, 2026-12-11). At that change too (the coordinator, 2026-12-11): fuzz targets
+  under verification take kind `fuzzing` if the schema has it (ask the LLMS.yaml session); give Dannan's and
+  Dagda's versions under dependencies, not only a pointer to CMakeLists.txt; keep true the lines that athd makes no
+  running mount yet and that the cluster's connections are still classical. Check that `tools/ci.sh check` fails on
+  an empty file list and prints its count.
 - Dagda 0.8.4 is never used (the coordinator, 2026-12-11): it reached apt for amd64 by accident and carries the
   collector's fault. Ath's first deploy starts on 0.8.5 or later, and every amd64 job names its Dagda version, since
   an unversioned install there now takes 0.8.4.
@@ -382,3 +373,13 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     before a make only when its head gives it no prefix, and while it holds none (the claim refused or not
     reachable) a make is still `read_only`. Reason: Dagda's policy commit exists for exactly this (R2), the HeadDelta
     stays unchanged, and only make numbers an inode (Ath, 2026-12-11, within decision 29; no new question).
+49. The 4b gate does not wait for Dagda 0.8.6; the first deploy holding real data does, and on Ath's fix for a
+    restored node's inode counters (coordinator, 2026-12-11). The gate restores no backup, and a restored node on
+    0.8.5 can lose acknowledged writes on every node (design 4.8). Dagda promises a head's clock never drops an
+    author's entry; Ath decides coverage through Dagda's `clock_covers`, not by comparing numbers, once its
+    clock form changes after DurableStore.
+50. Inode numbers keep the node's 16-bit prefix (decisions 29 and 48), and the 48-bit counter under it is drawn
+    at random, not counted (Tom, 2026-12-11, asked about a node restored from a backup reusing its counters). A
+    restored node then rarely reuses a number even before it knows it was restored, without waiting on Dagda's
+    sign; collisions are still detected at make and at merge and one file renumbered. Chosen over pure random 64-bit
+    (no prefix claim, but likelier collisions across nodes) and over a new prefix on the sign alone.
