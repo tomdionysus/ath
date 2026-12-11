@@ -47,7 +47,13 @@ the namespace, a lagging replica catching up a 40-change burst within 20 s, and 
 past the higher side) under concurrent reads; `check` and `release` 292 of 292 on a build node. The harness drops
 and rebuilds a node's engine around its stop. The reconciliation case's first failure was the test's: it healed
 before the larger side had merged its own two heads, so three heads were reconciled; it now waits for that side to
-hold one head, and its failure message lists every head each node held. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
+hold one head, and its failure message lists every head each node held. Then a peer that hears and never
+answers costing no commit after the first its wait (each under 1 s of the world), and three nodes each cut off
+reconciling to one namespace: `check` and `release` 294 of 294. Macha's rpc_cluster rows not landing here: copy
+counts (Ath's volume has none; Dagda's store setting), repair coalescing, convergence retry, sibling notice, replica
+order, set-aside, truncation, live repair (Dagda's reconciler, its suite), a delete reclaimed while a node is away
+(file data, after G1). Left: a fresh non-founding node replacing a founder, which needs a fourth simulated node
+that is not a founder in the harness. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
 namespace Tests: about 20 landing in Ath): degraded commit, absent holder, foreign history, catch-up after a
 restart with the store wiped, EISDIR rename, one reconciliation under concurrent reads. File-data cases wait for
 G1; Dagda's own reconciler behaviours (set-aside expiry, history truncation, live repair) stay in Dagda's suite.

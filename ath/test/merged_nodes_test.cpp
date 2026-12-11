@@ -24,6 +24,8 @@
 //                 a file ENOTDIR.
 //   M.3           a node whose store was lost recovers the namespace from its peers.
 //   M.8           two sides that diverged are reconciled by one merge while every node reads.
+//   M.1           a peer that hears and never answers costs no commit after the first its wait.
+//   M.7, M.8      three nodes each cut off from the others reconcile to one namespace.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -548,6 +550,70 @@ TEST_F(MergedNodesTest, ReadsDuringADivergenceSeeOneReconciliation) {
   EXPECT_EQ(generation(0), higher + 1) << "more than one reconciliation; the heads held:" << held;
   EXPECT_TRUE(run_paced(world, [&] { return answered->load() == asked; })) << "a read went unanswered";
   for (size_t n = 0; n < node_count; ++n) EXPECT_TRUE(lookup(n, root_ino, "left") && lookup(n, root_ino, "right-again")) << "node " << n;
+}
+
+// rpc_cluster's stalled peer and local-always-fast: a peer that hears every call and answers none
+// may cost the first commit its wait, but no later one: each commits within a second of the world,
+// and the peer has all of them once it answers again.
+TEST_F(MergedNodesTest, APeerThatStallsIsNotWaitedForAgain) {
+  start();
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  nodes.network().block(2, 0);
+  nodes.network().block(2, 1);
+
+  auto& time = nodes.node(0).context().time();
+  const auto first = make(0, root_ino, "stalled-0");
+  ASSERT_TRUE(first) << "no commit with a peer that never answers";
+  std::vector<Attr> made{*first};
+  for (int k = 1; k < 10; ++k) {
+    const uint64_t began = time.unix_ms();
+    const auto one = make(0, root_ino, "stalled-" + std::to_string(k));
+    ASSERT_TRUE(one) << "change " << k;
+    EXPECT_LT(time.unix_ms() - began, 1000u) << "change " << k << " waited on the stalled peer again";
+    made.push_back(*one);
+  }
+  EXPECT_TRUE(eventually([&] { return names(1, root_ino, "stalled-9", made.back().ino); }));
+
+  nodes.network().heal();
+  EXPECT_TRUE(eventually([&] {
+    for (size_t k = 0; k < made.size(); ++k)
+      if (!names(2, root_ino, "stalled-" + std::to_string(k), made[k].ino)) return false;
+    return true;
+  })) << "the stalled peer never caught up";
+  EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+// rpc_cluster's disjoint branches: every node cut off from every other commits on its own, and once
+// they meet again each node names every change, and a name made on all three names one file
+// everywhere.
+TEST_F(MergedNodesTest, ThreeSidesApartReconcileToOneNamespace) {
+  start();
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  nodes.network().partition({{0}, {1}, {2}});
+  std::vector<Attr> own;
+  std::vector<Attr> same;
+  for (size_t n = 0; n < node_count; ++n) {
+    const auto mine = make(n, root_ino, "own-" + std::to_string(n));
+    const auto shared = make(n, root_ino, "same");
+    ASSERT_TRUE(mine && shared) << "node " << n << " could not commit alone";
+    own.push_back(*mine);
+    same.push_back(*shared);
+  }
+
+  nodes.network().heal();
+  for (size_t n = 0; n < node_count; ++n) {
+    SCOPED_TRACE("node " + std::to_string(n));
+    EXPECT_TRUE(eventually([&] {
+      for (size_t k = 0; k < node_count; ++k)
+        if (!names(n, root_ino, "own-" + std::to_string(k), own[k].ino)) return false;
+      return true;
+    }));
+  }
+  ASSERT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+  const auto chosen = lookup(0, root_ino, "same");
+  ASSERT_TRUE(chosen);
+  EXPECT_TRUE(std::any_of(same.begin(), same.end(), [&](const Attr& made) { return made.ino == chosen->ino; }));
+  for (size_t n = 1; n < node_count; ++n) EXPECT_TRUE(names(n, root_ino, "same", chosen->ino)) << "node " << n;
 }
 
 }  // namespace
