@@ -52,8 +52,13 @@ answers costing no commit after the first its wait (each under 1 s of the world)
 reconciling to one namespace: `check` and `release` 294 of 294. Macha's rpc_cluster rows not landing here: copy
 counts (Ath's volume has none; Dagda's store setting), repair coalescing, convergence retry, sibling notice, replica
 order, set-aside, truncation, live repair (Dagda's reconciler, its suite), a delete reclaimed while a node is away
-(file data, after G1). Left: a fresh non-founding node replacing a founder, which needs a fourth simulated node
-that is not a founder in the harness. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
+(file data, after G1). **In progress (uncommitted):** a fresh node that founded nothing replacing a gone founder,
+`MergedReplacementTest` (the fixture takes a node count, starts only the three founders, and its one-head and
+roster checks count only nodes that are up). First run: the new node adopts the founders' head unmoved and recovers
+the namespace, but none of its commits lands within 30 s (295 of 296 in `release`). The case now prints the
+engine's answer to one make; next: read it, then fix in Ath if the engine refuses, or tell Dagda if a node that is
+not among the space's founders cannot commit (no stopgap here). Then step 6 is done: the merge of
+`feature/athd-node` to develop waits on the three-node gate (decision 44). Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
 namespace Tests: about 20 landing in Ath): degraded commit, absent holder, foreign history, catch-up after a
 restart with the store wiped, EISDIR rename, one reconciliation under concurrent reads. File-data cases wait for
 G1; Dagda's own reconciler behaviours (set-aside expiry, history truncation, live repair) stay in Dagda's suite.
