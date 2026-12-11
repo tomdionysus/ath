@@ -10,7 +10,7 @@
 // A fake of the merged engine's Heads port (ath/merged/engine.h): one node's head in memory, a
 // commit run as Dagda runs a mutation attempt (edit, stamp, advance_clock, apply) on that head, with
 // a new dot each commit and the wall clock given. A test may fail the next commits or reads, as a
-// space whose heads are not ready. Thread-safe: one lock around the head and its store.
+// space whose heads are not ready, and may hand it a head from elsewhere, as Dagda's reconciler. Thread-safe: one lock around the head and its store.
 
 #include <cstdint>
 #include <optional>
@@ -66,6 +66,12 @@ class HeadsFake final : public merged::Heads {
     ++_sequence;
   }
 
+  // Takes `head` as this node's own, as Dagda's reconciler does with a head that covers it or the
+  // merge of the two.
+  void adopt(dagda::heads::State head) {
+    dannan::contract::Lock lock(_mutex);
+    _head = std::move(head);
+  }
   // The next `count` reads and commits throw, changing nothing.
   void fail_next(int count = 1) {
     dannan::contract::Lock lock(_mutex);

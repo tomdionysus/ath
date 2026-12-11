@@ -14,6 +14,7 @@ add_executable(ath_tests
   fs_write_buffer_test.cpp
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
+  merged_convergence_test.cpp
   merged_edit_test.cpp
   merged_engine_test.cpp
   merged_merge_test.cpp
@@ -36,7 +37,7 @@ endforeach()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(ath_tests PRIVATE adapters_fuse_session_test.cpp)
 endif()
-target_link_libraries(ath_tests PRIVATE ath dannan::testing dagda::test_fixtures GTest::gtest_main ath_warnings)
+target_link_libraries(ath_tests PRIVATE ath dannan::testing dannan::sim_checkers dagda::test_fixtures GTest::gtest_main ath_warnings)
 # The process tests run the real daemon.
 add_dependencies(ath_tests athd)
 target_compile_definitions(ath_tests PRIVATE ATHD_BINARY="$<TARGET_FILE:athd>"

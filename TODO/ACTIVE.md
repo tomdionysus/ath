@@ -25,9 +25,14 @@ Steps: (1) the volume record (decision 45): done, 60ea845. (2) settings and the 
 and staged hold (decision 46); it checks `Engine::volume` against the configured extent size before mounting,
 exit 2 on a mismatch. (4) the systemd unit: done, `debian/athd.service` (root, no mount namespace of its own so
 the mount is the node's, exit 2 not restarted), proved by `ath/test/packaging_unit_test.cpp`; `release` 275 of
-275 on a build node; the rest of `debian/` comes with the deb (item 5). **Next:** the gate's pieces that need no
-root: Dannan's simulation harness with `check_convergence` over the merged engine across splits and heals, then
-Macha's 43 multi-node convergence cases.
+275 on a build node; the rest of `debian/` comes with the deb (item 5). (5) the convergence test:
+`ath/test/merged_convergence_test.cpp`, three Engines over `HeadsFake`s (now with `adopt`, the reconciler's move),
+300 seeded rounds of make, remove, rename and xattr sets across splits and heals, five seeds, reconciling as Dagda
+does (covering head taken, else the merge minted alike, lower hash primary); every merged head checked whole, and
+Dannan's `check_convergence` (`dannan::sim_checkers`) judges the replicas. It caught two merge defects in name conflicts (M.11): a file that came back with an unseen change and gave way
+again was skipped as the conflict already held, and a head lacking a name conflict counted as having resolved it
+without seeing the alternative's later change. Both fixed in `ath/merged/merge.cpp`, each with a merge test, red
+then green; `release` 282 of 282 on a build node. **Next:** Macha's 43 multi-node convergence cases.
 
 Then, in order:
 
