@@ -37,6 +37,19 @@ rows, about 20 landing in Ath; the audit's "43" counted more widely). Now: three
 absent holder, foreign history, silent peer, partition and merge, catch-up, EISDIR rename, one reconciliation
 under concurrent reads. File-data cases wait for G1; Dagda's own reconciler behaviours (set-aside expiry, history
 truncation, live repair) stay in Dagda's suite.
+The design, from the installed 0.8.2 fixtures (`dagda::test_fixtures`, nothing copied): `dagda/test/fixtures/
+sim_nodes.h`'s `SimStore` over Dannan's `SimNodes` (`dannan/test/fixtures/sim/nodes.h`), Dagda's fixture "so a
+hosted system's tests run its store on the world's network, time and faults". It is still three real
+`dagda::Node`s over Dannan in one binary (decision 47), and it gives what loopback (`cluster.h`) cannot: a split
+and a heal (`nodes.network().partition({{0},{1,2}})`, `.heal()`, `.block(from, to)`), node ids from the seed before
+start (`nodes.ids()`, so the founders are known when `SimStoreOptions::configure` puts `node::space_spec` into
+`NodeOptions::spaces`), stop and restart with the store kept or wiped. The world moves only when the test's thread
+steps it (`dagda::test::run_paced`), so each node's Engine runs its blocking work on a thread pool of its own, its
+answers on `world.io`, its schedule `context().time().after`, its wall a small adapter over `Time::unix_ms`; the
+Space is `stores.node(i).spaces()->find(api(i).heads().id_of(space_name))`. Maintenance on
+(`SimStoreOptions::maintenance`) founds and merges; heal before a node stops (Dagda's note in sim_store_test).
+Models: `dagda/test/sim_store_test.cpp` at 0.8.2 (extracted under `build/dagda-0.8.2/`). File:
+`ath/test/merged_nodes_test.cpp`.
 
 Then, in order:
 
