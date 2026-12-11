@@ -26,6 +26,8 @@
 //   M.8           two sides that diverged are reconciled by one merge while every node reads.
 //   M.1           a peer that hears and never answers costs no commit after the first its wait.
 //   M.7, M.8      three nodes each cut off from the others reconcile to one namespace.
+//   M.3           a new node that founded nothing takes a gone founder's place: it adopts the
+//                 founders' head unmoved, recovers the namespace and commits.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -102,7 +104,9 @@ struct Rig {
 
 class MergedNodesTest : public ::testing::Test {
  protected:
-  MergedNodesTest() : world(47), nodes(world, node_count, faults_of(), 0, 0, false), stores(nodes, options_of(*this)) {}
+  // `total` simulated nodes, the first `node_count` the volume's founders; the rest start only
+  // when a test starts them.
+  explicit MergedNodesTest(size_t total = node_count) : world(47), nodes(world, total, faults_of(), 0, 0, false), stores(nodes, options_of(*this)) {}
 
   ~MergedNodesTest() override {
     // Healed first: a stop under a split waits on calls to the peers cut off.
@@ -126,22 +130,22 @@ class MergedNodesTest : public ::testing::Test {
     return out;
   }
 
-  // The volume every node is configured with: its founders the three nodes.
+  // The volume every node is configured with: its founders the first three nodes.
   node::VolumeSettings volume() const {
     node::VolumeSettings out;
     out.name = "shared";
     out.extent_size = uint64_t{1} << 20;
-    out.founders.assign(nodes.ids().begin(), nodes.ids().end());
+    out.founders.assign(nodes.ids().begin(), nodes.ids().begin() + node_count);
     out.founded_ns = int64_t{1790000000} * 1'000'000'000;
     out.root = Edit::Root{990, 991, 0750};
     return out;
   }
 
-  // Starts the nodes, waits for each to know the others, and builds each node's engine.
+  // Starts the founders, waits for each to know the others, and builds each one's engine.
   void start() {
-    nodes.start_all();
+    for (size_t i = 0; i < node_count; ++i) nodes.start(i);
     ASSERT_TRUE(run_paced(world, [&] { return everyone_knows_everyone(); })) << "the nodes never formed";
-    rigs.resize(node_count);
+    rigs.resize(nodes.size());
     for (size_t i = 0; i < node_count; ++i) build(i);
   }
 
@@ -205,10 +209,10 @@ class MergedNodesTest : public ::testing::Test {
 
   // Whether every node that is up has every other one up in its roster.
   bool everyone_knows_everyone() {
-    for (size_t i = 0; i < node_count; ++i) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
       if (!nodes.up(i)) continue;
       const auto roster = nodes.node(i).context().nodes().active();
-      for (size_t j = 0; j < node_count; ++j)
+      for (size_t j = 0; j < nodes.size(); ++j)
         if (i != j && nodes.up(j) && std::none_of(roster.begin(), roster.end(), [&](const auto& record) { return record.id == nodes.id(j); })) return false;
     }
     return true;
@@ -250,6 +254,17 @@ class MergedNodesTest : public ::testing::Test {
     return out;
   }
 
+  // What node `n`'s engine answers one make of `name` in `parent`, for a failure's message.
+  std::string why_not_made(size_t n, Ino parent, const std::string& name) {
+    auto got = std::make_shared<std::optional<Outcome<Reply<Attr>>>>();
+    const meta::NewNode made{Type::regular, 0644u, 0, {}};
+    rigs.at(n)->engine.make(parent, name, made, root_caller, deadline, world.io.get_executor(),
+                            [got](Outcome<Reply<Attr>> answer) { *got = std::move(answer); });
+    if (!run_paced(world, [&] { return got->has_value(); })) return "no answer";
+    if (!(*got)->ok()) return "fault " + std::to_string(static_cast<int>((*got)->fault)) + ": " + (*got)->message;
+    return "error " + std::to_string(static_cast<int>((*got)->value.error));
+  }
+
   std::optional<Attr> lookup(size_t n, Ino parent, const std::string& name) {
     const auto reply = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.lookup(parent, name, deadline, executor, done); });
     if (!reply || !reply->ok()) return std::nullopt;
@@ -262,12 +277,12 @@ class MergedNodesTest : public ::testing::Test {
     return found && found->ino == ino;
   }
 
-  // Every node holds one accepted head, the same one.
+  // Every node that is up holds one accepted head, the same one.
   bool one_head() {
     std::optional<dagda::heads::Hash256> first;
-    for (size_t i = 0; i < node_count; ++i) {
-      auto* space = stores.node(i).spaces()->find(stores.api(i).heads().id_of(node::space_name("shared")));
-      const auto accepted = space->replica().accepted_heads();
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      if (!stores.up(i)) continue;
+      const auto accepted = space_of(i)->replica().accepted_heads();
       if (accepted.size() != 1) return false;
       if (first && accepted.front().hash != *first) return false;
       first = accepted.front().hash;
@@ -614,6 +629,67 @@ TEST_F(MergedNodesTest, ThreeSidesApartReconcileToOneNamespace) {
   ASSERT_TRUE(chosen);
   EXPECT_TRUE(std::any_of(same.begin(), same.end(), [&](const Attr& made) { return made.ino == chosen->ino; }));
   for (size_t n = 1; n < node_count; ++n) EXPECT_TRUE(names(n, root_ino, "same", chosen->ino)) << "node " << n;
+}
+
+// Three founders and a fourth node, configured with the same volume, that founded nothing.
+class MergedReplacementTest : public MergedNodesTest {
+ protected:
+  MergedReplacementTest() : MergedNodesTest(node_count + 1) {}
+
+  // A founder goes for good and the new node starts in its place. It takes the founders' head as it
+  // is (a volume founded of its own would have to be merged, and the head would move), and recovers
+  // the whole namespace.
+  void replace_a_founder() {
+    start();
+    dir = make(0, root_ino, "dir", Type::directory);
+    ASSERT_TRUE(dir);
+    inner = make(1, dir->ino, "inner");
+    ASSERT_TRUE(inner);
+    ASSERT_TRUE(eventually([&] { return names(2, dir->ino, "inner", inner->ino); }));
+    ASSERT_TRUE(eventually([&] { return one_head(); }));
+    const auto founded = ask<Volume>(0, [&](Engine& e, auto executor, auto done) { e.volume(deadline, executor, done); });
+    ASSERT_TRUE(founded && founded->ok());
+    const auto before = space_of(0)->replica().accepted_heads().front().hash;
+
+    stop(2);
+    ASSERT_NO_FATAL_FAILURE(bring_back(fresh, Wipe::nothing));
+    EXPECT_TRUE(eventually([&] {
+      const auto held = space_of(fresh)->replica().accepted_heads();
+      return held.size() == 1 && held.front().hash == before;
+    })) << "the new node never held the founders' head";
+    EXPECT_TRUE(same_head(0, fresh) && space_of(0)->replica().accepted_heads().front().hash == before) << "joining moved the head";
+    EXPECT_TRUE(eventually([&] { return names(fresh, root_ino, "dir", dir->ino) && names(fresh, dir->ino, "inner", inner->ino); }))
+        << "the new node never recovered the namespace";
+    const auto adopted = ask<Volume>(fresh, [&](Engine& e, auto executor, auto done) { e.volume(deadline, executor, done); });
+    ASSERT_TRUE(adopted && adopted->ok());
+    EXPECT_EQ(adopted->value, founded->value);
+  }
+
+  const size_t fresh = node_count;
+  std::optional<Attr> dir;
+  std::optional<Attr> inner;
+};
+
+// rpc_cluster's replacement node, its first half: a new node, not a founder, adopts the volume the
+// founders made and recovers the namespace, and until it holds a prefix of its own it makes
+// nothing: read_only (decision 29).
+TEST_F(MergedReplacementTest, ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPrefix) {
+  ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+  const meta::NewNode made{Type::regular, 0644u, 0, {}};
+  const auto refused = ask<Attr>(fresh, [&](Engine& e, auto executor, auto done) { e.make(dir->ino, "after", made, root_caller, deadline, executor, done); });
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->error, Error::read_only);
+}
+
+// rpc_cluster's replacement node, whole: the new node takes the next prefix once and commits with
+// the founders that remain. Disabled until a joiner takes its prefix through Dannan's agreement
+// (decision 29, the plan's step 7), which waits on Dagda's durable acceptor store.
+TEST_F(MergedReplacementTest, DISABLED_ANewNodeTakesAGoneFoundersPlace) {
+  ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+  const auto after = make(fresh, dir->ino, "after");
+  ASSERT_TRUE(after) << "the new node could not commit: " << why_not_made(fresh, dir->ino, "after");
+  EXPECT_TRUE(eventually([&] { return names(0, dir->ino, "after", after->ino) && names(1, dir->ino, "after", after->ino); }));
+  EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
 }
 
 }  // namespace

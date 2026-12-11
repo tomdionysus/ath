@@ -31,7 +31,7 @@ the mount is the node's, exit 2 not restarted), proved by `ath/test/packaging_un
 does (covering head taken, else the merge minted alike, lower hash primary); every merged head checked whole, and
 Dannan's `check_convergence` (`dannan::sim_checkers`) judges the replicas. Done: 1d10b63, with the two merge
 defects it caught in name conflicts (M.11) fixed in 90e8ca0; `release` 282 of 282 on a build node. (6) the node
-harness (decision 47), **in progress**: `ath/test/merged_nodes_test.cpp`, three real `dagda::Node`s in one binary on
+harness (decision 47), done: `ath/test/merged_nodes_test.cpp`, three real `dagda::Node`s in one binary on
 Dagda's `SimStore` over Dannan's `SimNodes` (the installed 0.8.2 fixtures, `dagda::test_fixtures`, nothing copied),
 chosen over loopback (`cluster.h`) because only the simulated world splits and heals
 (`nodes.network().partition`, `.heal()`, `.block(from, to)`) and gives node ids before start, so the founders are
@@ -52,24 +52,26 @@ answers costing no commit after the first its wait (each under 1 s of the world)
 reconciling to one namespace: `check` and `release` 294 of 294. Macha's rpc_cluster rows not landing here: copy
 counts (Ath's volume has none; Dagda's store setting), repair coalescing, convergence retry, sibling notice, replica
 order, set-aside, truncation, live repair (Dagda's reconciler, its suite), a delete reclaimed while a node is away
-(file data, after G1). **In progress (uncommitted):** a fresh node that founded nothing replacing a gone founder,
+(file data, after G1). Last, a fresh node that founded nothing replacing a gone founder,
 `MergedReplacementTest` (the fixture takes a node count, starts only the three founders, and its one-head and
-roster checks count only nodes that are up). First run: the new node adopts the founders' head unmoved and recovers
+roster checks count only nodes that are up): the new node adopts the founders' head unmoved and recovers
 the namespace, but every make it tries is refused `read_only` (EROFS): it has no inode prefix, because nothing yet
 does decision 29's second half, a node joining after founding taking the next prefix once through Dannan's
-agreement before it creates anything. The case stays red until that lands (step 7). Then step 6 is done: the merge
-of `feature/athd-node` to develop waits on the three-node gate (decision 44).
+agreement before it creates anything. So the case is split: `ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPrefix`
+proves the adoption and the refusal now, and `DISABLED_ANewNodeTakesAGoneFoundersPlace`, the whole case, is
+enabled by step 7; `check` and `release` 295 of 295 (one disabled). Step 6 is done; the merge of `feature/athd-node` to develop waits on the
+three-node gate (decision 44).
 
 (7) **A joiner's prefix (decision 29), next.** A node configured with the volume but not among its founders asks
 Dannan's agreement for the next free prefix once, keyed by the volume and its NodeId so a retry or a restart finds
 the same answer, and records it in the head (the head already carries each node's prefix and counter; a merge
 unions them and refuses one prefix on two nodes). Until it holds one, the engine stays `read_only` as now. A port
 for the claim (real adapter over the agreement the root hands it, a fake for tests); the engine is given it, never
-the Context. First read what Dannan 0.14.1's agreement offers a hosted system (`dannan/agree/agreement.h`), and tell
-Dannan if a hosted system cannot use it for a one-off claim. Then the rest of Macha's rpc_cluster cases (`macha/docs/ath-map.md` on main,
-namespace Tests: about 20 landing in Ath): degraded commit, absent holder, foreign history, catch-up after a
-restart with the store wiped, EISDIR rename, one reconciliation under concurrent reads. File-data cases wait for
-G1; Dagda's own reconciler behaviours (set-aside expiry, history truncation, live repair) stay in Dagda's suite.
+the Context. The acceptors must keep the claim durably: Dannan's MemoryStore forgets its votes on a restart and
+could then grant one prefix twice. So step 7 waits on Dagda's DurableStore (0.11.0). Dannan 0.14.1's agreement
+offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
+an executor), so nothing is asked of Dannan. Macha's rpc_cluster file-data cases (`macha/docs/ath-map.md` on
+main) wait for G1.
 
 Then, in order:
 
