@@ -8,24 +8,8 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dagda 0.8.2. Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (d) done (decisions 50, 51;
-`TODO/COMPLETED.md`). Next: 8 (e), a handle on the number a file left answers ESTALE (today the kernel's handle
-reaches the earlier-born file, generation 1 in `fuse_session.cpp`); the root's wiring of the draw comes with step 3.
-The approach for (e) (decision 52): `meta::InodeRef` (an inode and an expected generation, 0 for any, made from a
-bare `Ino`) in place of `Ino` across the metadata port; the merged engine's `Edit::record` refuses a ref whose
-generation differs from the record's (derived from `born`, never 0); `Attr::generation`; the mount's `Known` and
-the filesystem's `Open` keep the generation they were given and pass it down; the FUSE entry carries it in place
-of 1; the agreed engine's Namespace answers generation 1. Tests first, red: an edit test (a ref with another
-generation is refused stale on every operation, a change commits nothing) and a mount test (a lookup, the record
-under that number replaced by another birth, then getattr, setattr and write give ESTALE and the other file is
-untouched).
-Progress on (e), uncommitted in the working tree: `meta::InodeRef`, `Attr::generation` and the port's signatures
-(ports.h); the merged engine (engine.h/.cpp: refs passed to Edit, `ino.ino` for the holds and kept files); Edit
-(record and directory take a ref and check `generation_of(born)`; attr_of sets it). Still to do: `generation_of`
-and the shared `mix` in format.h/.cpp (merge.cpp's own `mix` removed); the Namespace (generation 1, a ref of
-another refused stale); MetadataFake (refs, plus a rebirth hook for the mount test); Filesystem (refs in its API;
-`Open` and `Inode` keep the generation; extents and the commit pass it); Mount (`Known::generation`, refs
-built from it, updated on an entry); fuse_session (entry and attr generation); the tests, then the gate.
+In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (e) done (decisions 50 to 52;
+`TODO/COMPLETED.md`). The root's wiring of the draw comes with step 3.
 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on

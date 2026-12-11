@@ -2,6 +2,20 @@
 
 The record, newest first, with the gate counts.
 
+## 4b step 8 (e): ESTALE for a handle on the number a file left (2026-12-11)
+
+Decision 52. `meta::InodeRef` (a number and an expected generation, 0 for any) names every inode on the metadata
+port; `Attr` carries the generation. The merged engine's `Edit` refuses stale a ref whose generation differs from
+`generation_of(born)` (a fixed mix of the birth, never 0; `mix` now shared in `format.h`), before any change. The
+agreed engine's Namespace answers generation 1. The Filesystem keeps the generation an open found and names it on
+the read's extents, the append's getattr and each commit, so a commit to a file that left the number is refused and
+its buffer dropped. The mount keeps the generation of the kernel's last entry (`Known::generation`) and names it on
+every request, each try made on its strand; the FUSE entry carries it. `MetadataFake` checks refs and has
+`rebirth(ino)`. Proved: a ref of another generation stale on every edit operation with nothing changed, the
+generation following birth and surviving changes, and through the mount ESTALE on getattr, setattr, flush and read
+with the other file untouched, a fresh lookup naming the new file. Gate: `check` and `release` 313 of 313, none
+disabled, on a build node.
+
 ## 4b step 8 (a) to (d): drawn inode numbers and renumbering at the merge (2026-12-11)
 
 Decisions 50 and 51. The form at version 1 in place: `FileRecord` carries `born`, `Head` and `HeadDelta` carry no
