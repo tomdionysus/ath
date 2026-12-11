@@ -154,7 +154,12 @@ Notes:
   At that update, at the latest before the next tag, move to LLMS.yaml 0.7.0 (the coordinator, 2026-12-10): links
   between projects (`project.manifest`, `manifest` on dependencies, `provided_by`), `identifier` on standards,
   `project.checked_against`, and its checker. The seven points close `../lir-develop-cluster/build/llms-yaml-order.md`;
-  the format is LLMS.yaml's `docs/specification.md`, section 5.6. Gaps go to the LLMS.yaml session.
+  the format is LLMS.yaml's `docs/specification.md`, section 5.6. Gaps go to the LLMS.yaml session. At the first
+  release, add the optional `project.version` (the latest release, a quoted string, after `status`); leave it out
+  while Ath has none (the coordinator, 2026-12-11).
+- Dagda 0.8.4 is never used (the coordinator, 2026-12-11): it reached apt for amd64 by accident and carries the
+  collector's fault. Ath's first deploy starts on 0.8.5 or later, and every amd64 job names its Dagda version, since
+  an unversioned install there now takes 0.8.4.
 - amd64 packages (Tom, 2026-12-10, through the coordinator; `../lir-develop-cluster/build/intel-packages-order.md`).
   Every release on apt gets amd64 packages too, built by a hand-started packaging workflow on GitHub's
   `ubuntu-24.04` runner in a `debian:trixie` container, modelled on Dagda's `deb.yml` x86-64 leg; the tests run
