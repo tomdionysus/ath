@@ -53,30 +53,13 @@ main) wait for G1.
 which also loses the peers' acknowledged writes) is Dagda's, fixed first in 0.8.6, with the `author-chain-broken`
 marker the remedy until then (proved on 0.8.5's code by Dagda's runs); build nothing round it. Ath's half: the
 restored head's inode counters reuse numbers. Dagda 0.8.6 gives the host a durable sign that its node was restored,
-readable at the open before its first commit. Decided (decisions 50, 51). The work, next, in this order:
-  (a) Form, in place at version 1 (`ath/merged/format.{h,cpp}`, the fuzz target): `FileRecord` gains
-      `Stamp born`; `Head` and `HeadDelta` lose `counters` (write/read_counters, the checks at format.cpp
-      ~453-475, the delta diff ~1023 and apply ~1076); the format tests follow.
-  (b) Numbering: `Edit` (edit.cpp ~456-470) takes a draw `std::function<uint64_t()>` in place of the counter,
-      draws a 48-bit counter not 0 under its prefix and draws again while `file_key` is in its tree; `born` is
-      the make's stamp. `EditMutation` drops `_counter`/`_counter_moved`; the engine is given the draw, and
-      the root wires it to Dannan's randomness (a seeded fake in tests).
-  (c) Merge (`merge.cpp` `settle`, now refusing "one inode is two types"): two records under one inode with
-      different `born` are two files. The later-born moves to a number derived from (ino, born) by a fixed
-      mixer under the same prefix, again past any number either head holds, so every node merging alike
-      agrees; its record, name and listing entries, 'e' extents, conflicts ('x', 'y') and its children's
-      `parent` move with it; directory counts are recounted as now. Drop the counters' join (~612, ~644).
-  (d) Tests first, red: the merge test of a collision (both sides keep their file, distinct numbers, same on
-      either merge order), a make that draws a held number draws again, the restore test enabled once the
-      fake restores as 0.8.6's guard A does (a new author before the first commit).
+readable at the open before its first commit. Decided (decisions 50, 51). (a) to (d) are done (form, drawn numbers,
+renumbering at the merge, the restore test enabled; `TODO/COMPLETED.md`, 309 of 309). (e), ESTALE for a handle on
+the number a file left, is next (Resume here).
 Dagda accepted Ath's three requests (the late mark as an
 event posted to the host's executor, like `Space::watch`; the four answers as a versioned enum; a commit dropped by
 its clocks alone counts towards no majority) and sends the sign's exact form before it merges: code against no
-name until then. Run red once on 7a's code: "the file made before the restore was lost", the merge taking the reused
-dot as seen, which is Dagda's half; the random counter alone will not turn it green. The fake must then restore as
-0.8.6 will (guard A: a new author before the first commit), and the test check that the files keep distinct inodes.
-Enable the disabled merge test with the fix.
-
+name until then. 
 Then, in order:
 
 4. **4b, athd as a node**: `run_node_program` owns the Dannan node, `dagda::Node` on the same Context, three
@@ -90,8 +73,7 @@ Then, in order:
    `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
    `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
    Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word,
-   and, since it holds real data, on Dagda 0.8.6 (a node restored from a backup reuses its dots) and Ath's
-   restored-node counters (design 4.8; enable `ANodeRestoredFromABackupLosesNoAcknowledgedFile`). The 4b gate
+   and, since it holds real data, on Dagda 0.8.6 (a node restored from a backup reuses its dots) and step 8 (e). The 4b gate
    restores no backup, so it does not wait on them.
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
