@@ -12,6 +12,10 @@ In progress: 4b (item 4 below), on `feature/athd-node` (local, not pushed until 
 8 (a) to (e) done (decisions 50 to 52), the merge paths forced and M.3 mended (decisions 54, 55), the unit after time
 sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`TODO/COMPLETED.md`).
 
+Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
+in the order under "Capability work" below, each red first and `docs/operations.md` changed first. LLMS.yaml is
+brought current with it (coordinator, 2026-12-13).
+
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.

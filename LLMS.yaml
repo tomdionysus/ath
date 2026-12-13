@@ -44,6 +44,8 @@ project:
       - A kernel request never does replica I/O inside it.
       - Work is bounded and event-driven, with a deadline on every wait.
       - No RSA in anything Ath runs or serves.
+      - Nothing is left out because it was easier or because a lower layer limits it; the only limits are the reference's, configurable and defaulting to its values.
+      - The merged engine's reference is POSIX on each node, with ext4's and XFS's limits, plus the cross-node rules of docs/operations.md Part 3; the agreed engine's is CephFS.
     audience:
       - Operators of small self-hosted clusters who want one shared filesystem.
       - C++ developers who want a distributed filesystem as a library.
@@ -69,7 +71,16 @@ project:
       - >-
         The per-filesystem limits (names of 255 bytes, link targets of 4,095,
         extended attribute values of 64 KiB, 65,000 links) are in
-        docs/operations.md, Part 1.
+        docs/operations.md, Part 1. Some still sit below the reference, and
+        are being lifted: one truncate is bounded at 65,536 changes, a node's
+        inode prefix is 16 bits, extended attributes are capped at 128 per
+        file, a libath read at 1 MiB, and the limits are constants rather
+        than per filesystem. TODO/2026-12-13-posix-audit.md.
+      - >-
+        While both sides of a split stay writable, the merged engine cannot
+        give cross-node linearizability, a name unique across the cluster, or
+        exact quota. That is the price of that mode, not a limit; the agreed
+        engine gives them.
 
 stack:
   name: The Tir stack
@@ -142,7 +153,8 @@ standards:
       Partial and unproven against an outside suite: the agreed engine is
       held to docs/operations.md Part 2, which takes Linux's choice where
       POSIX leaves one open; the merged engine departs from it as Part 3 says.
-      Locks stay local to a node.
+      Today locks stay local to a node and the merged engine refuses hard
+      links; cluster-wide fencing locks and hard links are in work.
     references:
       - path: docs/operations.md
         description: Every operation's rules, each with an identifier.
@@ -232,6 +244,10 @@ documentation:
     path: TODO/2026-12-06-design.md
     kind: design
     authority: normative
+  - title: What is realistic for Ath against POSIX, and the gaps being lifted
+    path: TODO/2026-12-13-posix-audit.md
+    kind: design
+    authority: informative
   - title: The plan, its decisions and what each part waits for
     path: TODO/ACTIVE.md
     kind: roadmap
