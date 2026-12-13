@@ -447,3 +447,5 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     fixes alone wait for the next release that qualifies, and being staged or tagged is no reason to ship. The one
     exception: bug fixes to a version already in use may make a patch release, batched, one patch for many bugs and
     never one per bug (Tom, amended the same day).
+    Only the version in work has a number: a set of features is the minor in work, a set of fixes the patch in work;
+    anything else is unnumbered backlog that joins the minor in work when its turn comes, never a later number.
