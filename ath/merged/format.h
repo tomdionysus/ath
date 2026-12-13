@@ -91,7 +91,8 @@ inline constexpr uint64_t ino_counter_max = (uint64_t{1} << ino_counter_bits) - 
 inline constexpr uint16_t prefix_max = 0xffff;
 // The application root carried in each commit (decision 12, M.11c): at most this long.
 inline constexpr size_t application_max = 64 * 1024;
-// Changes one delta carries, and authors one head's clock holds.
+// Changes one delta carries, and authors one head's clock holds. A change past it is not refused
+// (M.22): its commit carries no delta, and the head goes whole.
 inline constexpr size_t delta_changes_max = 65536;
 
 // The inode number of `counter` under `prefix`.

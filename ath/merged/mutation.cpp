@@ -58,6 +58,9 @@ void EditMutation::apply(const dagda::heads::MutationContext& context) {
 dagda::heads::State EditMutation::state() const { return std::make_shared<const Head>(_head); }
 
 Bytes EditMutation::delta() const {
+  // M.22: a change past what a delta carries is still one commit. No delta then, and Dagda sends
+  // the head whole, its tree's nodes with it (an empty delta is the whole record).
+  if (_changes.size() > delta_changes_max) return {};
   HeadDelta delta;
   delta.clock = _clock;
   if (_had_parents) delta.merge_parents = std::vector<Hash256>{};

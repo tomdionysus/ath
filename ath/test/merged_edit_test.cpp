@@ -1006,7 +1006,8 @@ TEST_F(MergedMutationTest, ATruncatePastWhatADeltaCarriesCommitsWhole) {
   Bytes delta;
   ASSERT_NO_THROW(delta = mutation.delta());
   EXPECT_TRUE(delta.empty());
-  const Head& after = Codec::head_of(mutation.state());
+  const auto made = mutation.state();
+  const Head& after = Codec::head_of(made);
   ASSERT_TRUE(after.root.has_value());
   root = after.root;
   EXPECT_EQ(attr(f.ino).size, 0u);
