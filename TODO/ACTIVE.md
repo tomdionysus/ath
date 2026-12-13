@@ -15,8 +15,7 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.
-2. Dagda 0.9.0, cut on Dannan 0.16.0 (no release ships on 0.15; each Dannan minor is its own SONAME), carrying
-   DurableStore and wrap/2: both pins move
+2. A Dagda built on Dannan 0.15.0 (0.9.0 expected), carrying DurableStore and wrap/2: both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
    hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
    (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
@@ -73,7 +72,7 @@ name until then.
 Then, in order:
 
 4. **4b, athd as a node**: `run_node_program` owns the Dannan node, `dagda::Node` on the same Context, three
-   founding nodes, the root builds every clock (ready for the Dannan 0.16.0 repin); config with one cluster extent size,
+   founding nodes, the root builds every clock (ready for the Dannan 0.15.0 repin); config with one cluster extent size,
    1 MiB (decision 39), refusing to start when it differs from the volume's founding size; a systemd mount unit.
    Gate: Dannan's simulation harness with `check_convergence` across splits and heals, Macha's multi-node
    convergence cases (43), and a write on one build node's mount read from the other two; the three-node part
@@ -83,7 +82,7 @@ Then, in order:
    `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
    `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
    Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word,
-   and, since it holds real data, on Dagda 0.8.6's fix in the 0.9.0 repin (a node restored from a backup reuses its dots). The 4b gate
+   and, since it holds real data, on Dagda 0.8.6's fix in the repinned Dagda (a node restored from a backup reuses its dots). The 4b gate
    restores no backup, so it does not wait on them.
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
@@ -95,7 +94,7 @@ delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic
 
 Notes:
 
-- At the repin (Dannan 0.16.0, carrying 0.15.0's changes): every default clock is gone (constructors and options take one; athd's root builds
+- At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
   `SteadyTimeSource` and `SystemWallClock`); `Nodes::partition()` counts votes, so a cleanly stopped peer reads
   whole, not minority, and tests expecting a minority change. Ath has no listener yet, so its TLS policy changes
   no code. A node that lost its state is recovered with 0.15.0's `Agreement::recover()`, never 0.14.x's (which
@@ -434,8 +433,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     use X25519MLKEM768 and ML-DSA-65 through Dannan's ports, with ML-DSA certificates. A fallback is a named
     `crypto::Relaxation`, WARN on each use, refusable in settings, with a step that retires it; Ath plans none.
     The node links and certificates are Dannan's listener: they turn post-quantum only with Dannan 0.15.0
-    (tagged 2026-12-13), and Ath's first release pins Dannan 0.16.0 and Dagda 0.9.0, repinning once (the
-    coordinator, 2026-12-13): never deployed on 0.14.x, no classical period, nothing shipped on 0.15. The piece hash moves onto Dannan's
+    (tagged 2026-12-13), and Ath's first release pins Dannan 0.15.0 and the Dagda built on it (Tom, through the
+    coordinator, 2026-12-13: release on what exists; 0.16.0 only for a 0.16-only feature the release needs, and
+    Ath needs none): never deployed on 0.14.x, no classical period. The piece hash moves onto Dannan's
     `crypto::Hash` with that pin. The client protocol, capabilities and tickets are not built yet and are
     written on the Suite's ports from their first line. The piece id stays plain SHA-256 (invariant 8): a content
     address shared with Macha's data, not a key, signature or MAC.
