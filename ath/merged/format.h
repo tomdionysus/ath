@@ -198,7 +198,8 @@ struct Conflict {
     cycle = 3,
   };
   Kind kind = Kind::content;
-  // The stamp the alternative lost to, as installed when the conflict was made.
+  // The stamp standing over the alternative, as the last merge left it (M.3): the file's content
+  // stamp, the name holder's name stamp, or the latest move of the cycle that made it.
   Stamp installed;
   FileRecord alternative;
 
@@ -243,6 +244,8 @@ std::string listing_prefix(Ino parent);
 // however many heads carry it (M.7).
 std::string conflict_key(const Conflict& conflict);
 std::string conflict_prefix(Ino ino);
+// The prefix every conflict's key starts with.
+std::string conflicts_prefix();
 // The most extents a regular file's record holds itself (decision 40). Past it the edit keys the
 // record, and its extents are entries of their own from then on; a delta carries a held record
 // whole, so this bounds what a write to a small file sends.

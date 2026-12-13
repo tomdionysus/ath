@@ -562,6 +562,53 @@ class Merging {
     for (auto& [key, conflict] : _conflicts) {
       if (conflict && conflict->kind != Conflict::Kind::name && gone.count(conflict->alternative.ino) != 0) conflict.reset();
     }
+    stand_over();
+  }
+
+  // M.3: a conflict's `installed` is the stamp standing over its alternative once the merge is done,
+  // so the same heads give the same conflicts in whatever order they were merged: a content
+  // conflict's is its file's content stamp, a name conflict's the name stamp of the file holding the
+  // name. A cycle's stays the latest move of the cycle that made it.
+  void stand_over() {
+    std::map<std::pair<Ino, std::string>, Ino> holders;
+    for (const auto& [ino, version] : _files) {
+      if (version.settled && version.settled->parent != 0) holders[{version.settled->parent, version.settled->name}] = ino;
+    }
+    const auto standing = [&](const Conflict& conflict) -> std::optional<Stamp> {
+      if (conflict.kind == Conflict::Kind::content) {
+        const auto file = settled(conflict.alternative.ino);
+        if (!file) return std::nullopt;
+        return file->content_stamp;
+      }
+      if (conflict.kind != Conflict::Kind::name) return std::nullopt;
+      if (const auto found = holders.find({conflict.alternative.parent, conflict.alternative.name}); found != holders.end()) {
+        return _files[found->second].settled->name_stamp;
+      }
+      pause();
+      const auto item = _tree.lookup(*_p.root, name_key(conflict.alternative.parent, conflict.alternative.name), _reader, false);
+      if (!item) return std::nullopt;
+      const Ino ino = std::get<NameLink>(*item).ino;
+      // A holder the heads differ on that holds the name still is among the holders above.
+      if (_files.count(ino) != 0) return std::nullopt;
+      const auto file = agreed(ino);
+      if (!file) return std::nullopt;
+      return file->name_stamp;
+    };
+    for (auto& [key, conflict] : _conflicts) {
+      if (!conflict) continue;
+      if (const auto stamp = standing(*conflict)) conflict->installed = *stamp;
+    }
+    std::vector<std::pair<std::string, Conflict>> carried;
+    pause();
+    _tree.for_each_with_prefix(*_p.root, _reader, conflicts_prefix(), [&](const std::string& key, const Item& item) {
+      if (_conflicts.count(key) == 0) carried.emplace_back(key, std::get<Conflict>(item));
+    });
+    for (auto& [key, conflict] : carried) {
+      const auto stamp = standing(conflict);
+      if (!stamp || *stamp == conflict.installed) continue;
+      conflict.installed = *stamp;
+      _conflicts[key] = std::move(conflict);
+    }
   }
 
   // A moved file's conflicts, from the side it moved on, go with it to its new number, each with its

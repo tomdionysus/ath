@@ -197,7 +197,9 @@ P.1 and P.5, and these additions.
 - **M.7** Two sides changing the same name to different content: the later change is installed and the other is
   kept as a conflict record. "Later" is the order of commit time, the committing node's bounded clock, with the
   node's id breaking ties; a file's own times play no part, so a client cannot steer a merge. One pair of
-  alternatives is one conflict, however many heads carry it.
+  alternatives is one conflict, however many heads carry it. A conflict names the change that stands over its alternative as the merge
+  leaves it (the file's content, or the holder of the name), not the one it first lost to, so the order of the
+  merges plays no part (M.3).
 - **M.8** A change on one side yields to a change on the other that has already seen it; only changes that have not
   seen each other conflict.
 - **M.9** A rename is followed by the file's identity, so a file renamed on one side and changed on the other ends

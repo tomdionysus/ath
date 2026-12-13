@@ -518,6 +518,8 @@ std::string conflict_key(const Conflict& conflict) {
   return key;
 }
 
+std::string conflicts_prefix() { return std::string(1, key_conflict); }
+
 std::string extent_prefix(Ino ino) {
   std::string key(1, key_extent);
   put_be64(key, ino);

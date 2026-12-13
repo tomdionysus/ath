@@ -7,11 +7,11 @@
 
 // The merged engine across nodes, splits and heals (4b's gate; docs/operations.md Part 3), judged
 // by Dannan's convergence checker (dannan/test/fixtures/sim/convergence.h). Three nodes, each an
-// Engine over its own head, run a seeded schedule of makes, removals, renames and extended
-// attribute sets while the cluster splits and heals; between steps, nodes that can reach each other
-// reconcile as Dagda's reconciler does (a head that covers the other is taken, else the merge of the
-// two, minted alike on both sides). What it proves, once the last split has healed and the nodes
-// have reconciled:
+// Engine over its own head, are split into sides; each scenario makes the changes that force one
+// path of the merge (ath/merged/merge.cpp), and between changes nodes on one side reconcile as
+// Dagda's reconciler does (a head that covers the other is taken, else the merge of the two, minted
+// alike on both sides). Once the last split has healed and the nodes have reconciled, every scenario
+// proves:
 //
 //   M.3, M.8     every node holds the same namespace and clock.
 //   M.1, M.7     no acknowledged change is lost: a made file is there, in the namespace or kept as a
@@ -21,21 +21,44 @@
 //                that holds it and lists it, and reaches the root without a cycle; each directory's
 //                counts agree with its listing.
 //
-// The nodes share one node store, standing for the reads a node makes of its peers' trees. Each
-// node's wall clock is skewed from the others'.
+// and each proves the outcome its path owes:
+//
+//   settle, one side         a file made on one side stays; one removed where its last change was
+//                            seen goes (M.8).
+//   settle, unseen change    a removal yields to a change it did not see (M.8).
+//   settle, content          two unseen changes to one file: the later stands, the other is a
+//                            content conflict (M.7).
+//   settle, name             a renamed file keeps a change made on the other side (M.9).
+//   restore_parents          a removed directory comes back holding what was made in it (M.10).
+//   undo_cycles              crossed directory moves: the later stands, the other is a cycle
+//                            conflict (M.11a).
+//   resolve_clashes          two files for one name: the later stands, the other a name conflict
+//                            (M.7); a directory holding entries keeps its name over a file (M.11);
+//                            of two such directories the other is renamed beside it; a file a
+//                            rename replaced, changed unseen, comes back and gives way.
+//   settle_conflicts         a conflict goes with its removed file; a file that gave way and came
+//                            back with an unseen change gives way again, the conflict holding that
+//                            change (M.11).
+//   merge order              three heads merged in either order give one namespace (M.3).
+//
+// Each scenario runs once; each is red with its path's handling taken out. The nodes share one node
+// store, standing for the reads a node makes of its peers' trees. Each node's wall clock is skewed
+// from the others' by less than the gap between two changes, so "later" follows the scenario.
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <boost/asio/io_context.hpp>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
-#include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ath/merged/engine.h"
@@ -112,16 +135,15 @@ struct Snapshot {
   std::map<std::string, Item> items;
 };
 
-class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
+class MergedConvergenceTest : public ::testing::Test {
  protected:
   MergedConvergenceTest() : founded(founding(tree, store, {node(1), node(2), node(3)}, Edit::Root{0, 0, 0755}, Volume{1 << 20}, 1'000'000'000)) {
-    // Up to 4 ms of skew between the nodes' clocks.
+    // Up to 5 ms of skew between the nodes' clocks; changes are 10 ms apart.
     const uint64_t start_us = 1'800'000'000'000'000;
     const int64_t skew_us[node_count] = {0, 3000, -2000};
     for (size_t n = 0; n < node_count; ++n)
       nodes.push_back(std::make_unique<SimNode>(tree, store, founded, static_cast<uint8_t>(n + 1), start_us + skew_us[n], schedule));
-    group.assign(node_count, 0);
-    directories.push_back(root_ino);
+    side.assign(node_count, 0);
   }
 
   // Calls `call` on node `n` and runs it to its answer.
@@ -139,10 +161,10 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     return got->value;
   }
 
-  // Moves every node's clock and the history's on by a millisecond.
+  // Moves every node's clock and the history's on by 10 ms, more than the nodes' skew.
   void tick() {
-    ++now_ms;
-    for (auto& n : nodes) n->wall.advance_us(1000);
+    now_ms += 10;
+    for (auto& n : nodes) n->wall.advance_us(10'000);
   }
 
   // Records `change`, made on node `n` if its head moved, as acknowledged now.
@@ -174,75 +196,88 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     return static_cast<size_t>(in.u64());
   }
 
-  // A random entry of a random known directory, as node `n` lists it.
-  std::optional<meta::DirEntry> pick_entry(size_t n, Ino& dir) {
-    dir = directories[rng() % directories.size()];
-    const Ino from = dir;
-    const auto page = ask<meta::DirPage>(n, [&](Engine& e, auto executor, auto done) { e.readdir(from, 0, meta::readdir_page_max, deadline, executor, done); });
-    if (!page.ok()) return std::nullopt;
-    std::vector<meta::DirEntry> named;
-    for (const auto& entry : page.value.entries) {
-      if (entry.name != "." && entry.name != "..") named.push_back(entry);
-    }
-    if (named.empty()) return std::nullopt;
-    return named[rng() % named.size()];
+  // The changes, each made on node `n`, acknowledged when it commits, then shared with the nodes on
+  // its side. Each expects to succeed: a scenario that cannot make its change proves nothing.
+  Ino make(size_t n, Ino parent, const std::string& name, Type type = Type::regular) {
+    tick();
+    const uint64_t invoked = now_ms;
+    const uint64_t before = nodes[n]->heads.commits();
+    const meta::NewNode made{type, type == Type::directory ? 0755u : 0644u, 0, {}};
+    const auto reply = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.make(parent, name, made, root_caller, deadline, executor, done); });
+    EXPECT_TRUE(reply.ok()) << "make " << name << " on node " << n;
+    if (!reply.ok()) return 0;
+    acknowledge(n, Change{Change::Kind::make, 0, reply.value.ino, name, {}, {}, {}}, invoked, before);
+    sync();
+    return reply.value.ino;
   }
 
-  // One random operation on node `n`.
-  void operate(size_t n) {
-    SimNode& at = *nodes[n];
+  Ino mkdir(size_t n, Ino parent, const std::string& name) { return make(n, parent, name, Type::directory); }
+
+  void remove(size_t n, Ino parent, const std::string& name) {
+    const auto found = lookup(n, parent, name);
+    ASSERT_TRUE(found) << "remove " << name << " on node " << n << ": not there";
+    tick();
     const uint64_t invoked = now_ms;
-    const uint64_t before = at.heads.commits();
-    const unsigned roll = static_cast<unsigned>(rng() % 100);
-    if (roll < 35) {
-      const Ino parent = directories[rng() % directories.size()];
-      const bool is_dir = rng() % 4 == 0;
-      // Few names, so names collide across nodes.
-      const std::string name = "n" + std::to_string(rng() % 6);
-      const meta::NewNode made{is_dir ? Type::directory : Type::regular, is_dir ? 0755u : 0644u, 0, {}};
-      const auto reply = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.make(parent, name, made, root_caller, deadline, executor, done); });
-      if (!reply.ok()) return;
-      if (is_dir) directories.push_back(reply.value.ino);
-      files.push_back(reply.value.ino);
-      acknowledge(n, Change{Change::Kind::make, 0, reply.value.ino, name, {}, {}, {}}, invoked, before);
-    } else if (roll < 55) {
-      Ino dir = 0;
-      const auto entry = pick_entry(n, dir);
-      if (!entry) return;
-      const bool is_dir = entry->attr.type == Type::directory;
-      const auto reply = ask<Nothing>(n, [&](Engine& e, auto executor, auto done) {
-        if (is_dir) {
-          e.rmdir(dir, entry->name, root_caller, deadline, executor, done);
-        } else {
-          e.unlink(dir, entry->name, root_caller, deadline, executor, done);
-        }
-      });
-      if (!reply.ok()) return;
-      acknowledge(n, Change{Change::Kind::remove, 0, entry->attr.ino, {}, {}, {}, {}}, invoked, before);
-    } else if (roll < 75) {
-      Ino dir = 0;
-      const auto entry = pick_entry(n, dir);
-      if (!entry) return;
-      const Ino to = directories[rng() % directories.size()];
-      const std::string new_name = "n" + std::to_string(rng() % 6);
-      // A rename over a name removes the file it named.
-      const auto replaced = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.lookup(to, new_name, deadline, executor, done); });
-      const auto reply = ask<Nothing>(n, [&](Engine& e, auto executor, auto done) {
-        e.rename(dir, entry->name, to, new_name, meta::RenameFlag::none, root_caller, deadline, executor, done);
-      });
-      if (!reply.ok() || !replaced.ok() || replaced.value.ino == entry->attr.ino) return;
-      acknowledge(n, Change{Change::Kind::remove, 0, replaced.value.ino, {}, {}, {}, {}}, invoked, before);
-    } else {
-      if (files.empty()) return;
-      const Ino ino = files[rng() % files.size()];
-      // Each set names its own attribute, so a later set never overwrites it.
-      const std::string name = "user.w" + std::to_string(changes.size());
-      const Bytes value = encode_index(changes.size());
-      const auto reply = ask<Nothing>(
-          n, [&](Engine& e, auto executor, auto done) { e.setxattr(ino, name, value, meta::XattrFlag::either, root_caller, deadline, executor, done); });
-      if (!reply.ok()) return;
-      acknowledge(n, Change{Change::Kind::set, 0, ino, name, value, {}, {}}, invoked, before);
+    const uint64_t before = nodes[n]->heads.commits();
+    const auto reply = ask<Nothing>(n, [&](Engine& e, auto executor, auto done) {
+      if (found->type == Type::directory) {
+        e.rmdir(parent, name, root_caller, deadline, executor, done);
+      } else {
+        e.unlink(parent, name, root_caller, deadline, executor, done);
+      }
+    });
+    ASSERT_TRUE(reply.ok()) << "remove " << name << " on node " << n;
+    acknowledge(n, Change{Change::Kind::remove, 0, found->ino, {}, {}, {}, {}}, invoked, before);
+    sync();
+  }
+
+  // A rename over a name removes the file it named.
+  void rename(size_t n, Ino from, const std::string& name, Ino to, const std::string& new_name) {
+    const auto replaced = lookup(n, to, new_name);
+    tick();
+    const uint64_t invoked = now_ms;
+    const uint64_t before = nodes[n]->heads.commits();
+    const auto reply = ask<Nothing>(
+        n, [&](Engine& e, auto executor, auto done) { e.rename(from, name, to, new_name, meta::RenameFlag::none, root_caller, deadline, executor, done); });
+    ASSERT_TRUE(reply.ok()) << "rename " << name << " to " << new_name << " on node " << n;
+    if (replaced) acknowledge(n, Change{Change::Kind::remove, 0, replaced->ino, {}, {}, {}, {}}, invoked, before);
+    sync();
+  }
+
+  // Sets attribute `name` of `ino` to a value naming the change; returns it.
+  Bytes set(size_t n, Ino ino, const std::string& name) {
+    tick();
+    const uint64_t invoked = now_ms;
+    const uint64_t before = nodes[n]->heads.commits();
+    const Bytes value = encode_index(changes.size());
+    const auto reply = ask<Nothing>(
+        n, [&](Engine& e, auto executor, auto done) { e.setxattr(ino, name, value, meta::XattrFlag::either, root_caller, deadline, executor, done); });
+    EXPECT_TRUE(reply.ok()) << "set " << name << " on node " << n;
+    if (reply.ok()) acknowledge(n, Change{Change::Kind::set, 0, ino, name, value, {}, {}}, invoked, before);
+    sync();
+    return value;
+  }
+
+  std::optional<Attr> lookup(size_t n, Ino parent, const std::string& name) {
+    const auto reply = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.lookup(parent, name, deadline, executor, done); });
+    if (!reply.ok()) return std::nullopt;
+    return reply.value;
+  }
+
+  // What node `n`'s head holds of a file, and the conflicts kept of it.
+  std::optional<FileRecord> record(size_t n, Ino ino) {
+    const auto items = items_of(Codec::head_of(nodes[n]->heads.head()));
+    const auto found = items.find(file_key(ino));
+    if (found == items.end()) return std::nullopt;
+    return std::get<FileRecord>(found->second);
+  }
+  std::vector<Conflict> conflicts(size_t n, Ino ino) {
+    std::vector<Conflict> out;
+    const auto items = items_of(Codec::head_of(nodes[n]->heads.head()));
+    for (auto at = items.lower_bound(conflict_prefix(ino)); at != items.end() && at->first.starts_with(conflict_prefix(ino)); ++at) {
+      if (const auto* conflict = std::get_if<Conflict>(&at->second)) out.push_back(*conflict);
     }
+    return out;
   }
 
   static Hash256 hash_of(const Head& head) {
@@ -264,24 +299,10 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     return true;
   }
 
-  // Nodes `a` and `b` reconcile, as Dagda's reconciler: the head that covers the other is taken,
-  // else both take the merge of the two, the lower hash its primary.
-  void reconcile(size_t a, size_t b) {
-    const auto sa = nodes[a]->heads.head();
-    const auto sb = nodes[b]->heads.head();
+  // The merge of two heads, as Dagda mints it: the lower hash its primary.
+  dagda::heads::State merge_of(const dagda::heads::State& sa, const dagda::heads::State& sb) {
     const Head& ha = Codec::head_of(sa);
     const Head& hb = Codec::head_of(sb);
-    if (ha == hb) return;
-    // Equal clocks over different heads is a divergence, left for the checker to see.
-    if (ha.clock == hb.clock) return;
-    if (covers(ha.clock, hb.clock)) {
-      nodes[b]->heads.adopt(sa);
-      return;
-    }
-    if (covers(hb.clock, ha.clock)) {
-      nodes[a]->heads.adopt(sb);
-      return;
-    }
     dagda::heads::Record ra;
     ra.generation = 2;
     ra.hash = hash_of(ha);
@@ -292,12 +313,36 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     const dagda::heads::TreePause pause;
     const dagda::heads::MergeHeads heads{a_first ? ra : rb, a_first ? rb : ra, a_first ? sa : sb, a_first ? sb : sa, store, store, pause};
     const auto result = merger.merge(std::nullopt, heads);
-    ASSERT_TRUE(result.why.empty()) << result.why;
-    ASSERT_TRUE(result.state);
-    whole(Codec::head_of(result.state));
-    nodes[a]->heads.adopt(result.state);
-    nodes[b]->heads.adopt(result.state);
+    EXPECT_TRUE(result.why.empty()) << result.why;
+    EXPECT_TRUE(result.state);
+    return result.state;
+  }
+
+  // Nodes `a` and `b` reconcile, as Dagda's reconciler: the head that covers the other is taken,
+  // else both take the merge of the two. Says whether either head moved.
+  bool reconcile(size_t a, size_t b) {
+    const auto sa = nodes[a]->heads.head();
+    const auto sb = nodes[b]->heads.head();
+    const Head& ha = Codec::head_of(sa);
+    const Head& hb = Codec::head_of(sb);
+    if (ha == hb) return false;
+    // Equal clocks over different heads is a divergence, left for the checker to see.
+    if (ha.clock == hb.clock) return false;
+    if (covers(ha.clock, hb.clock)) {
+      nodes[b]->heads.adopt(sa);
+      return true;
+    }
+    if (covers(hb.clock, ha.clock)) {
+      nodes[a]->heads.adopt(sb);
+      return true;
+    }
+    const auto merged = merge_of(sa, sb);
+    if (!merged) return false;
+    whole(Codec::head_of(merged));
+    nodes[a]->heads.adopt(merged);
+    nodes[b]->heads.adopt(merged);
     ++merges;
+    return true;
   }
 
   std::map<std::string, Item> items_of(const Head& head) {
@@ -350,6 +395,24 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
       }
       EXPECT_EQ(up, root_ino) << "file " << ino << " is in a cycle";
     }
+  }
+
+  // A tree entry, for a failure's message.
+  static std::string describe(const std::string& key, const Item& item) {
+    std::string out = std::string(1, key.empty() ? '?' : key[0]) + " key of " + std::to_string(key.size()) + " bytes: ";
+    if (const auto* file = std::get_if<FileRecord>(&item)) {
+      out += "file " + std::to_string(file->ino) + " " + file->name + " in " + std::to_string(file->parent) + ", " + std::to_string(file->xattrs.size()) +
+             " xattrs, entries " + std::to_string(file->entries) + ", content " + std::to_string(file->content_stamp.time) + ", name " +
+             std::to_string(file->name_stamp.time);
+    } else if (const auto* link = std::get_if<NameLink>(&item)) {
+      out += "name of " + std::to_string(link->ino);
+    } else if (const auto* conflict = std::get_if<Conflict>(&item)) {
+      out += "conflict kind " + std::to_string(static_cast<int>(conflict->kind)) + " of " + std::to_string(conflict->alternative.ino) + ", installed " +
+             std::to_string(conflict->installed.time) + ", alternative content " + std::to_string(conflict->alternative.content_stamp.time);
+    } else {
+      out += "other";
+    }
+    return out;
   }
 
   // The bytes the checker compares: every entry and the clock.
@@ -405,27 +468,58 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
     return false;
   }
 
-  // The partition changes: each node is put on one side or the other.
-  void split() {
+  // The partition changes: node `n` is put on side `sides[n]`, and each side reconciles.
+  void split(std::vector<size_t> sides) {
+    side = std::move(sides);
     std::vector<uint64_t> minority;
-    for (size_t n = 0; n < node_count; ++n) group[n] = rng() % 2;
     for (size_t n = 0; n < node_count; ++n) {
-      if (group[n] != group[0]) minority.push_back(n);
+      if (side[n] != side[0]) minority.push_back(n);
     }
     faults.push_back(sim::Fault{now_ms, minority.empty() ? "heal" : "partition", minority, {}});
+    sync();
   }
 
-  void heal() {
-    group.assign(node_count, 0);
-    faults.push_back(sim::Fault{now_ms, "heal", {}, {}});
-  }
-
-  void reconcile_all(unsigned percent) {
-    for (size_t a = 0; a < node_count; ++a) {
-      for (size_t b = a + 1; b < node_count; ++b) {
-        if (group[a] == group[b] && rng() % 100 < percent) reconcile(a, b);
+  // Every pair on one side reconciles until nothing moves: at most a pass per node.
+  void sync() {
+    for (size_t pass = 0; pass <= node_count; ++pass) {
+      bool moved = false;
+      for (size_t a = 0; a < node_count; ++a) {
+        for (size_t b = a + 1; b < node_count; ++b) {
+          if (side[a] == side[b] && reconcile(a, b)) moved = true;
+        }
       }
+      if (!moved) return;
     }
+    ADD_FAILURE() << "the nodes on one side did not settle";
+  }
+
+  // The split heals and the nodes reconcile; then the checks every scenario makes.
+  void converge() {
+    split(std::vector<size_t>(node_count, 0));
+    ASSERT_FALSE(HasFatalFailure());
+    std::vector<sim::Replica> replicas;
+    for (size_t n = 0; n < node_count; ++n) {
+      const auto state = nodes[n]->heads.head();
+      const Head& head = Codec::head_of(state);
+      whole(head);
+      replicas.push_back(sim::Replica{n, value_of(head)});
+    }
+    const auto verdict =
+        sim::check_convergence(replicas, writes, faults, node_count, [this](const Bytes& value, const Bytes& write) { return holds(value, write); });
+    EXPECT_TRUE(verdict.converged) << verdict.why;
+    std::string lost;
+    for (const size_t index : verdict.lost) {
+      const Change& change = changes.at(index);
+      lost += "\n  change " + std::to_string(index) + ": " +
+              (change.kind == Change::Kind::make  ? "make"
+               : change.kind == Change::Kind::set ? "set"
+                                                  : "remove") +
+              " of " + std::to_string(change.ino) + " " + change.name + " on node " + std::to_string(change.node);
+    }
+    EXPECT_TRUE(verdict.lost.empty()) << verdict.lost.size() << " acknowledged changes lost: " << verdict.why << lost;
+    EXPECT_TRUE(verdict.ok) << verdict.why;
+    // The sides saw each other's changes only in part: the heal merged.
+    EXPECT_GT(merges, 0u);
   }
 
   const Values values;
@@ -437,11 +531,8 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
   const dannan::contract::Schedule schedule = [this](std::chrono::milliseconds, std::function<void()> task) { timers.push_back(std::move(task)); };
   std::vector<std::unique_ptr<SimNode>> nodes;
 
-  std::mt19937_64 rng{GetParam()};
   uint64_t now_ms = 0;
-  std::vector<size_t> group;
-  std::vector<Ino> directories;
-  std::vector<Ino> files;
+  std::vector<size_t> side;
   std::vector<Change> changes;
   std::vector<sim::MergeWrite> writes;
   std::vector<sim::Fault> faults;
@@ -450,76 +541,253 @@ class MergedConvergenceTest : public ::testing::TestWithParam<uint64_t> {
   size_t merges = 0;
 };
 
-TEST_P(MergedConvergenceTest, ConvergesWithNoAcknowledgedChangeLost) {
-  constexpr int rounds = 300;
-  for (int round = 0; round < rounds; ++round) {
-    tick();
-    if (rng() % 100 < 8) split();
-    operate(rng() % node_count);
-    reconcile_all(30);
-    if (HasFatalFailure()) return;
-  }
-  heal();
-  // Quiet: every pair reconciles until nothing moves, a bounded number of times.
-  for (int pass = 0; pass < 8; ++pass) {
-    tick();
-    reconcile_all(100);
-    if (HasFatalFailure()) return;
-  }
-
-  std::vector<sim::Replica> replicas;
-  for (size_t n = 0; n < node_count; ++n) {
-    const auto state = nodes[n]->heads.head();
-    const Head& head = Codec::head_of(state);
-    whole(head);
-    replicas.push_back(sim::Replica{n, value_of(head)});
-  }
-  const auto verdict =
-      sim::check_convergence(replicas, writes, faults, node_count, [this](const Bytes& value, const Bytes& write) { return holds(value, write); });
-  EXPECT_TRUE(verdict.converged) << verdict.why;
-  std::string lost;
-  for (const size_t index : verdict.lost) {
-    const Change& change = changes.at(index);
-    lost += "\n  change " + std::to_string(index) + ": " +
-            (change.kind == Change::Kind::make  ? "make"
-             : change.kind == Change::Kind::set ? "set"
-                                                : "remove") +
-            " of " + std::to_string(change.ino) + " " + change.name + " on node " + std::to_string(change.node);
-    // The file's history and what the first replica holds of it.
-    for (size_t other = 0; other < changes.size(); ++other) {
-      const Change& c = changes[other];
-      if (c.ino != change.ino) continue;
-      std::string seen;
-      for (const auto& [author, sequence] : c.clock) seen += " " + std::to_string(author.bytes[0]) + ":" + std::to_string(sequence);
-      lost += "\n    " + std::to_string(other) + " " +
-              (c.kind == Change::Kind::make  ? "make"
-               : c.kind == Change::Kind::set ? "set"
-                                             : "remove") +
-              " " + c.name + " node " + std::to_string(c.node) + " dot " + std::to_string(c.dot.sequence) + " clock" + seen;
-    }
-    const auto& items = snapshots.at(std::string(replicas[0].value->begin(), replicas[0].value->end())).items;
-    if (const auto found = items.find(file_key(change.ino)); found != items.end()) {
-      const auto& file = std::get<FileRecord>(found->second);
-      lost += "\n    record: parent " + std::to_string(file.parent) + " " + file.name + ", xattrs";
-      for (const auto& [name, value] : file.xattrs) lost += " " + name;
-    }
-    for (auto at = items.lower_bound(conflict_prefix(change.ino)); at != items.end() && at->first.starts_with(conflict_prefix(change.ino)); ++at) {
-      if (const auto* conflict = std::get_if<Conflict>(&at->second)) {
-        lost += "\n    conflict kind " + std::to_string(static_cast<int>(conflict->kind)) + ", xattrs";
-        for (const auto& [name, value] : conflict->alternative.xattrs) lost += " " + name;
-      }
-    }
-  }
-  EXPECT_TRUE(verdict.lost.empty()) << verdict.lost.size() << " acknowledged changes lost: " << verdict.why << lost;
-  EXPECT_TRUE(verdict.ok) << verdict.why;
-  // The schedule did what it is for: changes acknowledged, and merges of heads that saw each other
-  // only in part.
-  EXPECT_GT(changes.size(), 50u);
-  EXPECT_GT(merges, 5u);
+// settle, one side: a file made on one side stays; a file removed on the other, where its last
+// change had been seen, goes (M.8).
+TEST_F(MergedConvergenceTest, AFileMadeOnOneSideStaysAndOneRemovedWhereSeenGoes) {
+  const Ino kept = make(0, root_ino, "kept");
+  make(0, root_ino, "gone");
+  split({0, 0, 1});
+  remove(2, root_ino, "gone");
+  const Ino fresh = make(0, root_ino, "fresh");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "kept"));
+  EXPECT_EQ(lookup(1, root_ino, "kept")->ino, kept);
+  ASSERT_TRUE(lookup(2, root_ino, "fresh")) << "a file made on one side did not stay";
+  EXPECT_EQ(lookup(2, root_ino, "fresh")->ino, fresh);
+  EXPECT_FALSE(lookup(0, root_ino, "gone")) << "a file removed where its last change was seen came back";
 }
 
-// Five schedules, each its own seed.
-INSTANTIATE_TEST_SUITE_P(Seeds, MergedConvergenceTest, ::testing::Values(1u, 2u, 3u, 4u, 5u));
+// settle, unseen change: a removal yields to a change it did not see, and the file comes back
+// (M.8).
+TEST_F(MergedConvergenceTest, ARemovalYieldsToAChangeItDidNotSee) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  remove(2, root_ino, "f");
+  const Bytes value = set(0, file, "user.a");
+  converge();
+  const auto found = lookup(2, root_ino, "f");
+  ASSERT_TRUE(found) << "the removal undid a change it had not seen";
+  EXPECT_EQ(found->ino, file);
+  EXPECT_EQ(record(2, file)->xattrs.at("user.a"), value);
+}
+
+// settle, content: two changes to one file that did not see each other; the later stands, the
+// other is kept as a content conflict (M.7). One file's later change is on each side, so whichever
+// head a merge takes as its primary, one file's later change is the other head's.
+TEST_F(MergedConvergenceTest, TwoUnseenChangesToAFileKeepTheLaterAndAContentConflict) {
+  const Ino f = make(0, root_ino, "f");
+  const Ino g = make(0, root_ino, "g");
+  split({0, 0, 1});
+  const Bytes f_earlier = set(2, f, "user.v");
+  const Bytes g_earlier = set(0, g, "user.v");
+  const Bytes f_later = set(0, f, "user.v");
+  const Bytes g_later = set(2, g, "user.v");
+  converge();
+  for (const auto& [file, earlier, later] : {std::tuple{f, f_earlier, f_later}, std::tuple{g, g_earlier, g_later}}) {
+    EXPECT_EQ(record(1, file)->xattrs.at("user.v"), later) << "of " << file << " the later change did not stand";
+    const auto kept = conflicts(1, file);
+    ASSERT_EQ(kept.size(), 1u);
+    EXPECT_EQ(kept[0].kind, Conflict::Kind::content);
+    EXPECT_EQ(kept[0].alternative.xattrs.at("user.v"), earlier);
+  }
+}
+
+// settle, name: a file renamed twice on one side and changed on the other ends under its new name
+// with its new content (M.9).
+TEST_F(MergedConvergenceTest, ARenamedFileKeepsAChangeFromTheOtherSide) {
+  const Ino file = make(0, root_ino, "f");
+  const Ino dir = mkdir(0, root_ino, "d");
+  split({0, 0, 1});
+  rename(0, root_ino, "f", dir, "g");
+  rename(0, dir, "g", root_ino, "h");
+  const Bytes value = set(2, file, "user.a");
+  converge();
+  const auto found = lookup(2, root_ino, "h");
+  ASSERT_TRUE(found) << "the file lost its new name";
+  EXPECT_EQ(found->ino, file);
+  EXPECT_FALSE(lookup(2, root_ino, "f"));
+  EXPECT_EQ(record(0, file)->xattrs.at("user.a"), value);
+}
+
+// restore_parents: a directory removed on one side while a file was made in it on the other comes
+// back, holding that file (M.10).
+TEST_F(MergedConvergenceTest, ARemovedDirectoryComesBackHoldingWhatWasMadeInIt) {
+  const Ino dir = mkdir(0, root_ino, "d");
+  split({0, 0, 1});
+  remove(0, root_ino, "d");
+  const Ino inside = make(2, dir, "x");
+  converge();
+  const auto found = lookup(1, root_ino, "d");
+  ASSERT_TRUE(found) << "the directory did not come back";
+  EXPECT_EQ(found->ino, dir);
+  ASSERT_TRUE(lookup(1, dir, "x"));
+  EXPECT_EQ(lookup(1, dir, "x")->ino, inside);
+}
+
+// undo_cycles: one side moves a under b, the other b under a; the later move stands and the other
+// is undone and kept as a cycle conflict (M.11a).
+TEST_F(MergedConvergenceTest, CrossedDirectoryMovesKeepTheLaterAndACycleConflict) {
+  const Ino a = mkdir(0, root_ino, "a");
+  const Ino b = mkdir(0, root_ino, "b");
+  split({0, 0, 1});
+  rename(0, root_ino, "a", b, "a");
+  rename(2, root_ino, "b", a, "b");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "a"));
+  EXPECT_EQ(lookup(1, root_ino, "a")->ino, a);
+  ASSERT_TRUE(lookup(1, a, "b"));
+  EXPECT_EQ(lookup(1, a, "b")->ino, b);
+  const auto kept = conflicts(1, a);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::cycle);
+  EXPECT_EQ(kept[0].alternative.parent, b);
+}
+
+// resolve_clashes: two files made under one name; the later stands, the other leaves the namespace
+// whole as a name conflict (M.7).
+TEST_F(MergedConvergenceTest, TwoFilesForOneNameKeepTheLaterAndANameConflict) {
+  split({0, 0, 1});
+  const Ino earlier = make(2, root_ino, "a");
+  set(2, earlier, "user.a");
+  const Ino later = make(0, root_ino, "a");
+  converge();
+  ASSERT_TRUE(lookup(2, root_ino, "a"));
+  EXPECT_EQ(lookup(2, root_ino, "a")->ino, later);
+  EXPECT_FALSE(record(2, earlier));
+  const auto kept = conflicts(2, earlier);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
+  EXPECT_TRUE(kept[0].alternative.xattrs.contains("user.a"));
+}
+
+// resolve_clashes: a directory holding entries keeps its name over a file made later under it on
+// the other side; the file is the name conflict's alternative (M.11).
+TEST_F(MergedConvergenceTest, ADirectoryHoldingEntriesKeepsItsNameOverALaterFile) {
+  split({0, 0, 1});
+  const Ino dir = mkdir(0, root_ino, "d");
+  const Ino inside = make(0, dir, "x");
+  const Ino file = make(2, root_ino, "d");
+  converge();
+  ASSERT_TRUE(lookup(2, root_ino, "d"));
+  EXPECT_EQ(lookup(2, root_ino, "d")->ino, dir);
+  ASSERT_TRUE(lookup(2, dir, "x"));
+  EXPECT_EQ(lookup(2, dir, "x")->ino, inside);
+  const auto kept = conflicts(2, file);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
+}
+
+// resolve_clashes: of two directories holding entries under one name, the later keeps it and the
+// other is renamed beside it, its entries with it; neither is a conflict.
+TEST_F(MergedConvergenceTest, OfTwoDirectoriesHoldingEntriesTheOtherIsRenamedBesideIt) {
+  split({0, 0, 1});
+  const Ino earlier = mkdir(0, root_ino, "d");
+  const Ino x = make(0, earlier, "x");
+  const Ino later = mkdir(2, root_ino, "d");
+  const Ino y = make(2, later, "y");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "d"));
+  EXPECT_EQ(lookup(1, root_ino, "d")->ino, later);
+  ASSERT_TRUE(lookup(1, later, "y"));
+  EXPECT_EQ(lookup(1, later, "y")->ino, y);
+  std::array<char, 32> beside{};
+  std::snprintf(beside.data(), beside.size(), "d.conflict-%016llx", static_cast<unsigned long long>(earlier));
+  const auto moved = lookup(1, root_ino, beside.data());
+  ASSERT_TRUE(moved) << "the directory that gave way has no name beside it";
+  EXPECT_EQ(moved->ino, earlier);
+  ASSERT_TRUE(lookup(1, earlier, "x"));
+  EXPECT_EQ(lookup(1, earlier, "x")->ino, x);
+  EXPECT_TRUE(conflicts(1, earlier).empty());
+}
+
+// settle and resolve_clashes together: one side renames g over f, the other changes f. f comes back
+// with its change (M.8), finds its name held by g, renamed later, and gives way as a name conflict
+// holding that change (M.7).
+TEST_F(MergedConvergenceTest, AFileARenameReplacedComesBackWithItsChangeAndGivesWay) {
+  const Ino f = make(0, root_ino, "f");
+  const Ino g = make(0, root_ino, "g");
+  split({0, 0, 1});
+  rename(0, root_ino, "g", root_ino, "f");
+  const Bytes value = set(2, f, "user.a");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "f"));
+  EXPECT_EQ(lookup(1, root_ino, "f")->ino, g);
+  const auto kept = conflicts(1, f);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
+  EXPECT_EQ(kept[0].alternative.xattrs.at("user.a"), value);
+}
+
+// settle_conflicts: a file with a content conflict, removed on one side where the other made no
+// change to it, takes the conflict with it (M.12).
+TEST_F(MergedConvergenceTest, AConflictGoesWithItsRemovedFile) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  set(2, file, "user.v");
+  set(0, file, "user.v");
+  converge();
+  ASSERT_EQ(conflicts(0, file).size(), 1u);
+  split({0, 0, 1});
+  remove(0, root_ino, "f");
+  make(2, root_ino, "other");
+  converge();
+  EXPECT_FALSE(record(2, file));
+  EXPECT_TRUE(conflicts(2, file).empty()) << "a conflict outlived its file";
+}
+
+// settle_conflicts: a file gives way to a later one for its name, and a node that had not yet seen
+// the conflict changes it. At the heal it comes back with that change and gives way again; its one
+// conflict holds the change (M.11).
+TEST_F(MergedConvergenceTest, AFileThatGaveWayAndCameBackWithAChangeGivesWayHoldingIt) {
+  split({0, 1, 1});
+  const Ino loser = make(1, root_ino, "a");
+  const Ino winner = make(0, root_ino, "a");
+  split({0, 0, 1});
+  ASSERT_EQ(conflicts(0, loser).size(), 1u);
+  const Bytes value = set(2, loser, "user.late");
+  converge();
+  ASSERT_TRUE(lookup(2, root_ino, "a"));
+  EXPECT_EQ(lookup(2, root_ino, "a")->ino, winner);
+  const auto kept = conflicts(2, loser);
+  ASSERT_EQ(kept.size(), 1u) << "one pair is one conflict";
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
+  ASSERT_TRUE(kept[0].alternative.xattrs.contains("user.late")) << "the conflict lost the change made where it was not seen";
+  EXPECT_EQ(kept[0].alternative.xattrs.at("user.late"), value);
+}
+
+// Merge order (M.3): three heads, each changed on its own side with changes that conflict, merged
+// as (a + b) + c and as a + (b + c), hold one namespace and clock.
+TEST_F(MergedConvergenceTest, ThreeHeadsMergedInEitherOrderHoldOneNamespace) {
+  const Ino shared = make(0, root_ino, "s");
+  split({0, 1, 2});
+  for (size_t n = 0; n < node_count; ++n) {
+    make(n, root_ino, "a");
+    set(n, shared, "user.v");
+  }
+  const auto a = nodes[0]->heads.head();
+  const auto b = nodes[1]->heads.head();
+  const auto c = nodes[2]->heads.head();
+  const auto left = merge_of(merge_of(a, b), c);
+  const auto right = merge_of(a, merge_of(b, c));
+  ASSERT_TRUE(left && right);
+  whole(Codec::head_of(left));
+  whole(Codec::head_of(right));
+  EXPECT_EQ(Codec::head_of(left).clock, Codec::head_of(right).clock);
+  const auto in_left = items_of(Codec::head_of(left));
+  const auto in_right = items_of(Codec::head_of(right));
+  std::string differ;
+  for (const auto& [key, item] : in_left) {
+    const auto found = in_right.find(key);
+    if (found == in_right.end() || !(found->second == item))
+      differ += "\n  " + describe(key, item) + (found == in_right.end() ? " (only left)" : " vs " + describe(key, found->second));
+  }
+  for (const auto& [key, item] : in_right) {
+    if (!in_left.contains(key)) differ += "\n  " + describe(key, item) + " (only right)";
+  }
+  EXPECT_TRUE(differ.empty()) << "the namespace depends on the order of the merges:" << differ;
+  converge();
+  EXPECT_TRUE(items_of(Codec::head_of(nodes[0]->heads.head())) == items_of(Codec::head_of(left)));
+}
 
 }  // namespace
 }  // namespace ath::merged
