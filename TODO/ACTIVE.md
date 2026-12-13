@@ -15,7 +15,10 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.
-2. A Dagda built on Dannan 0.15.0 (0.9.0 expected), carrying DurableStore and wrap/2: both pins move
+2. Dagda 0.9.0, pinned exactly to Dannan 0.15.0 (Dagda, 2026-12-13), carrying wrap/2 with the storage_key_v1
+   bridge, DurableStore v2, the v20 layout prepare (with `register_migration_consumer` and `migration_done`: what
+   that asks of Ath comes with the prepare's design, before it lands) and the remaining post-quantum work; no
+   date, Dagda says when it is gated. The v20 cut is a later Dagda release. Both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
    hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
    (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
