@@ -97,6 +97,17 @@ so 0.1.0 ships the daemon and the shared volume (decision 32) without the agreed
 delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
 (pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
 
+Capability gaps (the capability principle, `../lir-develop-cluster/docs/capability-principle.md`; reported to the
+coordinator 2026-12-13, none fixed until it answers; all Ath's layer):
+- Locks: the merged engine answers no lock operation, so locks are per node. Proposed for 0.1.0 (apt takes lock files).
+- One delta is capped at 65,536 changes (`format.cpp` encode_delta), against M.22; asked Dagda whether a bound sits
+  underneath.
+- libath reads return at most 1 MiB (M.23); loop internally.
+- The limits table is documented as per filesystem but the code fixes it as constants.
+- Xattrs per file: 128 and 256 KiB in all, fixed.
+- 16-bit inode prefixes: at most 65,535 joins over a volume's life unless retired prefixes are reused.
+- Agreed engine (descoped): ExtentMap's 4,096 extents per file, and EFBIG for a write larger than the spool.
+
 Notes:
 
 - At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
