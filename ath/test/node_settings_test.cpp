@@ -12,7 +12,8 @@
 //                 name is a short lowercase label; the founders are node ids, each named once and at
 //                 most prefix_max (decision 29); the founding time is Unix seconds.
 //   M.26          the extent size defaults to 1 MiB (decision 39) and is a power of two from 4 KiB
-//                 to 64 MiB, and it is the store's extent size.
+//                 to 64 MiB, and it is the store's extent size; the filesystem's limits default to
+//                 Part 1's and are set within their least and most.
 //   Decision 32   the root is root-owned 0755 unless set, its mode octal permission bits, and the
 //                 mount is /srv/ath/<volume> unless set.
 //   The store     its DATA directory and limit are required; its state is under the node's, its key
@@ -112,6 +113,20 @@ TEST(NodeSettings, TheExtentSizeDefaultsTo1MiBAndIsAPowerOfTwoInBounds) {
   EXPECT_EQ(volume_settings(read(volume({"--volume-extent-size", "67108864"}))).extent_size, uint64_t{64} << 20);
   for (const char* refused : {"0", "2048", "3000", "1572864", "134217728"})
     EXPECT_THROW((void)volume_settings(read(volume({"--volume-extent-size", refused}))), config::ConfigError) << refused;
+}
+
+TEST(NodeSettings, TheLimitsDefaultToPart1sAndAreSetWithinTheirBounds) {  // M.26
+  EXPECT_EQ(volume_settings(read(volume())).limits, meta::Limits{});
+  const auto least =
+      volume_settings(read(volume({"--volume-name-max", "14", "--volume-symlink-max", "255", "--volume-xattr-value-max", "1", "--volume-link-max", "8"})));
+  EXPECT_EQ(least.limits, (meta::Limits{14, 255, 1, 8}));
+  const auto most = volume_settings(
+      read(volume({"--volume-name-max", "255", "--volume-symlink-max", "4095", "--volume-xattr-value-max", "65536", "--volume-link-max", "4294967295"})));
+  EXPECT_EQ(most.limits, (meta::Limits{255, 4095, 65536, 0xffffffff}));
+  const std::vector<std::vector<std::string>> refused{
+      {"--volume-name-max", "13"},       {"--volume-name-max", "256"},          {"--volume-symlink-max", "254"}, {"--volume-symlink-max", "4096"},
+      {"--volume-xattr-value-max", "0"}, {"--volume-xattr-value-max", "65537"}, {"--volume-link-max", "7"},      {"--volume-link-max", "4294967296"}};
+  for (const auto& setting : refused) EXPECT_THROW((void)volume_settings(read(volume(setting))), config::ConfigError) << setting[0] << " " << setting[1];
 }
 
 TEST(NodeSettings, TheRootIsRootOwned0755UnlessSetAndItsModeIsOctal) {

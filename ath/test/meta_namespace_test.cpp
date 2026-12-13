@@ -6,7 +6,8 @@
 //
 
 // The namespace's rules, from docs/operations.md: C.1, C.2, C.6; N.1, N.2, N.4; T.1 to T.5; K.1 to
-// K.10; R.2 to R.9; L.1 to L.3; X.1 to X.3, X.5; D.5, D.9; F.1. Each test names the rules it proves.
+// K.10; R.2 to R.9; L.1 to L.3; X.1 to X.3, X.5; D.5, D.9; F.1; and Part 1's limits as a
+// filesystem sets them (M.26). Each test names the rules it proves.
 // Atomicity across clients (R.1, A.1) is the engines' to prove with Dannan's checkers; here every
 // member is one step, and a refused one changes nothing.
 
@@ -16,6 +17,7 @@
 #include <string>
 
 #include "ath/meta/namespace.h"
+#include "ath/meta/rules.h"
 #include "ath/test/fakes/meta_fakes.h"
 
 namespace ath::test {
@@ -83,15 +85,15 @@ class NamespaceTest : public ::testing::Test {
 };
 
 TEST(NamespaceNames, AreBytesOfOneTo255WithoutSlashOrNul) {  // C.1
-  EXPECT_EQ(meta::check_name("a"), Error::none);
-  EXPECT_EQ(meta::check_name(std::string(255, 'x')), Error::none);
-  EXPECT_EQ(meta::check_name("\xff\xfe"), Error::none);
-  EXPECT_EQ(meta::check_name(std::string(256, 'x')), Error::name_too_long);
-  EXPECT_EQ(meta::check_name(""), Error::invalid);
-  EXPECT_EQ(meta::check_name("."), Error::invalid);
-  EXPECT_EQ(meta::check_name(".."), Error::invalid);
-  EXPECT_EQ(meta::check_name("a/b"), Error::invalid);
-  EXPECT_EQ(meta::check_name(std::string("a\0b", 3)), Error::invalid);
+  EXPECT_EQ(meta::check_name("a", meta::Limits{}), Error::none);
+  EXPECT_EQ(meta::check_name(std::string(255, 'x'), meta::Limits{}), Error::none);
+  EXPECT_EQ(meta::check_name("\xff\xfe", meta::Limits{}), Error::none);
+  EXPECT_EQ(meta::check_name(std::string(256, 'x'), meta::Limits{}), Error::name_too_long);
+  EXPECT_EQ(meta::check_name("", meta::Limits{}), Error::invalid);
+  EXPECT_EQ(meta::check_name(".", meta::Limits{}), Error::invalid);
+  EXPECT_EQ(meta::check_name("..", meta::Limits{}), Error::invalid);
+  EXPECT_EQ(meta::check_name("a/b", meta::Limits{}), Error::invalid);
+  EXPECT_EQ(meta::check_name(std::string("a\0b", 3), meta::Limits{}), Error::invalid);
 }
 
 TEST_F(NamespaceTest, LookupFindsWhatWasMadeAndRefusesTheRest) {  // N.1, N.2, C.1
@@ -596,6 +598,69 @@ TEST_F(NamespaceTest, StatfsCountsInodesAndStoredBytes) {  // F.1
   EXPECT_EQ(usage.inodes, 3u);
   EXPECT_EQ(usage.bytes, 500u);
   EXPECT_EQ(usage.max_name, 255u);
+}
+
+TEST(NamespaceLimits, ASettableLimitTakesPosixsLeastToItsMost) {  // M.26, Part 1
+  EXPECT_FALSE(meta::limits_fault(meta::Limits{}).has_value());
+  EXPECT_FALSE(meta::limits_fault(meta::Limits{14, 255, 1, 8}).has_value());
+  EXPECT_FALSE(meta::limits_fault(meta::Limits{255, 4095, 65536, 0xffffffff}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{13, 4095, 65536, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{256, 4095, 65536, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{255, 254, 65536, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{255, 4096, 65536, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{255, 4095, 0, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{255, 4095, 65537, 65000}).has_value());
+  EXPECT_TRUE(meta::limits_fault(meta::Limits{255, 4095, 65536, 7}).has_value());
+}
+
+// A filesystem at every settable limit's least.
+class NamespaceLeastLimitsTest : public ::testing::Test {
+ protected:
+  NamespaceLeastLimitsTest() : space(wall, meta::Namespace::Root{0, 0, 0777}, meta::Limits{14, 255, 1, 8}) {}
+
+  WallFake wall;
+  meta::Namespace space;
+};
+
+TEST_F(NamespaceLeastLimitsTest, ANamePastTheFilesystemsLimitIsTooLong) {  // C.1, M.26, F.1
+  EXPECT_TRUE(space.make(root_ino, std::string(14, 'n'), file(), alice).ok());
+  EXPECT_EQ(space.make(root_ino, std::string(15, 'n'), file(), alice).error, Error::name_too_long);
+  EXPECT_EQ(space.lookup(root_ino, std::string(15, 'n')).error, Error::name_too_long);
+  EXPECT_EQ(space.statfs().max_name, 14u);
+}
+
+TEST_F(NamespaceLeastLimitsTest, ATargetPastTheFilesystemsLimitIsTooLong) {  // K.6, M.26
+  EXPECT_TRUE(space.make(root_ino, "a", symlink(std::string(255, 't')), alice).ok());
+  EXPECT_EQ(space.make(root_ino, "b", symlink(std::string(256, 't')), alice).error, Error::name_too_long);
+}
+
+TEST_F(NamespaceLeastLimitsTest, AValuePastTheFilesystemsLimitIsTooBig) {  // X.3, M.26
+  const auto f = space.make(root_ino, "f", file(), alice);
+  ASSERT_TRUE(f.ok());
+  EXPECT_TRUE(space.setxattr(f.value.ino, "user.a", data::Bytes{1}, XattrFlag::either, alice).ok());
+  EXPECT_EQ(space.setxattr(f.value.ino, "user.b", data::Bytes{1, 2}, XattrFlag::either, alice).error, Error::too_big);
+}
+
+TEST_F(NamespaceLeastLimitsTest, ALinkPastTheFilesystemsLimitIsRefused) {  // K.7, M.26
+  const auto f = space.make(root_ino, "f", file(), alice);
+  ASSERT_TRUE(f.ok());
+  for (int i = 1; i < 8; ++i) ASSERT_TRUE(space.link(f.value.ino, root_ino, "l" + std::to_string(i), alice).ok()) << i;
+  EXPECT_EQ(space.link(f.value.ino, root_ino, "l8", alice).error, Error::too_many_links);
+  // A directory's links are its two and one per subdirectory.
+  const auto d = space.make(root_ino, "d", dir(), alice);
+  ASSERT_TRUE(d.ok());
+  for (int i = 0; i < 6; ++i) ASSERT_TRUE(space.make(d.value.ino, "s" + std::to_string(i), dir(), alice).ok()) << i;
+  EXPECT_EQ(space.make(d.value.ino, "s6", dir(), alice).error, Error::too_many_links);
+}
+
+TEST(NamespaceRaisedLimits, ALinkCountPastTheDefaultIsHonoured) {  // K.7, M.26
+  WallFake wall;
+  meta::Namespace space(wall, meta::Namespace::Root{0, 0, 0777}, meta::Limits{255, 4095, 65536, meta::link_max + 1});
+  const auto f = space.make(root_ino, "f", file(), alice);
+  ASSERT_TRUE(f.ok());
+  for (uint32_t i = 1; i <= meta::link_max; ++i) ASSERT_TRUE(space.link(f.value.ino, root_ino, "l" + std::to_string(i), alice).ok()) << i;
+  EXPECT_EQ(space.getattr(f.value.ino).value.nlink, meta::link_max + 1);
+  EXPECT_EQ(space.link(f.value.ino, root_ino, "past", alice).error, Error::too_many_links);
 }
 
 }  // namespace

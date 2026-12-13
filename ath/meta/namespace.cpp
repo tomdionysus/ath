@@ -75,7 +75,7 @@ constexpr uint64_t dotdot_cookie = 2;
 
 }  // namespace
 
-Namespace::Namespace(const dannan::contract::WallClock& wall, Root root) : _wall(wall) {
+Namespace::Namespace(const dannan::contract::WallClock& wall, Root root, Limits limits) : _wall(wall), _limits(limits) {
   Node node;
   node.attr.ino = root_ino;
   node.attr.type = Type::directory;
@@ -176,7 +176,7 @@ Reply<Attr> Namespace::getattr(Ino ino) const {
 
 Reply<Attr> Namespace::lookup(Ino parent, const std::string& name) const {
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
   const Node& dir = *find(parent);
   const auto it = dir.names.find(name);
   if (it == dir.names.end()) return refuse(Error::no_entry);
@@ -211,12 +211,12 @@ Reply<std::string> Namespace::readlink(Ino ino) const {
 
 Reply<Attr> Namespace::make(Ino parent, const std::string& name, const NewNode& made, const Caller& caller) {
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
   Node& dir = *find(parent);
   if (dir.links == 0) return refuse(Error::no_entry);
   if (dir.names.count(name) != 0) return refuse(Error::exists);
-  if (const Error e = make_refusal(made); e != Error::none) return refuse(e);
-  if (made.type == Type::directory && 2 + dir.subdirs + 1 > link_max) return refuse(Error::too_many_links);
+  if (const Error e = make_refusal(made, _limits); e != Error::none) return refuse(e);
+  if (made.type == Type::directory && uint64_t{2} + dir.subdirs + 1 > _limits.link_max) return refuse(Error::too_many_links);
 
   const int64_t t = now();
   Node node;
@@ -238,14 +238,14 @@ Reply<Attr> Namespace::link(Ino ino, Ino parent, const std::string& name, const 
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
   if (node->attr.type == Type::directory) return refuse(Error::not_permitted);
   Node& dir = *find(parent);
   if (dir.links == 0) return refuse(Error::no_entry);
   if (dir.names.count(name) != 0) return refuse(Error::exists);
   // A file whose last name has gone is not given another (Linux's choice).
   if (node->links == 0) return refuse(Error::no_entry);
-  if (node->links + 1 > link_max) return refuse(Error::too_many_links);
+  if (uint64_t{node->links} + 1 > _limits.link_max) return refuse(Error::too_many_links);
   const int64_t t = now();
   ++node->links;
   node->attr.ctime = t;
@@ -256,7 +256,7 @@ Reply<Attr> Namespace::link(Ino ino, Ino parent, const std::string& name, const 
 
 Reply<> Namespace::unlink(Ino parent, const std::string& name, const Caller& caller) {
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
   Node& dir = *find(parent);
   const auto it = dir.names.find(name);
   if (it == dir.names.end()) return refuse(Error::no_entry);
@@ -275,7 +275,7 @@ Reply<> Namespace::unlink(Ino parent, const std::string& name, const Caller& cal
 
 Reply<> Namespace::rmdir(Ino parent, const std::string& name, const Caller& caller) {
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
   Node& dir = *find(parent);
   const auto it = dir.names.find(name);
   if (it == dir.names.end()) return refuse(Error::no_entry);
@@ -298,8 +298,8 @@ Reply<> Namespace::rename(Ino parent, const std::string& name, Ino new_parent, c
   if (flag == RenameFlag::whiteout) return refuse(Error::invalid);
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
   if (const Error e = directory(new_parent); e != Error::none) return refuse(e);
-  if (const Error e = check_name(name); e != Error::none) return refuse(e);
-  if (const Error e = check_name(new_name); e != Error::none) return refuse(e);
+  if (const Error e = check_name(name, _limits); e != Error::none) return refuse(e);
+  if (const Error e = check_name(new_name, _limits); e != Error::none) return refuse(e);
   Node& from = *find(parent);
   Node& to = *find(new_parent);
   const auto source = from.names.find(name);
@@ -330,7 +330,7 @@ Reply<> Namespace::rename(Ino parent, const std::string& name, Ino new_parent, c
     if (dst_dir && across && within(dst, parent)) return refuse(Error::invalid);
     if (across && src_dir != dst_dir) {
       Node& gains = src_dir ? to : from;
-      if (2 + gains.subdirs + 1 > link_max) return refuse(Error::too_many_links);
+      if (uint64_t{2} + gains.subdirs + 1 > _limits.link_max) return refuse(Error::too_many_links);
       if (src_dir) {
         --from.subdirs;
         ++to.subdirs;
@@ -360,7 +360,7 @@ Reply<> Namespace::rename(Ino parent, const std::string& name, Ino new_parent, c
   }
   if (src_dir && across) {
     if (within(src, new_parent)) return refuse(Error::invalid);
-    if (!replaces_dir && 2 + to.subdirs + 1 > link_max) return refuse(Error::too_many_links);
+    if (!replaces_dir && uint64_t{2} + to.subdirs + 1 > _limits.link_max) return refuse(Error::too_many_links);
   }
 
   if (replacing) {
@@ -422,7 +422,7 @@ Reply<> Namespace::setxattr(Ino ino, const std::string& name, const Bytes& value
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e);
-  if (const Error e = xattr_set_refusal(node->xattrs.count(name) != 0, value.size(), flag); e != Error::none) return refuse(e);
+  if (const Error e = xattr_set_refusal(node->xattrs.count(name) != 0, value.size(), flag, _limits); e != Error::none) return refuse(e);
   node->xattrs[name] = value;
   node->attr.ctime = now();
   return Reply<>::success();
@@ -499,6 +499,7 @@ Reply<> Namespace::end_session(SessionId session) {
 StatFs Namespace::statfs() const {
   StatFs usage;
   usage.inodes = _nodes.size();
+  usage.max_name = static_cast<uint32_t>(_limits.name_max);
   for (const auto& [ino, node] : _nodes) {
     for (const auto& extent : node.extents.extents()) usage.bytes += extent.length;
   }

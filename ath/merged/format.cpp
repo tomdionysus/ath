@@ -14,6 +14,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "ath/meta/rules.h"
+
 namespace ath::merged {
 
 using dagda::heads::State;
@@ -121,12 +123,20 @@ void write_volume(Writer& out, const Volume& volume) {
   if (const auto fault = volume_fault(volume)) throw std::invalid_argument("merged format: " + *fault);
   out.u8(volume_version);
   out.u64(volume.extent_size);
+  out.u32(static_cast<uint32_t>(volume.limits.name_max));
+  out.u32(static_cast<uint32_t>(volume.limits.symlink_max));
+  out.u32(static_cast<uint32_t>(volume.limits.xattr_value_max));
+  out.u32(volume.limits.link_max);
 }
 
 Volume read_volume(Reader& in) {
   if (in.u8() != volume_version) throw DecodeError("merged format: a volume record of a version not known");
   Volume volume;
   volume.extent_size = in.u64();
+  volume.limits.name_max = in.u32();
+  volume.limits.symlink_max = in.u32();
+  volume.limits.xattr_value_max = in.u32();
+  volume.limits.link_max = in.u32();
   if (const auto fault = volume_fault(volume)) throw DecodeError("merged format: " + *fault);
   return volume;
 }
@@ -565,7 +575,7 @@ std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::stri
 std::optional<std::string> volume_fault(const Volume& volume) {
   const uint64_t size = volume.extent_size;
   if (size < volume_extent_min || size > volume_extent_max || (size & (size - 1)) != 0) return "an extent size out of its bounds or not a power of two";
-  return std::nullopt;
+  return meta::limits_fault(volume.limits);
 }
 
 std::string volume_key() { return std::string(1, key_volume); }

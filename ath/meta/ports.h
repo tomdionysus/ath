@@ -58,12 +58,30 @@ struct InodeRef {
 // The root directory's inode number; numbers are never reused (C.2).
 inline constexpr Ino root_ino = 1;
 
-// The limits of docs/operations.md, Part 1.
+// The limits of docs/operations.md, Part 1: the defaults, and for a name, a link target and an
+// attribute value also the most a filesystem may set, the kernel's own (a parser bounds by these).
 inline constexpr size_t name_max = 255;
 inline constexpr size_t symlink_max = 4095;
 inline constexpr size_t xattr_name_max = 255;
 inline constexpr size_t xattr_value_max = 65536;
 inline constexpr uint32_t link_max = 65000;
+// The least each settable limit may be (POSIX's _POSIX_NAME_MAX, _POSIX_SYMLINK_MAX and
+// _POSIX_LINK_MAX), and the most links (XFS's).
+inline constexpr size_t name_max_least = 14;
+inline constexpr size_t symlink_max_least = 255;
+inline constexpr size_t xattr_value_max_least = 1;
+inline constexpr uint32_t link_max_least = 8;
+inline constexpr uint32_t link_max_most = 0xffffffff;
+
+// A filesystem's limits, set at its creation (M.26); limits_fault (rules.h) says which are allowed.
+struct Limits {
+  size_t name_max = meta::name_max;
+  size_t symlink_max = meta::symlink_max;
+  size_t xattr_value_max = meta::xattr_value_max;
+  uint32_t link_max = meta::link_max;
+
+  bool operator==(const Limits&) const = default;
+};
 // The longest range one extents answer covers; an engine cuts a longer one to it. Each extent holds
 // a byte or more, so this bounds the answer too.
 inline constexpr uint64_t extents_range_max = uint64_t{1} << 20;
@@ -197,6 +215,7 @@ struct StatFs {
   uint64_t inodes = 0;
   // Bytes of stored data.
   uint64_t bytes = 0;
+  // The filesystem's name limit (F.1's f_namemax).
   uint32_t max_name = static_cast<uint32_t>(name_max);
 };
 

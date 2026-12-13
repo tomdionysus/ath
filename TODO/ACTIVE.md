@@ -14,23 +14,11 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
-truncate cap, the libath read loop, M.5 (`TODO/COMPLETED.md`, 327 of 327). Dagda confirmed H9 holds in 0.9.0 and
+truncate cap, the libath read loop, M.5, the limits in the volume record (M.26) (`TODO/COMPLETED.md`, 335 of
+335). Dagda confirmed H9 holds in 0.9.0 and
 will state it on `Mutation::delta()` with a pinning test after its step 2b, naming the commit before a pin moves.
 
-In progress: the limits in the volume record (M.26), not yet begun in code. The design:
-- A `meta::Limits` (name_max 255, symlink_max 4,095, xattr_value_max 65,536, link_max 65,000) in `meta/ports.h`.
-  The present constants stay as the ceilings, which the parsers keep bounding by. Name, symlink and xattr value are
-  the kernel's own ceilings (Linux NAME_MAX, PATH_MAX - 1, XATTR_SIZE_MAX), so a volume may only lower them. The link
-  count is the one truly per-filesystem limit (ext4 65,000, XFS 2^32 - 1), so it may be raised to 2^32 - 1. Each has
-  a floor at POSIX's minimum (`_POSIX_NAME_MAX` 14, `_POSIX_SYMLINK_MAX` 255, `_POSIX_LINK_MAX` 8).
-- `merged::Volume` carries them; it stays version 1, never deployed. `volume_fault` checks the floors and ceilings;
-  settings `volume.*` at founding.
-- `check_name`, `make_refusal` and `xattr_set_refusal` take the limits. The merged `Edit` reads the volume record
-  once per edit, lazily, using the defaults before founding. `meta::Namespace` takes the limits in its constructor,
-  default `Limits{}`. statfs's `f_namemax` is the volume's.
-- The docs' Part 1 "Limits" table says which may be set and how far.
-
-Then the 24-bit prefixes, xattrs as entries, hard links, and the rest in order. LLMS.yaml is brought current with
+In progress: the 24-bit prefixes over a 40-bit counter (M.18), not yet begun. Then xattrs as entries, hard links, and the rest in order. LLMS.yaml is brought current with
 each (coordinator, 2026-12-13).
 
 Who waits on what, in order:

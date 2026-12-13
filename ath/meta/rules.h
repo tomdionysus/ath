@@ -17,14 +17,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "ath/meta/ports.h"
 
 namespace ath::meta {
 
-// C.1: ok, name_too_long past name_max, invalid when empty, ".", "..", or holding '/' or NUL.
-Error check_name(const std::string& name) noexcept;
+// M.26: why `limits` cannot be a filesystem's (a limit outside its least and most), or nothing.
+std::optional<std::string> limits_fault(const Limits& limits);
+
+// C.1: ok, name_too_long past the filesystem's name limit, invalid when empty, ".", "..", or
+// holding '/' or NUL.
+Error check_name(const std::string& name, const Limits& limits) noexcept;
 
 // K.8, R.9: whether `caller` may take `victim`'s name out of the directory `dir`, by the sticky bit.
 bool may_remove(const Attr& dir, const Attr& victim, const Caller& caller) noexcept;
@@ -37,10 +42,10 @@ bool may_write(const Attr& attr, const Caller& caller) noexcept;
 Error xattr_allowed(Type type, const std::string& name, const Caller& caller) noexcept;
 
 // X.3 and the value bound: the refusal of a set, given whether the attribute is present.
-Error xattr_set_refusal(bool present, size_t value_size, XattrFlag flag) noexcept;
+Error xattr_set_refusal(bool present, size_t value_size, XattrFlag flag, const Limits& limits) noexcept;
 
 // K.4, K.6: what is to be made, apart from its name and its parent: a symbolic link's target.
-Error make_refusal(const NewNode& node) noexcept;
+Error make_refusal(const NewNode& node, const Limits& limits) noexcept;
 
 // K.2, K.6: the attributes of an inode `node` makes under the directory `dir`, by `caller`, at
 // `now`. nlink, size and blocks are the engine's.

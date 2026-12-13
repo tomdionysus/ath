@@ -11,16 +11,18 @@ choices where POSIX leaves one open). Part 3 is the merged engine: it gives Part
 
 ### Limits
 
-Fixed in the filesystem record at creation; these are the defaults.
+Fixed in the filesystem's record at creation (M.26) and never changed after it. A limit that can be set takes any value
+in its range: from POSIX's least (one byte for an attribute value, which POSIX does not bound) to the kernel's most,
+or for links to XFS's. A filesystem created without one takes the default.
 
-| Limit | Value | Error past it |
-| --- | --- | --- |
-| Name length (`NAME_MAX`) | 255 bytes | `ENAMETOOLONG` |
-| Symbolic link target | 4,095 bytes | `ENAMETOOLONG` |
-| File size | 2^63 - 1 bytes | `EFBIG` |
-| Extended attribute name | 255 bytes | `ERANGE` |
-| Extended attribute value | 65,536 bytes | `E2BIG` |
-| Link count (`LINK_MAX`) | 65,000 | `EMLINK` |
+| Limit | Default | Can be set | Error past it |
+| --- | --- | --- | --- |
+| Name length (`NAME_MAX`) | 255 bytes | 14 to 255 (the kernel's most) | `ENAMETOOLONG` |
+| Symbolic link target | 4,095 bytes | 255 to 4,095 (`PATH_MAX` - 1) | `ENAMETOOLONG` |
+| File size | 2^63 - 1 bytes | no | `EFBIG` |
+| Extended attribute name | 255 bytes | no | `ERANGE` |
+| Extended attribute value | 65,536 bytes | 1 to 65,536 (`XATTR_SIZE_MAX`) | `E2BIG` |
+| Link count (`LINK_MAX`) | 65,000 | 8 to 2^32 - 1 | `EMLINK` |
 
 ### Rules for every operation
 
@@ -265,5 +267,6 @@ P.1 and P.5, and these additions.
 - **M.25** An unlinked file's extent entries are left for collection rather than removed in the commit that
   unlinks it.
 - **M.26** A volume holds one record, written at founding and never changed: its extent size, the largest piece and
-  every node's store extent size, a power of two from 4 KiB to 64 MiB. A node whose configured extent size differs
+  every node's store extent size, a power of two from 4 KiB to 64 MiB; and the limits of Part 1 that can be set.
+  Every node judges an operation by the record's limits. A node whose configured extent size differs
   from the record refuses to start, and two heads holding different records are of two volumes and never merge.

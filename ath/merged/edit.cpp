@@ -169,7 +169,7 @@ Reply<Attr> Edit::getattr(meta::InodeRef ino) const {
 Reply<Attr> Edit::lookup(meta::InodeRef parent_ref, const std::string& name) const {
   const Ino parent = parent_ref.ino;
   if (const Error e = directory(parent_ref); e != Error::none) return refuse(e);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   const auto ino = named(parent, name);
   if (!ino) return refuse(Error::no_entry);
   const auto node = record(*ino);
@@ -374,6 +374,7 @@ bool Edit::change_content(FileRecord& node, uint64_t from, uint64_t to, const st
 
 meta::StatFs Edit::statfs() const {
   meta::StatFs usage;
+  usage.max_name = static_cast<uint32_t>(limits().name_max);
   const std::string prefix = file_key(0).substr(0, 1);
   const auto count = [&](const Item& value) {
     const auto* file = std::get_if<FileRecord>(&value);
@@ -440,6 +441,7 @@ Reply<> Edit::found_volume(const Volume& volume) {
   if (item(volume_key(), false)) return refuse(Error::exists);
   if (volume_fault(volume)) return refuse(Error::invalid);
   put(volume_key(), volume);
+  _limits.reset();
   return Reply<>::success();
 }
 
@@ -451,15 +453,23 @@ Reply<Volume> Edit::volume() const {
   return Reply<Volume>::success(*volume);
 }
 
+const meta::Limits& Edit::limits() const {
+  if (!_limits) {
+    const auto held = volume();
+    _limits = held.ok() ? held.value.limits : meta::Limits{};
+  }
+  return *_limits;
+}
+
 Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const meta::NewNode& made, const meta::Caller& caller) {
   const Ino parent = parent_ref.ino;
   const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   if (named(parent, name)) return refuse(Error::exists);
-  if (const Error e = meta::make_refusal(made); e != Error::none) return refuse(e);
-  if (made.type == Type::directory && 2 + dir->subdirs + 1 > meta::link_max) return refuse(Error::too_many_links);
+  if (const Error e = meta::make_refusal(made, limits()); e != Error::none) return refuse(e);
+  if (made.type == Type::directory && uint64_t{2} + dir->subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
   // A node without a prefix is not a founding node, and numbers no file (decision 29).
   if (_prefix == 0 || !_draw) return refuse(Error::read_only);
   // The counter is drawn (decision 50), one a file may take; a number the tree holds is drawn again.
@@ -494,7 +504,7 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
 Reply<Attr> Edit::link(meta::InodeRef ino, meta::InodeRef parent, const std::string& name, const meta::Caller&) {
   if (!record(ino)) return refuse(Error::stale);
   if (const Error e = directory(parent); e != Error::none) return refuse(e);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   // M.14: a file has one name.
   return refuse(Error::not_permitted);
 }
@@ -504,7 +514,7 @@ Reply<> Edit::unlink(meta::InodeRef parent_ref, const std::string& name, const m
   const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   const auto ino = named(parent, name);
   if (!ino) return refuse(Error::no_entry);
   const auto node = record(*ino);
@@ -521,7 +531,7 @@ Reply<> Edit::rmdir(meta::InodeRef parent_ref, const std::string& name, const me
   const auto dir = record(parent_ref);
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   const auto ino = named(parent, name);
   if (!ino) return refuse(Error::no_entry);
   const auto node = record(*ino);
@@ -546,8 +556,8 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
   const auto to = record(new_parent_ref);
   if (!to) return refuse(Error::stale);
   if (to->type != Type::directory) return refuse(Error::not_directory);
-  if (const Error e = meta::check_name(name); e != Error::none) return refuse(e);
-  if (const Error e = meta::check_name(new_name); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
+  if (const Error e = meta::check_name(new_name, limits()); e != Error::none) return refuse(e);
   const auto src = named(parent, name);
   if (!src) return refuse(Error::no_entry);
   const auto dst = named(new_parent, new_name);
@@ -578,7 +588,7 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
     int64_t to_subdirs = 0;
     if (across && src_dir != dst_dir) {
       const FileRecord& gains = src_dir ? *to : *from;
-      if (2 + gains.subdirs + 1 > meta::link_max) return refuse(Error::too_many_links);
+      if (uint64_t{2} + gains.subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
       to_subdirs = src_dir ? 1 : -1;
     }
     // Each takes the other's name; a listing entry follows its file.
@@ -613,7 +623,7 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
   }
   if (src_dir && across) {
     if (within(*src, new_parent)) return refuse(Error::invalid);
-    if (!replaces_dir && 2 + to->subdirs + 1 > meta::link_max) return refuse(Error::too_many_links);
+    if (!replaces_dir && uint64_t{2} + to->subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
   }
 
   if (replacing) {
@@ -662,7 +672,7 @@ Reply<> Edit::setxattr(meta::InodeRef ino, const std::string& name, const Bytes&
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
   const auto present = node->xattrs.find(name);
-  if (const Error e = meta::xattr_set_refusal(present != node->xattrs.end(), value.size(), flag); e != Error::none) return refuse(e);
+  if (const Error e = meta::xattr_set_refusal(present != node->xattrs.end(), value.size(), flag, limits()); e != Error::none) return refuse(e);
   // The file's attribute block (format.h's bounds): full is no_space.
   size_t bytes = name.size() + value.size();
   for (const auto& [kept, kept_value] : node->xattrs) {

@@ -125,6 +125,8 @@ class Edit {
   meta::Error directory(meta::InodeRef ino) const;
   // Whether `dir` is `ancestor` or lies below it.
   bool within(meta::Ino ancestor, meta::Ino dir) const;
+  // The volume's limits (M.26), read from its record once per edit; the defaults before founding.
+  const meta::Limits& limits() const;
 
   void put(const std::string& key, Item value);
   void erase(const std::string& key);
@@ -155,6 +157,7 @@ class Edit {
   Tree::Changes _changes;
   std::vector<FileRecord> _removed;
   std::vector<Bytes> _introduced;
+  mutable std::optional<meta::Limits> _limits;
 };
 
 }  // namespace ath::merged

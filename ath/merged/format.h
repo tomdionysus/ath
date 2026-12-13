@@ -219,9 +219,15 @@ struct ExtentEntry {
 
 // The volume's record (decision 45), under 'v'.
 struct Volume {
+  Volume() = default;
+  // A volume of the given extent size; Part 1's default limits unless given.
+  explicit Volume(uint64_t extent, meta::Limits set = meta::Limits{}) : extent_size(extent), limits(set) {}
+
   // The largest piece, and every node's Dagda extent size: a power of two from volume_extent_min to
   // volume_extent_max.
   uint64_t extent_size = 0;
+  // The filesystem's limits (docs/operations.md Part 1), within meta::limits_fault's bounds.
+  meta::Limits limits;
 
   bool operator==(const Volume&) const = default;
 };

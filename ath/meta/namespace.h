@@ -38,7 +38,8 @@ class Namespace {
     uint32_t mode = 0755;
   };
 
-  Namespace(const dannan::contract::WallClock& wall, Root root);
+  // Judged by `limits` (M.26): the filesystem's, the defaults unless it set others.
+  Namespace(const dannan::contract::WallClock& wall, Root root, Limits limits = Limits{});
 
   // Every inode's generation: a number is never reused here (C.2), so it names one file for ever.
   // Its caller refuses a ref of another (decision 52).
@@ -113,6 +114,7 @@ class Namespace {
   void settle(Ino ino);
 
   const dannan::contract::WallClock& _wall;
+  const Limits _limits;
   std::map<Ino, Node> _nodes;
   Ino _next_ino = root_ino + 1;
 };

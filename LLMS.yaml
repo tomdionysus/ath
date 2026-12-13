@@ -69,12 +69,14 @@ project:
         of Ath's cryptography goes through. TODO/2026-12-06-design.md, section
         4.13.
       - >-
-        The per-filesystem limits (names of 255 bytes, link targets of 4,095,
-        extended attribute values of 64 KiB, 65,000 links) are in
-        docs/operations.md, Part 1. Some still sit below the reference, and
-        are being lifted: a node's inode prefix is 16 bits, extended
-        attributes are capped at 128 per file, and the limits are constants
-        rather than per filesystem. A truncate or punch of any size is one
+        The per-filesystem limits are in docs/operations.md, Part 1. They
+        default to names of 255 bytes, link targets of 4,095, extended
+        attribute values of 64 KiB and 65,000 links, and each is set when the
+        volume is founded (volume.name_max, volume.symlink_max,
+        volume.xattr_value_max, volume.link_max, up to 2^32 - 1 links). Two
+        still sit below the reference and are being lifted: a node's inode
+        prefix is 16 bits, and extended attributes are capped at 128 per
+        file. A truncate or punch of any size is one
         commit, and a libath read reads to its end, up to 2 GiB less a page,
         each 1 MiB part from one snapshot. TODO/2026-12-13-posix-audit.md.
       - >-

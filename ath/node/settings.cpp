@@ -65,6 +65,10 @@ void add_settings(config::Reader& reader) {
   for (auto s : {
            setting("volume.name", Kind::value, "the volume: 1 to 63 of a-z, 0-9 and '-'; its metadata is the space ath/volume/<name>"),
            setting("volume.extent_size", Kind::value, "the largest piece and the store's extent size, a power of two from 4096 to 67108864; default 1048576"),
+           setting("volume.name_max", Kind::value, "the longest name, bytes, 14 to 255; default 255"),
+           setting("volume.symlink_max", Kind::value, "the longest symbolic link target, bytes, 255 to 4095; default 4095"),
+           setting("volume.xattr_value_max", Kind::value, "the largest extended attribute value, bytes, 1 to 65536; default 65536"),
+           setting("volume.link_max", Kind::value, "the most links to one file, 8 to 4294967295; default 65000"),
            setting("volume.founders", Kind::list, "the founding nodes' node ids, 32 hex digits each"),
            setting("volume.founded", Kind::value, "the founding time, Unix seconds, the root directory's times"),
            setting("volume.root.uid", Kind::value, "the root directory's owner at founding; default 0"),
@@ -107,6 +111,12 @@ VolumeSettings volume_settings(const config::Settings& settings) {
                             "a power of two from " + std::to_string(merged::volume_extent_min) + " to " + std::to_string(merged::volume_extent_max));
     out.extent_size = static_cast<uint64_t>(*size);
   }
+  // M.26: each limit within its least and most, so the record founding writes is one volume_fault takes.
+  if (const auto most = settings.number("volume.name_max", meta::name_max_least, meta::name_max)) out.limits.name_max = static_cast<size_t>(*most);
+  if (const auto most = settings.number("volume.symlink_max", meta::symlink_max_least, meta::symlink_max)) out.limits.symlink_max = static_cast<size_t>(*most);
+  if (const auto most = settings.number("volume.xattr_value_max", meta::xattr_value_max_least, meta::xattr_value_max))
+    out.limits.xattr_value_max = static_cast<size_t>(*most);
+  if (const auto most = settings.number("volume.link_max", meta::link_max_least, meta::link_max_most)) out.limits.link_max = static_cast<uint32_t>(*most);
 
   const auto founders = settings.list("volume.founders");
   if (founders.empty()) throw config::ConfigError("volume.founders is required: the founding nodes' node ids");

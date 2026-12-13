@@ -16,6 +16,9 @@
 //     metadata is the Dagda heads space `ath/volume/<name>`. Required.
 //   volume.extent_size: the largest piece and every node's store extent size, a power of two from
 //     4 KiB to 64 MiB (M.26), default 1 MiB. Fixed at founding: a node set otherwise refuses to start.
+//   volume.name_max (14 to 255, default 255), volume.symlink_max (255 to 4,095, default 4,095),
+//     volume.xattr_value_max (1 to 65,536, default 65,536) and volume.link_max (8 to 2^32 - 1,
+//     default 65,000): the filesystem's limits, written in the volume's record at founding (M.26).
 //   volume.founders: the founding nodes' Dannan node ids, 32 hex digits each, at most prefix_max.
 //     Each takes an inode prefix in node id order (decision 29). Required.
 //   volume.founded: the founding time, Unix seconds, the root directory's times. Required.
@@ -56,6 +59,7 @@ inline constexpr const char* mount_root = "/srv/ath";
 struct VolumeSettings {
   std::string name;
   uint64_t extent_size = default_extent_size;
+  meta::Limits limits;
   // In the order given; founding orders them.
   std::vector<merged::NodeId> founders;
   int64_t founded_ns = 0;

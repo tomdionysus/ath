@@ -26,6 +26,7 @@
 //   and its neighbours', and answers as the same change to one whole map would; growing a keyed
 //   file changes its record alone; unlink leaves its entries for collection (decision 41);
 // - decision 45: the volume's record is written once, never over another, and read back;
+// - M.26: every operation is judged by the limits in the volume's record, the defaults before it;
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
 // - M.22: a change past what a delta carries commits whole, with no delta, never refused.
@@ -201,6 +202,31 @@ TEST_F(MergedEditTest, TheVolumeRecordIsWrittenOnceAndReadBack) {
   const auto volume = edit().volume();
   ASSERT_TRUE(volume.ok());
   EXPECT_EQ(volume.value.extent_size, uint64_t{1} << 20);
+}
+
+TEST_F(MergedEditTest, TheVolumesLimitsJudgeEveryOperation) {  // M.26, C.1, K.6, X.3, T.1, F.1
+  // Before the record, the defaults.
+  EXPECT_EQ(edit().make(root_ino, std::string(256, 'n'), regular(), owner).error, Error::name_too_long);
+  EXPECT_EQ(edit().statfs().max_name, 255u);
+  ASSERT_TRUE(run([](Edit& e) { return e.found_volume(Volume{1 << 20, meta::Limits{14, 255, 1, 8}}); }).ok());
+
+  make(root_ino, std::string(14, 'n'), regular());
+  EXPECT_EQ(edit().make(root_ino, std::string(15, 'n'), regular(), owner).error, Error::name_too_long);
+  EXPECT_EQ(edit().lookup(root_ino, std::string(15, 'n')).error, Error::name_too_long);
+  EXPECT_EQ(edit().statfs().max_name, 14u);
+
+  make(root_ino, "l", NewNode{Type::symlink, 0, 0, std::string(255, 't')});
+  EXPECT_EQ(edit().make(root_ino, "m", NewNode{Type::symlink, 0, 0, std::string(256, 't')}, owner).error, Error::name_too_long);
+
+  const Attr f = make(root_ino, "f", regular());
+  EXPECT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user.a", Bytes{1}, meta::XattrFlag::either, owner); }).ok());
+  EXPECT_EQ(edit().setxattr(f.ino, "user.b", Bytes{1, 2}, meta::XattrFlag::either, owner).error, Error::too_big);
+
+  // A directory's links are its two and one per subdirectory.
+  const Attr d = make(root_ino, "d", directory());
+  for (int i = 0; i < 6; ++i) make(d.ino, "s" + std::to_string(i), directory());
+  EXPECT_EQ(edit().make(d.ino, "s6", directory(), owner).error, Error::too_many_links);
+  EXPECT_EQ(edit().rename(d.ino, "s0", d.ino, std::string(15, 'r'), RenameFlag::none, owner).error, Error::name_too_long);
 }
 
 TEST_F(MergedEditTest, MakeNumbersByPrefixAndCounter) {

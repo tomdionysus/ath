@@ -15,8 +15,16 @@ bool starts_with(const std::string& s, const char* prefix) { return s.rfind(pref
 
 }  // namespace
 
-Error check_name(const std::string& name) noexcept {
-  if (name.size() > name_max) return Error::name_too_long;
+std::optional<std::string> limits_fault(const Limits& limits) {
+  if (limits.name_max < name_max_least || limits.name_max > name_max) return "a name limit outside 14 to 255";
+  if (limits.symlink_max < symlink_max_least || limits.symlink_max > symlink_max) return "a link target limit outside 255 to 4,095";
+  if (limits.xattr_value_max < xattr_value_max_least || limits.xattr_value_max > xattr_value_max) return "an attribute value limit outside 1 to 65,536";
+  if (limits.link_max < link_max_least) return "a link count limit under 8";
+  return std::nullopt;
+}
+
+Error check_name(const std::string& name, const Limits& limits) noexcept {
+  if (name.size() > limits.name_max) return Error::name_too_long;
   if (name.empty() || name == "." || name == "..") return Error::invalid;
   if (name.find('/') != std::string::npos || name.find('\0') != std::string::npos) return Error::invalid;
   return Error::none;
@@ -50,17 +58,17 @@ Error xattr_allowed(Type type, const std::string& name, const Caller& caller) no
   return Error::not_supported;
 }
 
-Error xattr_set_refusal(bool present, size_t value_size, XattrFlag flag) noexcept {
-  if (value_size > xattr_value_max) return Error::too_big;
+Error xattr_set_refusal(bool present, size_t value_size, XattrFlag flag, const Limits& limits) noexcept {
+  if (value_size > limits.xattr_value_max) return Error::too_big;
   if (flag == XattrFlag::create && present) return Error::exists;
   if (flag == XattrFlag::replace && !present) return Error::no_data;
   return Error::none;
 }
 
-Error make_refusal(const NewNode& node) noexcept {
+Error make_refusal(const NewNode& node, const Limits& limits) noexcept {
   if (node.type == Type::symlink) {
     if (node.target.empty()) return Error::no_entry;
-    if (node.target.size() > symlink_max) return Error::name_too_long;
+    if (node.target.size() > limits.symlink_max) return Error::name_too_long;
   }
   return Error::none;
 }

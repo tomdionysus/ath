@@ -12,8 +12,8 @@
 //                 this node holds it (M.1).
 //   Decision 29   founding is a function of the settings alone: founders named in any order found
 //                 one head, their prefixes in node id order.
-//   Decision 45   the founded head carries the volume's extent size, which the engine reads back,
-//                 and the root's owner, mode and times are the settings'.
+//   Decision 45   the founded head carries the volume's extent size and limits (M.26), which the
+//                 engine reads back, and the root's owner, mode and times are the settings'.
 
 #include <gtest/gtest.h>
 
@@ -48,6 +48,7 @@ VolumeSettings a_volume() {
   out.founders = {node(3), node(1), node(2)};
   out.founded_ns = int64_t{1765000000} * 1'000'000'000;
   out.root = merged::Edit::Root{990, 991, 0750};
+  out.limits = meta::Limits{200, 1000, 4096, 100000};
   return out;
 }
 
@@ -149,6 +150,7 @@ TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {
 
   ASSERT_TRUE(volume && volume->ok() && volume->value.ok());
   EXPECT_EQ(volume->value.value.extent_size, uint64_t{1} << 20);
+  EXPECT_EQ(volume->value.value.limits, (meta::Limits{200, 1000, 4096, 100000}));
   ASSERT_TRUE(root && root->ok() && root->value.ok());
   EXPECT_EQ(root->value.value.uid, 990u);
   EXPECT_EQ(root->value.value.gid, 991u);

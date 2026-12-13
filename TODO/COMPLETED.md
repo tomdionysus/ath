@@ -2,6 +2,20 @@
 
 The record, newest first, with the gate counts.
 
+## The limits in the volume record (M.26, 2026-12-13)
+
+Decision 63's next limit fix. Gate on the cluster: `check` passed, `release` 335 of 335 (8 new).
+
+- `meta::Limits` (name, link target, attribute value, link count) is written in the volume's record at founding and
+  judges every operation in both engines; statfs reports the volume's name limit. Defaults are Part 1's.
+- The ranges: name 14 to 255, link target 255 to 4,095, attribute value 1 to 65,536 (the kernel's most bounds the
+  first three), links 8 to 2^32 - 1. `meta::limits_fault` checks them, and `volume_fault` with it; the settings
+  `volume.name_max`, `volume.symlink_max`, `volume.xattr_value_max` and `volume.link_max` refuse what is outside.
+- The record grew by four u32s and stays version 1 (never deployed). `Volume` has an explicit constructor, so
+  `Volume{size}` takes the default limits without a missing-initializer warning.
+- The merged Edit reads the record once per edit, lazily; link count sums are 64-bit. The 64-bit sums in the
+  merged engine have no test of their own (it would need 2^32 subdirectories).
+
 ## The first capability fixes: truncate, the libath read, M.5 (2026-12-13)
 
 Decision 63, each seen red first (5 red, 322 passing, on HEAD's code with the new tests).

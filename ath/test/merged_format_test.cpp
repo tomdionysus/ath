@@ -749,6 +749,12 @@ TEST(MergedFormatVolumeTest, TheRecordIsOneKeyHoldingABoundedSize) {
     EXPECT_TRUE(volume_fault(Volume{size}).has_value()) << size;
     EXPECT_FALSE(valid_entry(volume_key(), Volume{size})) << size;
   }
+  // M.26: the limits a filesystem may set, and no others.
+  EXPECT_FALSE(volume_fault(Volume{1 << 20, meta::Limits{14, 255, 1, 8}}).has_value());
+  EXPECT_FALSE(volume_fault(Volume{1 << 20, meta::Limits{255, 4095, 65536, 0xffffffff}}).has_value());
+  EXPECT_TRUE(volume_fault(Volume{1 << 20, meta::Limits{256, 4095, 65536, 65000}}).has_value());
+  EXPECT_TRUE(volume_fault(Volume{1 << 20, meta::Limits{255, 4095, 65536, 7}}).has_value());
+  EXPECT_FALSE(valid_entry(volume_key(), Volume{1 << 20, meta::Limits{13, 4095, 65536, 65000}}));
   // Each form holds only its own value.
   EXPECT_FALSE(valid_entry(volume_key(), root()));
   EXPECT_FALSE(valid_entry(file_key(meta::root_ino), Volume{1 << 20}));
@@ -767,10 +773,15 @@ TEST_F(MergedFormatTest, TheRecordRoundTripsAndNamesNoPiece) {
   Reader in(bytes);
   EXPECT_EQ(read_flat_item(in), Item(volume));
   in.finish();
+  // Every limit it sets comes back as it went.
+  const Volume set{64 << 10, meta::Limits{100, 1024, 4096, 0xffffffff}};
+  EXPECT_EQ(round_trip(set), Item(set));
+  EXPECT_EQ(round_trip(set, false), Item(set));
   // Nothing out of its bounds is written.
   TreeChildWriter writer(store, form, values);
   Writer out;
   EXPECT_THROW(values.encode(out, Volume{3}, writer), std::invalid_argument);
+  EXPECT_THROW(values.encode(out, Volume{1 << 20, meta::Limits{255, 4095, 65536, 0}}, writer), std::invalid_argument);
 }
 
 TEST_F(MergedFormatTest, TheRecordsReaderRefusesWhatItDoesNotKnow) {
@@ -779,22 +790,30 @@ TEST_F(MergedFormatTest, TheRecordsReaderRefusesWhatItDoesNotKnow) {
   Writer out;
   values.encode(out, Volume{1 << 20}, writer);
   const Bytes good = out.take();
-  // The item's tag, then the record's own version.
-  ASSERT_EQ(good.size(), 1u + 1u + 8u);
+  // The item's tag, the record's own version, the extent size, then the four limits.
+  ASSERT_EQ(good.size(), 1u + 1u + 8u + 4u * 4u);
   Bytes later = good;
   later[1] = 2;
   Reader later_in(later);
   EXPECT_THROW((void)values.decode(later_in, children, true), DecodeError);
   // A size not a power of two.
   Bytes odd = good;
-  odd.back() = 1;
+  odd[1 + 1 + 7] = 1;
   Reader odd_in(odd);
   EXPECT_THROW((void)values.decode(odd_in, children, true), DecodeError);
   Reader shape_in(odd);
   EXPECT_THROW((void)values.shape(shape_in), DecodeError);
-  // Cut short.
+  // A limit out of its bounds: the name limit read as 256.
+  Bytes long_names = good;
+  long_names[1 + 1 + 8 + 2] = 1;
+  long_names[1 + 1 + 8 + 3] = 0;
+  Reader long_in(long_names);
+  EXPECT_THROW((void)values.decode(long_in, children, true), DecodeError);
+  // Cut short, within the extent size and within the limits.
   Reader short_in(std::span<const uint8_t>(good).first(5));
   EXPECT_THROW((void)values.decode(short_in, children, true), DecodeError);
+  Reader short_limits_in(std::span<const uint8_t>(good).first(good.size() - 1));
+  EXPECT_THROW((void)values.decode(short_limits_in, children, true), DecodeError);
 }
 
 }  // namespace
