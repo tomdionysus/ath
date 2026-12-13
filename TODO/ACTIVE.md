@@ -444,4 +444,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     and a fresh yes once the work is done, planned or approved versions included. Feature branches, develop,
     gates and test runs go on as usual. A version proposed says what it carries and why it cannot be folded into
     a later one. A release is made only for new functionality or because something needs it (Tom, 2026-12-13);
-    fixes alone wait for the next release that qualifies, and being staged or tagged is no reason to ship.
+    fixes alone wait for the next release that qualifies, and being staged or tagged is no reason to ship. The one
+    exception: bug fixes to a version already in use may make a patch release, batched, one patch for many bugs and
+    never one per bug (Tom, amended the same day).
