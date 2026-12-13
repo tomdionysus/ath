@@ -87,7 +87,10 @@ Then, in order:
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
 
-Deferred by decision 31 until the merged-engine daemon works: 5 the agreed engine's single-register operations
+All of the above, and everything below, is planned for 0.1.0, the version in work (decision 59). Proposed descope
+from 0.1.0 (put to the coordinator 2026-12-13, not yet ruled): what decision 31 defers until the merged-engine
+daemon works, so 0.1.0 ships the daemon and the shared volume the nodes need (decision 32) without waiting on the
+agreed engine: 5 the agreed engine's single-register operations
 (Dannan's linearizability checker); 6 the client protocol, capabilities, tickets and quota; 7 sessions,
 delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
 (pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
@@ -447,5 +450,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     fixes alone wait for the next release that qualifies, and being staged or tagged is no reason to ship. The one
     exception: bug fixes to a version already in use may make a patch release, batched, one patch for many bugs and
     never one per bug (Tom, amended the same day).
-    Only the version in work has a number: a set of features is the minor in work, a set of fixes the patch in work;
-    anything else is unnumbered backlog that joins the minor in work when its turn comes, never a later number.
+    Only one minor is planned ahead: every planned feature is in the version in work (0.1.0, the first release) by
+    default, and nothing is unnumbered backlog. Leaving something out is a deliberate descope, proposed to the
+    coordinator with its reason, who takes it to Tom (Tom, through the coordinator, 2026-12-13).
