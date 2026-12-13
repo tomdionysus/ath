@@ -98,10 +98,11 @@ delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic
 (pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
 
 Capability gaps (the capability principle, `../lir-develop-cluster/docs/capability-principle.md`; reported to the
-coordinator 2026-12-13, none fixed until it answers; all Ath's layer):
+coordinator 2026-12-13; the coordinator ruled them into 0.1.0, but Tom asked to review first what is realistic, so
+nothing is fixed until he rules on `TODO/2026-12-13-posix-audit.md` and its six questions; all Ath's layer):
 - Locks: the merged engine answers no lock operation, so locks are per node. Proposed for 0.1.0 (apt takes lock files).
-- One delta is capped at 65,536 changes (`format.cpp` encode_delta), against M.22; asked Dagda whether a bound sits
-  underneath.
+- One delta is capped at 65,536 changes (`format.cpp` encode_delta), against M.22; under it Dagda's ~120 MiB per
+  head record (Dagda, 2026-12-13), so the fix is a range erase.
 - libath reads return at most 1 MiB (M.23); loop internally.
 - The limits table is documented as per filesystem but the code fixes it as constants.
 - Xattrs per file: 128 and 256 KiB in all, fixed.
