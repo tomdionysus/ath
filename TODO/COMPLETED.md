@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## The first capability fixes: truncate, the libath read, M.5 (2026-12-13)
+
+Decision 63, each seen red first (5 red, 322 passing, on HEAD's code with the new tests).
+
+- A truncate or punch of any size is one commit (M.22): `EditMutation::delta()` gives no delta past
+  `delta_changes_max`, as the merge already did, and Dagda sends the head whole (its H9, confirmed for 0.9.0).
+- libath reads to the end (M.23): parts of `io_max`, each from one snapshot, up to `fs::Limits::read_max` (Linux's
+  MAX_RW_COUNT); a part that fails after others read answers a short count. The two tests that asserted the 1 MiB cap
+  now assert the ruling.
+- M.5 no longer claims `EFBIG` for a write larger than the spool; no spool is built yet.
+
+Gate on saturn, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 327 of 327.
+
 ## Dannan pinned at 0.14.2 (2026-12-13)
 
 `CMakeLists.txt` (the minimum found), the CI workflow and the build node's packages pin Dannan 0.14.2, from 0.14.1:
