@@ -2,6 +2,25 @@
 
 The record, newest first, with the gate counts.
 
+## athd's unit waits for time sync (2026-12-13)
+
+Decision 56. `debian/athd.service` wants and starts after `time-sync.target`, without requiring it; the README says
+how to enable the time daemon's wait service. Proved red on the old unit and green on the new. Gate: `check` and
+`release` 322 of 322, none disabled, on a build node.
+
+## Merge paths forced one by one, and M.3 mended (2026-12-13)
+
+Decisions 53 to 55. `merged_convergence_test`'s five random schedules became 13 scenarios, each naming the merge
+path it forces: settle (one side, unseen change, content on either side, name), restore_parents, undo_cycles,
+resolve_clashes (two files, a directory holding entries over a file, two such directories renamed beside),
+settle and resolve_clashes together, settle_conflicts (a conflict going with its file, the later alternative
+superseding) and merge order ((a + b) + c against a + (b + c)). Each went red once with its path's handling taken
+out of `merge.cpp` (14 mutations, `build/mutate.py`, none committed). The merge-order scenario found conflicts'
+`installed` depending on the order of merges; the merge now sets it to what stands over the alternative
+(decision 55). `tools/ci.sh signed-char` added (decision 53). Renumbering (decision 51) is proved in
+`merged_merge_test`; the engine's operations cannot force it here. Gate: `check`, `release` 321 of 321, and
+`signed-char` 322 of 322 with the unit's time-sync test (below), none disabled, on a build node.
+
 ## 4b step 8 (e): ESTALE for a handle on the number a file left (2026-12-11)
 
 Decision 52. `meta::InodeRef` (a number and an expected generation, 0 for any) names every inode on the metadata

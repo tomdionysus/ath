@@ -11,6 +11,9 @@ The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.1, Dag
 In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (e) done (decisions 50 to 52;
 `TODO/COMPLETED.md`). The root's wiring of the draw comes with step 3.
 7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
+Dannan 0.9.0 to 0.14.2 commits names with a byte of 0x80 or more as absent when a node where `char` is signed
+(x86-64, macOS) moves a slot between replica sets; Ath's names carry such bytes. The deploy also waits on Dannan's
+mend, and no amd64 Ath package is built on those versions; the gate gains a `-fsigned-char` run (decision 53).
 The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
 an io thread), `opts.store.extent_size` the one size, `opts.spaces` the merged SpaceSpec (name, Codec, Merge,
@@ -388,3 +391,22 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     filesystem's open files supply it, and the FUSE entry carries it. Chosen over the mount comparing answers,
     which lets a change in the window before the kernel looks up again land on the earlier-born file, and over
     deferring it.
+53. The gate has one run built with `-fsigned-char` on a build node (coordinator, 2026-12-11), and no amd64 package
+    is built on Dannan 0.9.0 to 0.14.2: those versions lose names holding bytes of 0x80 or more when a node where
+    `char` is signed moves a slot, and Ath's names (file names, piece ids) hold them. Ath's own byte handling was
+    read and does not make that mistake (bytes are `uint8_t`, char compares are against ASCII ranges); the run
+    proves it stays so.
+54. No test gains confidence by repetition (Tom, 2026-12-11: "do some actual engineering"): a race or a merge path
+    is shown by a test that forces it, red without its handling and green with it. The convergence test's five
+    random schedules became one scenario per merge path; a path a scenario cannot force is a missing seam, and is
+    the work.
+55. A conflict's `installed` is the stamp standing over its alternative as the merge leaves it (Tom, 2026-12-13),
+    so the same heads give the same conflicts in any merge order (M.3): every merge sets it, on the conflicts it
+    made and those it carries, to the file's content stamp (content), the name holder's name stamp (name); a
+    cycle's stays the latest move. Found by the forced three-head scenario: before, (a + b) + c and a + (b + c)
+    left a's alternative lost to b in one and to c in the other. Chosen over dropping the field (a format change)
+    and over relaxing M.3. The merge walks the primary's conflicts once for it, bounded by the conflicts held.
+56. athd's unit starts after the clock is synchronised: `Wants=` and `After=time-sync.target` (Dagda, through the
+    coordinator, 2026-12-13). Wants, not Requires: a node with no sync still starts, and the store's clock checks
+    guard it. Enabling the time daemon's wait service (`chrony-wait.service`, `systemd-time-wait-sync.service`) is
+    documented, not done by the package.
