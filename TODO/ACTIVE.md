@@ -15,7 +15,8 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.
-2. Dagda 0.9.0, the first on Dannan 0.15.0, carrying DurableStore and wrap/2: both pins move
+2. Dagda 0.9.0, cut on Dannan 0.16.0 (no release ships on 0.15; each Dannan minor is its own SONAME), carrying
+   DurableStore and wrap/2: both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
    hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
    (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
@@ -433,8 +434,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     use X25519MLKEM768 and ML-DSA-65 through Dannan's ports, with ML-DSA certificates. A fallback is a named
     `crypto::Relaxation`, WARN on each use, refusable in settings, with a step that retires it; Ath plans none.
     The node links and certificates are Dannan's listener: they turn post-quantum only with Dannan 0.15.0
-    (tagged 2026-12-13), so Ath's first release pins Dannan 0.15.0 and Dagda 0.9.0 (0.8.x refuses Dannan 0.15)
-    and is never deployed on 0.14.x: there is no classical period. The piece hash moves onto Dannan's
+    (tagged 2026-12-13), and Ath's first release pins Dannan 0.16.0 and Dagda 0.9.0, repinning once (the
+    coordinator, 2026-12-13): never deployed on 0.14.x, no classical period, nothing shipped on 0.15. The piece hash moves onto Dannan's
     `crypto::Hash` with that pin. The client protocol, capabilities and tickets are not built yet and are
     written on the Suite's ports from their first line. The piece id stays plain SHA-256 (invariant 8): a content
     address shared with Macha's data, not a key, signature or MAC.
