@@ -415,3 +415,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     stack's common shape, set out in the cluster coordinator's admin-plugins note of 2026-12-13.
 57a. Pins moved to Dannan 0.14.2 and Dagda 0.8.5 (2026-12-13): 0.14.2 mends the HTTP server's lost in-flight
     places; 0.8.5 is Dagda's current release (never 0.8.4). The build node's tree is rebuilt whenever a pin changes.
+58. Post-quantum only where both ends are Ath's, from the first release that can carry it (Tom, through the
+    coordinator, 2026-12-13, adding to P0): node to node, client to store node, capabilities, tickets and handles
+    use X25519MLKEM768 and ML-DSA-65 through Dannan's ports, with ML-DSA certificates. A fallback is a named
+    `crypto::Relaxation`, WARN on each use, refusable in settings, with a step that retires it; Ath plans none.
+    The node links and certificates are Dannan's listener: they turn post-quantum only with Dannan 0.15.0, so
+    Ath's first release takes 0.15.0. The client protocol, capabilities and tickets are not built yet and are
+    written on the Suite's ports from their first line. The piece id stays plain SHA-256 (invariant 8): a content
+    address shared with Macha's data, not a key, signature or MAC.
