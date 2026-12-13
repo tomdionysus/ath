@@ -28,6 +28,7 @@
 // - decision 45: the volume's record is written once, never over another, and read back;
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
+// - M.22: a change past what a delta carries commits whole, with no delta, never refused.
 
 #include <gtest/gtest.h>
 
@@ -981,6 +982,56 @@ TEST_F(MergedMutationTest, AWriteClaimsItsPiece) {
   ASSERT_EQ(claims.data.size(), 1u);
   EXPECT_EQ(Bytes(claims.data[0].bytes.begin(), claims.data[0].bytes.end()), piece(9, 100).object);
   EXPECT_EQ(claims.brought, claims.data);
+}
+
+// M.22: a truncate of any length is one commit, refused for nothing. Past delta_changes_max changes
+// a delta cannot carry it, so the mutation gives no delta and Dagda sends the head whole (an empty
+// delta is the whole record, H9).
+TEST_F(MergedMutationTest, ATruncatePastWhatADeltaCarriesCommitsWhole) {
+  const Attr f = make(root_ino, "f", regular());
+  const size_t count = delta_changes_max + 1;
+  const auto from = piece(1, 4 * count);
+  Edit lay = edit();
+  for (size_t i = 0; i < count; ++i) ASSERT_TRUE(lay.write(f.ino, 10 * i, from, 2 * i, 1, owner).ok()) << i;
+  keep(lay);
+  ASSERT_TRUE(record(f.ino).keyed);
+
+  const auto state = parent();
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) { return e.setattr(f.ino, set_size(0), owner).error; });
+  Attempt attempt;
+  const auto ctx = context(attempt, state, 1);
+  mutation.edit(ctx);
+  mutation.advance_clock(ctx);
+  mutation.apply(ctx);
+  Bytes delta;
+  ASSERT_NO_THROW(delta = mutation.delta());
+  EXPECT_TRUE(delta.empty());
+  const Head& after = Codec::head_of(mutation.state());
+  ASSERT_TRUE(after.root.has_value());
+  root = after.root;
+  EXPECT_EQ(attr(f.ino).size, 0u);
+  size_t left = 0;
+  tree.for_each_with_prefix(*root, store, extent_prefix(f.ino), [&](const std::string&, const Item&) { ++left; });
+  EXPECT_EQ(left, 0u);
+}
+
+// A change a delta can carry still gives one, and it applies to the head the mutation made.
+TEST_F(MergedMutationTest, ATruncateADeltaCarriesGivesTheDelta) {
+  const Attr f = make(root_ino, "f", regular());
+  const auto from = piece(1, 1 << 20);
+  Edit lay = edit();
+  for (size_t i = 0; i < 2 * held_extents_max; ++i) ASSERT_TRUE(lay.write(f.ino, 10 * i, from, 2 * i, 1, owner).ok()) << i;
+  keep(lay);
+  const auto state = parent();
+  EditMutation mutation(tree, state, draws.draw(), [&](Edit& e) { return e.setattr(f.ino, set_size(0), owner).error; });
+  Attempt attempt;
+  const auto ctx = context(attempt, state, 1);
+  mutation.edit(ctx);
+  mutation.advance_clock(ctx);
+  mutation.apply(ctx);
+  const Bytes delta = mutation.delta();
+  ASSERT_FALSE(delta.empty());
+  EXPECT_EQ(Codec::head_of(codec.apply_delta(state, delta, &store)), Codec::head_of(mutation.state()));
 }
 
 dagda::heads::State genesis_state() {

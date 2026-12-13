@@ -13,7 +13,12 @@ In progress: 4b (item 4 below), on `feature/athd-node` (local, not pushed until 
 sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`TODO/COMPLETED.md`).
 
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
-in the order under "Capability work" below, each red first and `docs/operations.md` changed first. LLMS.yaml is
+in the order under "Capability work" below, each red first and `docs/operations.md` changed first. In progress: the
+truncate cap. Dagda sends a head whole when a mutation's delta is empty (its H9: the frame is the delta only when
+strictly smaller than the record), and Ath's merge already gives no delta past `delta_changes_max`; the edit's
+`EditMutation::delta()` must do the same instead of throwing in `encode_delta`, so no range erase or format change
+is needed. Red tests written, not yet run: `MergedMutationTest.ATruncatePastWhatADeltaCarriesCommitsWhole` and
+`ATruncateADeltaCarriesGivesTheDelta` (`ath/test/merged_edit_test.cpp`). LLMS.yaml is
 brought current with it (coordinator, 2026-12-13).
 
 Who waits on what, in order:
