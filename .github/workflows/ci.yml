@@ -42,7 +42,7 @@ jobs:
           # The pinned releases exactly: apt would otherwise take the newest.
           apt-get install -y --no-install-recommends \
             g++ cmake ninja-build pkg-config git openssl \
-            libdannan-dev=0.14.1 libdagda-dev=0.8.5 \
+            libdannan-dev=0.14.1 libdannan0.14=0.14.1 libdagda-dev=0.8.5 libdagda0.8.5=0.8.5 \
             libssl-dev zlib1g-dev libyaml-cpp-dev libgtest-dev libgmock-dev libfuse3-dev
 
       - uses: actions/checkout@v5
