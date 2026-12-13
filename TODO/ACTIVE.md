@@ -18,7 +18,11 @@ Who waits on what, in order:
 2. A Dagda built on Dannan 0.15.0 (the coordinator is asking Dagda which tag; 0.9.0 expected): both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
    hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
-   (`build/probe15.sh`) says what the repin must change.
+   (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
+   in Dagda 0.8.5's headers: `status::null_sink` is gone for `status::NullSink` (three test files); the settings'
+   cluster key is now an optional (`ath/node/settings.cpp`); `ProgramSpec` hands the root a `crypto::Suite&`
+   (`tools/athd.cpp`); `net::CallHandle` has no default constructor (`merged_nodes_test.cpp`); `dannan::Node`'s
+   constructor changed (`adapters_object_piece_store_test.cpp`). More may show once Dagda's headers compile.
 3. Dagda's DurableStore: step 7b, the real `PrefixClaim` adapter.
 4. Dannan's signed-char mend (decision 53): the deploy, and any amd64 package.
 5. Tom's word: the deb, and the install on the three volume nodes.
