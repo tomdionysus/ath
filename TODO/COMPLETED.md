@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## Dagda pinned at 0.8.5 (2026-12-13)
+
+`CMakeLists.txt` and the CI workflow pin Dagda 0.8.5 (on Dannan 0.14.1), from 0.8.2. The first run on the new pin
+aborted in the three-node harness: valgrind showed libdagda 0.8.5 writing past a 3,616-byte `dagda::Node` that the
+test objects allocated, where 0.8.5's header gives 3,864. The objects were 0.8.2's. The build node's unpacked
+packages keep their packaged file times, older than the objects, so nothing was recompiled. The build tree is now
+removed whenever the pins change. Gate on a fresh tree: `release` 322 of 322, none disabled.
+
 ## athd's unit waits for time sync (2026-12-13)
 
 Decision 56. `debian/athd.service` wants and starts after `time-sync.target`, without requiring it; the README says
