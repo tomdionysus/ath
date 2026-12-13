@@ -12,6 +12,7 @@
 #   tools/ci.sh check      the header block on every source, and clang-format (committed or not)
 #   tools/ci.sh release    g++ release build, warnings as errors, and the tests
 #   tools/ci.sh clang      the same with clang++ (and -Wthread-safety)
+#   tools/ci.sh signed-char  the release build with char signed, as on x86-64 and macOS, and the tests
 #   tools/ci.sh asan       AddressSanitizer and UndefinedBehaviorSanitizer
 #   tools/ci.sh tsan       ThreadSanitizer
 #   tools/ci.sh coverage   a coverage build's tests; lcov report build-ci/coverage.info
@@ -78,6 +79,12 @@ case "$step" in
   release)
     configure release -DCMAKE_BUILD_TYPE=Release
     "$out/release/ath_tests"
+    ;;
+  signed-char)
+    # arm64's char is unsigned; this finds a char compared with or ordered against a byte, which
+    # only goes wrong where char is signed. Ath alone is built so; the packages are as installed.
+    configure signed-char -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-fsigned-char
+    "$out/signed-char/ath_tests"
     ;;
   clang)
     CXX=clang++ configure clang -DCMAKE_BUILD_TYPE=Release
@@ -151,7 +158,7 @@ case "$step" in
     fi
     ;;
   *)
-    echo "usage: tools/ci.sh check|release|clang|asan|tsan|coverage|fuzz" >&2
+    echo "usage: tools/ci.sh check|release|signed-char|clang|asan|tsan|coverage|fuzz" >&2
     exit 2
     ;;
 esac
