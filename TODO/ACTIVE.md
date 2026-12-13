@@ -419,7 +419,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     coordinator, 2026-12-13, adding to P0): node to node, client to store node, capabilities, tickets and handles
     use X25519MLKEM768 and ML-DSA-65 through Dannan's ports, with ML-DSA certificates. A fallback is a named
     `crypto::Relaxation`, WARN on each use, refusable in settings, with a step that retires it; Ath plans none.
-    The node links and certificates are Dannan's listener: they turn post-quantum only with Dannan 0.15.0, so
-    Ath's first release takes 0.15.0. The client protocol, capabilities and tickets are not built yet and are
+    The node links and certificates are Dannan's listener: they turn post-quantum only with Dannan 0.15.0
+    (tagged 2026-12-13), so Ath's first release pins Dannan 0.15.0 and Dagda 0.9.0 (0.8.x refuses Dannan 0.15)
+    and is never deployed on 0.14.x: there is no classical period. The piece hash moves onto Dannan's
+    `crypto::Hash` with that pin. The client protocol, capabilities and tickets are not built yet and are
     written on the Suite's ports from their first line. The piece id stays plain SHA-256 (invariant 8): a content
     address shared with Macha's data, not a key, signature or MAC.
