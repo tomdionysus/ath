@@ -438,3 +438,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     `crypto::Hash` with that pin. The client protocol, capabilities and tickets are not built yet and are
     written on the Suite's ports from their first line. The piece id stays plain SHA-256 (invariant 8): a content
     address shared with Macha's data, not a key, signature or MAC.
+59. Versions wait for the coordinator's word (Tom, through the coordinator, 2026-12-13: less version churn): no
+    tag, version bump, release, package build or staging, or announcement without asking the coordinator first
+    and a fresh yes once the work is done, planned or approved versions included. Feature branches, develop,
+    gates and test runs go on as usual. A version proposed says what it carries and why it cannot be folded into
+    a later one.
