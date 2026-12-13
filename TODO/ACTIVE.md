@@ -46,7 +46,7 @@ Step 3, the root in `tools/athd.cpp`, is held until Dagda's G1 and staged hold (
 `Engine::volume` against the configured extent size before mounting, exit 2 on a mismatch. The merge of
 `feature/athd-node` to develop waits on the three-node gate (decision 44).
 
-(7) **A joiner's prefix (decision 29, done as decision 48), in progress.** (7a, done: `check` and `release` 300 of 300,
+(7) **A joiner's prefix (decision 29, done as decision 48).** (7a, done: `check` and `release` 300 of 300,
 one disabled, the restore test of step 8) `ath/merged/joining.{h,cpp}`:
 the `PrefixClaim` port and `Joining`; the engine given a `Joining&`; `node::space_spec` given the reconfigure;
 `PrefixClaimFake` over a shared register in `ath/test/fakes/merged_fakes.h`, and HeadsFake running a reconfigure;
@@ -54,7 +54,7 @@ engine tests (a joiner numbers under the prefix after the highest, claims once, 
 `DISABLED_ANewNodeTakesAGoneFoundersPlace` enabled on the fake. (7b, later) the real adapter: one agreement
 register per volume, keyed by NodeId so a retry or a restart finds the same answer. The acceptors must keep the
 claim durably: Dannan's MemoryStore forgets its votes on a restart and
-could then grant one prefix twice. So 7b waits on Dagda's DurableStore (0.11.0). Dannan 0.14.1's agreement
+could then grant one prefix twice. So 7b waits on Dagda's DurableStore (Dagda 0.9.0). Dannan 0.14.1's agreement
 offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
 an executor), so nothing is asked of Dannan. Macha's rpc_cluster file-data cases (`macha/docs/ath-map.md` on
 main) wait for G1.
@@ -64,8 +64,8 @@ which also loses the peers' acknowledged writes) is Dagda's, fixed first in 0.8.
 marker the remedy until then (proved on 0.8.5's code by Dagda's runs); build nothing round it. Ath's half: the
 restored head's inode counters reuse numbers. Dagda 0.8.6 gives the host a durable sign that its node was restored,
 readable at the open before its first commit. Decided (decisions 50, 51). (a) to (d) are done (form, drawn numbers,
-renumbering at the merge, the restore test enabled; `TODO/COMPLETED.md`, 309 of 309). (e), ESTALE for a handle on
-the number a file left, is next (Resume here).
+renumbering at the merge, the restore test enabled; `TODO/COMPLETED.md`, 309 of 309) and (e), ESTALE for a handle
+on the number a file left.
 Dagda accepted Ath's three requests (the late mark as an
 event posted to the host's executor, like `Space::watch`; the four answers as a versioned enum; a commit dropped by
 its clocks alone counts towards no majority) and sends the sign's exact form before it merges: code against no
@@ -73,7 +73,7 @@ name until then.
 Then, in order:
 
 4. **4b, athd as a node**: `run_node_program` owns the Dannan node, `dagda::Node` on the same Context, three
-   founding nodes, the root builds every clock (ready for Dannan 0.15.0); config with one cluster extent size,
+   founding nodes, the root builds every clock (ready for the Dannan 0.16.0 repin); config with one cluster extent size,
    1 MiB (decision 39), refusing to start when it differs from the volume's founding size; a systemd mount unit.
    Gate: Dannan's simulation harness with `check_convergence` across splits and heals, Macha's multi-node
    convergence cases (43), and a write on one build node's mount read from the other two; the three-node part
@@ -83,7 +83,7 @@ Then, in order:
    `/srv/ath/<volume>`, tell tomcully.com (it moves the apt repository there read-only, and its uploads to
    `/srv/ath/<volume>/uploads`, mode 0750, under one fixed uid and gid below 1000 on all three nodes; it stays on
    Macha's mount until Ath says the volume is up). Waits on Dagda's G1 and staged hold (decision 33) and Tom's word,
-   and, since it holds real data, on Dagda 0.8.6 (a node restored from a backup reuses its dots) and step 8 (e). The 4b gate
+   and, since it holds real data, on Dagda 0.8.6's fix in the 0.9.0 repin (a node restored from a backup reuses its dots). The 4b gate
    restores no backup, so it does not wait on them.
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
@@ -95,7 +95,7 @@ delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic
 
 Notes:
 
-- At the Dannan 0.15.0 repin: every default clock is gone (constructors and options take one; athd's root builds
+- At the repin (Dannan 0.16.0, carrying 0.15.0's changes): every default clock is gone (constructors and options take one; athd's root builds
   `SteadyTimeSource` and `SystemWallClock`); `Nodes::partition()` counts votes, so a cleanly stopped peer reads
   whole, not minority, and tests expecting a minority change. Ath has no listener yet, so its TLS policy changes
   no code. A node that lost its state is recovered with 0.15.0's `Agreement::recover()`, never 0.14.x's (which
