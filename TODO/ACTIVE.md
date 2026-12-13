@@ -90,10 +90,9 @@ Then, in order:
 6. Macha's suite against libath and the measured comparison with Macha; 3c-2 (read observer, hint, idle_for,
    lseek and copy_file_range on extents); macFUSE's gaps.
 
-All of the above, and everything below, is planned for 0.1.0, the version in work (decision 59). Proposed descope
-from 0.1.0 (put to the coordinator 2026-12-13, not yet ruled): what decision 31 defers until the merged-engine
-daemon works, so 0.1.0 ships the daemon and the shared volume the nodes need (decision 32) without waiting on the
-agreed engine: 5 the agreed engine's single-register operations
+All of the above is 0.1.0, the version in work (decision 59), on Dannan 0.15.0 and Dagda 0.9.0. Descoped from
+0.1.0 by decision 31 (settled through the coordinator, 2026-12-13), waiting until the merged-engine daemon works,
+so 0.1.0 ships the daemon and the shared volume (decision 32) without the agreed engine: 5 the agreed engine's single-register operations
 (Dannan's linearizability checker); 6 the client protocol, capabilities, tickets and quota; 7 sessions,
 delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
 (pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
