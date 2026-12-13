@@ -72,10 +72,11 @@ project:
         The per-filesystem limits (names of 255 bytes, link targets of 4,095,
         extended attribute values of 64 KiB, 65,000 links) are in
         docs/operations.md, Part 1. Some still sit below the reference, and
-        are being lifted: one truncate is bounded at 65,536 changes, a node's
-        inode prefix is 16 bits, extended attributes are capped at 128 per
-        file, a libath read at 1 MiB, and the limits are constants rather
-        than per filesystem. TODO/2026-12-13-posix-audit.md.
+        are being lifted: a node's inode prefix is 16 bits, extended
+        attributes are capped at 128 per file, and the limits are constants
+        rather than per filesystem. A truncate or punch of any size is one
+        commit, and a libath read reads to its end, up to 2 GiB less a page,
+        each 1 MiB part from one snapshot. TODO/2026-12-13-posix-audit.md.
       - >-
         While both sides of a split stay writable, the merged engine cannot
         give cross-node linearizability, a name unique across the cluster, or

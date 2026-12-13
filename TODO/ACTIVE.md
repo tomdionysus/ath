@@ -13,13 +13,13 @@ In progress: 4b (item 4 below), on `feature/athd-node` (local, not pushed until 
 sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`TODO/COMPLETED.md`).
 
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
-in the order under "Capability work" below, each red first and `docs/operations.md` changed first. In progress: the
-truncate cap. Dagda sends a head whole when a mutation's delta is empty (its H9: the frame is the delta only when
-strictly smaller than the record), and Ath's merge already gives no delta past `delta_changes_max`; the edit's
-`EditMutation::delta()` must do the same instead of throwing in `encode_delta`, so no range erase or format change
-is needed. Red tests written, not yet run: `MergedMutationTest.ATruncatePastWhatADeltaCarriesCommitsWhole` and
-`ATruncateADeltaCarriesGivesTheDelta` (`ath/test/merged_edit_test.cpp`). LLMS.yaml is
-brought current with it (coordinator, 2026-12-13).
+in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
+truncate cap (an edit past `delta_changes_max` gives no delta and Dagda sends the head whole, its H9), the libath
+read loop (M.23: parts of `io_max`, to `read_max`, a short count when a later part fails), and M.5's spool `EFBIG`
+(a doc claim only: no spool is built yet). Next: the limits in the volume record (M.26). Only the link count is a
+per-filesystem limit in the reference (ext4 65,000, XFS 2^32); name, symlink and xattr value are the kernel's own
+ceilings, so the record carries them but may only lower them. Then the 24-bit prefixes, xattrs as entries, hard
+links, and the rest in order. LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
