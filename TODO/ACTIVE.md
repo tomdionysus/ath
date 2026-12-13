@@ -410,3 +410,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     coordinator, 2026-12-13). Wants, not Requires: a node with no sync still starts, and the store's clock checks
     guard it. Enabling the time daemon's wait service (`chrony-wait.service`, `systemd-time-wait-sync.service`) is
     documented, not done by the package.
+57. Ath has no admin module (Tom, through the coordinator, 2026-12-13, following his ruling for Dagda): each host
+    shows its own store in its own plugin. If Ath ever serves an admin API, it is built with Dannan's kit to the
+    stack's common shape, set out in the cluster coordinator's admin-plugins note of 2026-12-13.
+57a. Pins moved to Dannan 0.14.2 and Dagda 0.8.5 (2026-12-13): 0.14.2 mends the HTTP server's lost in-flight
+    places; 0.8.5 is Dagda's current release (never 0.8.4). The build node's tree is rebuilt whenever a pin changes.
