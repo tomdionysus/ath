@@ -66,9 +66,11 @@ struct Limits {
   uint64_t dirty_bytes = uint64_t{64} << 20;
   // Files open at once (ENFILE past it).
   size_t handles = 4096;
-  // The most bytes one read or write moves; a read moves meta::extents_range_max at most, its plan
-  // being one extents answer.
+  // The most bytes one write moves, and one read's plan: a read plans each part of at most this
+  // (and meta::extents_range_max) from one extents answer, one snapshot (M.23).
   uint64_t io_max = uint64_t{1} << 20;
+  // The most bytes one read moves, in as many parts as it takes: Linux's MAX_RW_COUNT (M.23).
+  uint64_t read_max = uint64_t{0x7ffff000};
 };
 
 // How a file is opened.
@@ -124,8 +126,8 @@ class Filesystem {
   // Opens a regular file (is_directory for a directory, invalid for any other type), holding its
   // inode for the session (K.9) until release(); with truncate, then sets its size to 0.
   void open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, Deadline deadline, Executor executor, Answer<Handle> done);
-  // Up to `length` bytes (at most io_max) from `offset`, fewer at the end of the file; holes read as
-  // zeros (D.2, D.3).
+  // Up to `length` bytes (at most read_max) from `offset`, fewer only at the end of the file; holes
+  // read as zeros (D.2, D.3). Each part of at most io_max sees a change whole or not at all (M.23).
   void read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done);
   // Buffers `bytes` (at most io_max) at `offset`, or at the end with append (D.4); answers the bytes
   // taken. bad_handle unless open for writing; file_too_big past the largest size.
@@ -191,6 +193,9 @@ class Filesystem {
   void flush_all(Due due, Answer<Nothing> done);
   void write_when_room(Handle handle, uint64_t offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
   void place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done);
+  // Reads [offset, offset + length) part by part onto `got`, answering when it is all read or the
+  // file ends.
+  void read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
   void read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
                     Executor executor, Answer<data::Bytes> done);
   void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);

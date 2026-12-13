@@ -289,32 +289,54 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
   boost::asio::post(_strand, [this, handle, offset, length, due, executor = std::move(executor), done = std::move(done)]() mutable {
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
-    const meta::Ino ino = open->second.ino;
-    const meta::InodeRef ref{ino, open->second.generation};
-    // A read's plan is one extents answer, one snapshot (POSIX read atomicity).
-    length = std::min({length, _limits.io_max, meta::extents_range_max});
+    const meta::InodeRef ref{open->second.ino, open->second.generation};
+    length = std::min(length, _limits.read_max);
     if (offset >= data::max_file_size) length = 0;
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
-    // What this session has written is taken now: the read sees every write answered before it.
-    WriteBuffer flushing;
-    WriteBuffer dirty;
-    uint64_t buffered_end = 0;
-    const auto it = _inodes.find(ino);
-    if (it != _inodes.end()) {
-      flushing = it->second.flushing.slice(offset, length);
-      dirty = it->second.dirty.slice(offset, length);
-      buffered_end = std::max(it->second.flushing.end(), it->second.dirty.end());
-    }
-    const auto rest = left(due);
-    if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
-    _metadata.extents(ref, offset, length, *rest, _strand,
-                      [this, offset, length, flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, due, executor = std::move(executor),
-                       done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
-                        if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
-                        read_planned(map.value.value, offset, length, std::move(flushing), std::move(dirty), buffered_end, due, std::move(executor),
-                                     std::move(done));
-                      });
+    read_parts(ref, offset, length, {}, due, std::move(executor), std::move(done));
   });
+}
+
+void Filesystem::read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
+  // A part's plan is one extents answer, one snapshot (POSIX read atomicity, M.23).
+  const uint64_t part = std::min({length, _limits.io_max, meta::extents_range_max});
+  // What this session has written is taken now: the part sees every write answered before it.
+  WriteBuffer flushing;
+  WriteBuffer dirty;
+  uint64_t buffered_end = 0;
+  const auto it = _inodes.find(ref.ino);
+  if (it != _inodes.end()) {
+    flushing = it->second.flushing.slice(offset, part);
+    dirty = it->second.dirty.slice(offset, part);
+    buffered_end = std::max(it->second.flushing.end(), it->second.dirty.end());
+  }
+  const auto rest = left(due);
+  if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
+  _metadata.extents(ref, offset, part, *rest, _strand,
+                    [this, ref, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, due,
+                     executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
+                      if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
+                      // The part answers on the strand; the caller is answered on its own executor.
+                      read_planned(
+                          map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
+                          [this, ref, offset, length, part, got = std::move(got), due, executor = std::move(executor),
+                           done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
+                            // A part that fails after others read answers what was read, as read(2) does.
+                            if (!read.ok() || !read.value.ok()) {
+                              if (got.empty()) return answer(executor, std::move(done), std::move(read));
+                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                            }
+                            const data::Bytes& bytes = read.value.value;
+                            const bool whole = bytes.size() == part;
+                            if (got.empty() && (!whole || part == length)) return answer(executor, std::move(done), std::move(read));
+                            got.insert(got.end(), bytes.begin(), bytes.end());
+                            // A short part is the end of the file.
+                            if (!whole || part == length)
+                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                            read_parts(ref, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
+                          });
+                    });
 }
 
 void Filesystem::read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end,

@@ -187,7 +187,8 @@ P.1 and P.5, and these additions.
   other nodes to receive the change. `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush`
   asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
 - **M.5** A full spool makes a write wait, by C.7, until there is room. The disk's free-space reserve and the
-  journal's limit give `ENOSPC`; a single write larger than the whole spool gives `EFBIG`. A failed durability sync
+  journal's limit give `ENOSPC`. A single write larger than the whole spool is never refused for its size: it
+  takes the spool in parts, each waiting for room, and its bytes are taken whole. A failed durability sync
   makes every later write on the node give `EIO` until the node has recovered.
 - **M.6** After a crash, everything made durable and not yet published is replayed from the spool and journal
   and published, without an operator. A write not yet made durable may be lost, as M.4 says.
@@ -253,8 +254,11 @@ P.1 and P.5, and these additions.
   own record; past that, each extent is a namespace entry of its own, keyed by the file and the extent's end offset,
   so a change rewrites only the entries its range touches.
 - **M.22** A write, truncate or hole punch of any length is one atomic commit; none is refused for its size.
-- **M.23** A read of up to 1 MiB is planned from one snapshot of the extents its range overlaps, so it sees a
-  change whole or not at all. Through libath, a read asked for more returns at most 1 MiB; the kernel never asks a mount for more.
+- **M.23** A read is planned in parts of up to 1 MiB, each from one snapshot of the extents its range overlaps, so a
+  part sees a change whole or not at all; `read(2)` promises no more past a page. Through libath, a read asked for
+  more reads part by part to its end or the end of the file, up to 2 GiB less a page (Linux's largest), configurable;
+  a part that fails after others have read answers the bytes read, as a short count. The kernel never asks a mount for
+  more than one part.
 - **M.24** A merge carries a file's content whole (M.7): the side whose content stands brings its extent entries
   where the heads differ. A conflict's alternative keeps its extents, however many, as entries under the conflict,
   and they go with it when it is resolved or dropped.

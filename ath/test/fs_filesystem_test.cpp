@@ -23,6 +23,8 @@
 //   executor given, never made inline.
 // - stop commits what is buffered, ends the session's holds and refuses every later call.
 // - Pieces are stored as foreground work and fetched as loader work (decision 15).
+// - M.23: a read longer than one plan reads part by part to its end or the file's, each part from
+//   one snapshot; read_max bounds it, and a part that fails after others read answers what was read.
 
 #include <gtest/gtest.h>
 
@@ -291,14 +293,19 @@ TEST_F(FilesystemTest, HolesAndTheTailReadAsZeros) {  // D.2, D.3
   EXPECT_TRUE(past.value.value.empty());
 }
 
-TEST_F(FilesystemTest, AReadIsBoundedByIoMax) {
+// M.23: a read past one plan is not cut to it; it reads to the end of the file.
+TEST_F(FilesystemTest, AReadPastIoMaxReadsToTheEndOfTheFile) {
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino);
-  ASSERT_TRUE(write(handle, 0, pattern(fs::Limits{}.io_max, 3)).ok());
-  ASSERT_TRUE(write(handle, fs::Limits{}.io_max, pattern(100, 4)).ok());
+  const data::Bytes head = pattern(fs::Limits{}.io_max, 3);
+  const data::Bytes tail = pattern(100, 4);
+  ASSERT_TRUE(write(handle, 0, head).ok());
+  ASSERT_TRUE(write(handle, fs::Limits{}.io_max, tail).ok());
   const auto got = read(handle, 0, fs::Limits{}.io_max * 2);
   ASSERT_TRUE(got.ok() && got.value.ok());
-  EXPECT_EQ(got.value.value.size(), fs::Limits{}.io_max);
+  data::Bytes want = head;
+  want.insert(want.end(), tail.begin(), tail.end());
+  EXPECT_EQ(got.value.value, want);
 }
 
 fs::Limits wide_limits() {
@@ -312,8 +319,9 @@ class FilesystemWideTest : public FilesystemTest {
   FilesystemWideTest() : FilesystemTest(wide_limits()) {}
 };
 
-// A read's plan is one extents answer, so an io_max past it still reads one answer's range.
-TEST_F(FilesystemWideTest, AReadIsBoundedByTheLongestExtentsAnswer) {
+// A part's plan is one extents answer, so with an io_max past it a read takes as many answers as
+// its range needs, and reads it all (M.23).
+TEST_F(FilesystemWideTest, AReadPastTheLongestExtentsAnswerReadsEveryPart) {
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino);
   const data::Bytes bytes = pattern(2 * meta::extents_range_max, 5);
@@ -321,7 +329,70 @@ TEST_F(FilesystemWideTest, AReadIsBoundedByTheLongestExtentsAnswer) {
   ASSERT_TRUE(flush(handle).ok());
   const auto got = read(handle, 100, 2 * meta::extents_range_max);
   ASSERT_TRUE(got.ok() && got.value.ok());
-  EXPECT_EQ(got.value.value, data::Bytes(bytes.begin() + 100, bytes.begin() + 100 + meta::extents_range_max));
+  EXPECT_EQ(got.value.value, data::Bytes(bytes.begin() + 100, bytes.end()));
+}
+
+// A file ending on a part's boundary: the next part reads nothing, and the read answers the file.
+TEST_F(FilesystemBoundTest, AReadOfAFileEndingOnAPartBoundaryAnswersTheFile) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(8192, 6);
+  ASSERT_TRUE(write(handle, 0, data::Bytes(bytes.begin(), bytes.begin() + 4096)).ok());
+  ASSERT_TRUE(write(handle, 4096, data::Bytes(bytes.begin() + 4096, bytes.end())).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  const auto got = read(handle, 0, 40960);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, bytes);
+}
+
+fs::Limits read_bound_limits() {
+  fs::Limits limits = small_limits();
+  limits.read_max = 6000;
+  return limits;
+}
+
+class FilesystemReadBoundTest : public FilesystemTest {
+ protected:
+  FilesystemReadBoundTest() : FilesystemTest(read_bound_limits()) {}
+};
+
+// read_max bounds one read, across its parts (Linux's MAX_RW_COUNT by default).
+TEST_F(FilesystemReadBoundTest, AReadIsBoundedByReadMax) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(8192, 7);
+  ASSERT_TRUE(write(handle, 0, data::Bytes(bytes.begin(), bytes.begin() + 4096)).ok());
+  ASSERT_TRUE(write(handle, 4096, data::Bytes(bytes.begin() + 4096, bytes.end())).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  const auto got = read(handle, 0, 8192);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, data::Bytes(bytes.begin(), bytes.begin() + 6000));
+}
+
+// A part that fails after the first read answers the first part's bytes, as read(2) answers a short
+// count: the first part's fetches are held, and the second part's first fetch is failed.
+TEST_F(FilesystemBoundTest, APartFailingAfterOneReadAnswersWhatWasRead) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(8192, 8);
+  ASSERT_TRUE(write(handle, 0, data::Bytes(bytes.begin(), bytes.begin() + 4096)).ok());
+  ASSERT_TRUE(write(handle, 4096, data::Bytes(bytes.begin() + 4096, bytes.end())).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  std::optional<Outcome<Reply<data::Bytes>>> out;
+  pieces.hold(true);
+  filesystem.read(handle, 0, 8192, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> answer) { out = std::move(answer); });
+  io.restart();
+  io.run();
+  ASSERT_FALSE(out.has_value());
+  ASSERT_GT(pieces.held(), 0u);
+  pieces.hold(false);
+  pieces.fail_next(Fault::failed);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(out.has_value());
+  ASSERT_TRUE(out->ok() && out->value.ok()) << out->message;
+  EXPECT_EQ(out->value.value, data::Bytes(bytes.begin(), bytes.begin() + 4096));
 }
 
 TEST_F(FilesystemBoundTest, AWritePastTheBoundFlushesFirst) {  // decision 15
