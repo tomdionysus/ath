@@ -7,13 +7,15 @@
 # athd: this node of the cluster and its mount of the volume, under /srv/ath. It runs as root, which
 # mounting with allow_other needs. It has no mount namespace of its own: ProtectSystem, ProtectHome,
 # PrivateTmp, PrivateDevices and their kind would hide the mount from every other process
-# (ath/test/packaging_unit_test.cpp). A refusal of the settings exits 2 and is not restarted.
+# (ath/test/packaging_unit_test.cpp). A refusal of the settings exits 2 and is not restarted. It starts
+# once the clock is synchronised, where the time daemon's wait service is enabled (chrony-wait.service,
+# systemd-time-wait-sync.service); without one it starts anyway, and the store's clock checks guard it.
 
 [Unit]
 Description=Ath filesystem node and mount
 Documentation=https://github.com/tomdionysus/ath
-After=network-online.target
-Wants=network-online.target
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple

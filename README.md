@@ -27,6 +27,13 @@ cmake --build build
 build/ath_tests
 ```
 
+## Running a node
+
+The package's `athd.service` starts once the clock is synchronised, when the time daemon's wait service is
+enabled: `systemctl enable chrony-wait.service` with chrony, or `systemctl enable systemd-time-wait-sync.service`
+with systemd-timesyncd. The package does not enable either; without one, athd starts anyway and the store's clock
+checks guard it.
+
 ## Project map
 
 [`LLMS.yaml`](LLMS.yaml) describes this project for people and for AI agents:
