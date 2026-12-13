@@ -2,8 +2,9 @@
 
 An audit, 2026-12-13, under the capability principle (`../lir-develop-cluster/docs/capability-principle.md`):
 what a product claims to be sets its floor, our internals never become the user's limits, and the only limits are
-the reference system's own. Tom asked for a review of what that means, realistically, for Ath. Nothing here is
-decided; the questions for Tom are at the end.
+the reference system's own. Tom asked for a review of what that means, realistically, for Ath. Tom ruled on
+section 6 the same day: the recommended reference, fencing locks, hard links, the range and append merges,
+cluster-wide `O_EXCL` and the limit fixes all in 0.1.0 (`TODO/ACTIVE.md`, decisions 60 to 63).
 
 Sources: `docs/operations.md` (the tables), `TODO/2026-12-06-design.md`, the code on `feature/athd-node`, and
 answers from Dagda (2026-12-13) on what sits under Ath's bounds.

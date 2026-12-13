@@ -97,17 +97,9 @@ so 0.1.0 ships the daemon and the shared volume (decision 32) without the agreed
 delegations and locks; 8 collection, once Dagda's provider clock lands; 9 atomic commit and the durable store
 (pjdfstest, xfstests); 10 Macha's cutover and the CephFS comparison.
 
-Capability gaps (the capability principle, `../lir-develop-cluster/docs/capability-principle.md`; reported to the
-coordinator 2026-12-13; the coordinator ruled them into 0.1.0, but Tom asked to review first what is realistic, so
-nothing is fixed until he rules on `TODO/2026-12-13-posix-audit.md` and its six questions; all Ath's layer):
-- Locks: the merged engine answers no lock operation, so locks are per node. Proposed for 0.1.0 (apt takes lock files).
-- One delta is capped at 65,536 changes (`format.cpp` encode_delta), against M.22; under it Dagda's ~120 MiB per
-  head record (Dagda, 2026-12-13), so the fix is a range erase.
-- libath reads return at most 1 MiB (M.23); loop internally.
-- The limits table is documented as per filesystem but the code fixes it as constants.
-- Xattrs per file: 128 and 256 KiB in all, fixed.
-- 16-bit inode prefixes: at most 65,535 joins over a volume's life unless retired prefixes are reused.
-- Agreed engine (descoped): ExtentMap's 4,096 extents per file, and EFBIG for a write larger than the spool.
+Capability work for 0.1.0 (decisions 60 to 63, from `TODO/2026-12-13-posix-audit.md`), none blocked on a
+sibling; in order, each red first: the limit fixes; hard links; the range merge, then the append merge; fencing
+locks; cluster-wide `O_EXCL`. The agreed engine's ExtentMap cap and spool `EFBIG` go with that engine (descoped).
 
 Notes:
 
@@ -467,3 +459,18 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     Only one minor is planned ahead: every planned feature is in the version in work (0.1.0, the first release) by
     default, and nothing is unnumbered backlog. Leaving something out is a deliberate descope, proposed to the
     coordinator with its reason, who takes it to Tom (Tom, through the coordinator, 2026-12-13).
+
+60. The reference (Tom, 2026-12-13, on `TODO/2026-12-13-posix-audit.md`): the merged engine is measured as POSIX on
+    each node, with ext4/XFS limits, plus the audit's cross-node semantics; the agreed engine as CephFS. What both
+    sides writable makes impossible (cross-node linearizability, uniqueness and exact quota during a split) is the
+    price of decision 1, not a cap.
+61. 0.1.0 carries cluster-wide fencing locks on the merged volume (Tom, 2026-12-13): `fcntl`, OFD and `flock` over
+    Dannan's agreement; release waits until the holder's changes are published and records up to where, acquire
+    waits until this node has merged that far; leases free a dead node's locks; a minority waits to its deadline.
+    Replaces M.16.
+62. 0.1.0 carries hard links on the merged engine (Tom, 2026-12-13), reversing "no hard links at first": a second
+    NameLink, the link count derived from names, each name merged as M.7. Replaces M.14.
+63. 0.1.0 carries the range merge, the append merge and cluster-wide `O_EXCL`/`RENAME_NOREPLACE` as a mount
+    option (Tom, 2026-12-13), and the audit's limit fixes: truncate and punch as one range erase, 24-bit inode
+    prefixes, xattrs as their own entries, libath reads looping to EOF, the limits in the volume record, a short
+    write past the spool. Each starts with a failing test, and `docs/operations.md` changes first.
