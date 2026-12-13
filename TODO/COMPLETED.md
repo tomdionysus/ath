@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## Dannan pinned at 0.14.2 (2026-12-13)
+
+`CMakeLists.txt` (the minimum found), the CI workflow and the build node's packages pin Dannan 0.14.2, from 0.14.1:
+it mends the HTTP server of 0.13.0 to 0.14.1, which kept an exchange's in-flight place when the exchange ended badly
+and refused everything after 256. Dagda 0.8.5's packages accept it. Gate on a fresh tree, Dannan 0.14.2 and Dagda
+0.8.5: `release` 322 of 322, none disabled.
+
 ## Dagda pinned at 0.8.5 (2026-12-13)
 
 `CMakeLists.txt` and the CI workflow pin Dagda 0.8.5 (on Dannan 0.14.1), from 0.8.2. The first run on the new pin

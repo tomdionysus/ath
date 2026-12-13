@@ -49,7 +49,7 @@ endif()
 # prefix in development). Dannan is found by minor, at least the pinned patch (its SameMinorVersion);
 # Dagda's package matches its release exactly. Dannan moves to 0.15.0 for the crypto ports, atomic
 # commit and several nodes in one process once it is packaged.
-set(ATH_DANNAN_VERSION "0.14.0")
+set(ATH_DANNAN_VERSION "0.14.2")
 set(ATH_DAGDA_VERSION "0.8.5")
 find_package(dannan ${ATH_DANNAN_VERSION} CONFIG REQUIRED)
 find_package(dagda ${ATH_DAGDA_VERSION} EXACT CONFIG REQUIRED)
