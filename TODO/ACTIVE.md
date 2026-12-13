@@ -8,13 +8,22 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.2, Dagda 0.8.5 (never 0.8.4). Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
 
-In progress: 4b (item 4 below), on `feature/athd-node` (local). Steps 7a and 8 (a) to (e) done (decisions 50 to 52;
-`TODO/COMPLETED.md`). The root's wiring of the draw comes with step 3.
-7b waits on Dagda DurableStore; the three-node gate waits on G1 (decision 44).
-Dannan 0.9.0 to 0.14.2 commits names with a byte of 0x80 or more as absent when a node where `char` is signed
-(x86-64, macOS) moves a slot between replica sets; Ath's names carry such bytes. The deploy also waits on Dannan's
-mend, and no amd64 Ath package is built on those versions; the gate gains a `-fsigned-char` run (decision 53).
-The map (from the installed 0.14.1 / 0.8.2 headers; Ilmarinen's `tools/ilmarinend.cpp` is the template):
+In progress: 4b (item 4 below), on `feature/athd-node` (local, not pushed until the three-node gate). Steps 7a and
+8 (a) to (e) done (decisions 50 to 52), the merge paths forced and M.3 mended (decisions 54, 55), the unit after time
+sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`TODO/COMPLETED.md`).
+
+Who waits on what, in order:
+1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
+   (decision 44), then the squash of `feature/athd-node` to develop.
+2. A Dagda built on Dannan 0.15.0 (the coordinator is asking Dagda which tag; 0.9.0 expected): both pins move
+   together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
+   hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
+   (`build/probe15.sh`) says what the repin must change.
+3. Dagda's DurableStore: step 7b, the real `PrefixClaim` adapter.
+4. Dannan's signed-char mend (decision 53): the deploy, and any amd64 package.
+5. Tom's word: the deb, and the install on the three volume nodes.
+
+The map (read from the 0.14.1 / 0.8.2 headers, unchanged in 0.14.2 / 0.8.5; Ilmarinen's `tools/ilmarinend.cpp` is the template):
 `dagda::Node(ctx, NodeOptions)` is built in `ProgramSpec::prepare` (before the node starts; it blocks, never on
 an io thread), `opts.store.extent_size` the one size, `opts.spaces` the merged SpaceSpec (name, Codec, Merge,
 replica_magics, the Tree as TreeShape, founding over `merged::founding`; founders, root owner and mode and the
@@ -22,7 +31,7 @@ founding time from settings, identical on every node). `SpaceHeads(*spaces()->fi
 `merged::Engine(tree, heads, blocking pool executor, ctx.time().after, wall)`; `ObjectPieceStore(ctx.objects())`,
 `Sha256Hash`; Filesystem, Mount (WhenReachable from `ctx.nodes().watch_partition`, Capacity from the DATA
 backends' limits), FuseSession. Stop: session, mount, filesystem, pool, `dagda::Node::stop`. Cutter and
-StagePins are Dagda's real adapters from the first (decision 46). Dagda 0.8.2's and Dannan 0.14.1's headers are
+StagePins are Dagda's real adapters from the first (decision 46). The pinned headers are
 readable on a build node at `/home/tom/ath/deps/usr/include`.
 
 Steps 1, 2, 4, 5 and 6 are done (record in `TODO/COMPLETED.md`): the volume record, settings and the SpaceSpec
