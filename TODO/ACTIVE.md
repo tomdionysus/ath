@@ -4,6 +4,13 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
+History rewritten (Tom, 2026-12-14): every commit's author and committer is Tom Cully <mail@tomcully.com>, the
+repository's git identity is set to it, and develop was force-pushed with lease to origin and the forge (now
+4fb3729). Every tree is unchanged, but each commit hash written in TODO/ before then is now stale. The old history is
+in `build/pre-email-rewrite.bundle`; run `git log --format=%B` there to match a commit by its message.
+
+Next on resume: the 24-bit prefixes over a 40-bit counter (M.18), docs first, then failing tests.
+
 **The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.2, Dagda 0.8.5 (never 0.8.4). Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
