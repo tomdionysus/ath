@@ -25,6 +25,23 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
+In design: hard links (M.14, decision 62), nothing written yet. The shape being worked out (to become decision 66
+once `docs/operations.md` M.14 is rewritten):
+- The record keeps its first name (parent, name, name_stamp). Each further name is an entry 'h' ino number holding
+  a `LinkEntry{parent, name, name_stamp, born}`. Its number is drawn under the node's prefix and need only be
+  unique within its directory: the listing key 'l' parent number then gives a readdir cookie per name (a file
+  named twice in one directory has two cookies). Listed carries the file's number; NameLink carries the file and
+  the name's number (the file's own number for the record's name).
+- `FileRecord::links` counts further names, kept by edits and recounted by a merge from the entries;
+  nlink = (named ? 1 : 0) + links. Unlinking the record's own name while others remain leaves it unnamed
+  (parent 0, no name, not the root). The last name gone removes the file as now.
+- Merge: a link entry is a small record. Held on one side only, it stays when its birth or name stamp is unseen by
+  the other (as `settle` does for files), else it was removed. Held on both, its name is `pick`'s (M.9: concurrent
+  renames of one name, the later stands). Links join `resolve_clashes`, `recount` and `restore_parents` (M.10).
+  A link losing a clash leaves the namespace as a name conflict. `renumber` carries a moved file's 'h' entries.
+  A file removed on one side and linked unseen on the other comes back, holding that name.
+- Then libath and the mount's link op, the agreed engine's link (check it has one), and tests from POSIX's link
+  rules (L.*, the link table) and the merge cases above, each red first.
 Next, in order: hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
