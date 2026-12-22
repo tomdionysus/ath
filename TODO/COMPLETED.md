@@ -2,6 +2,27 @@
 
 The record, newest first, with the gate counts.
 
+## 24-bit prefixes and a further prefix when one fills (M.18, 2026-12-22)
+
+Decision 64, and the next limit fix after decision 63. Red first: with `Engine::extend` stubbed to "spent" (the old
+handling), 5 failed of 341. Two were the full-prefix reds and one was the stub's own claim count. The other two
+were test faults, fixed: an iterator pair taken from two temporaries, and a listing order that came from the seed.
+Green on saturn, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 341 of 341 (6 new).
+
+- An inode number is a 24-bit prefix above a 40-bit counter, so a volume numbers 2^64 files less a few reserved.
+  `Head::prefixes` is `std::map<Prefix, NodeId>`. A node may hold several prefixes and numbers under its newest
+  (`newest_prefix`).
+- The stored form is a count, then the prefix and its node, ascending. It refuses a prefix of 0, one past
+  2^24 - 1, and any out of order. The form stays version 1 (never deployed).
+- When a make finds every draw held (`Edit::draws_max`, now public), it says `full()`. The engine then claims one
+  more prefix through `Joining::extend` and retries once:
+  - no prefix left: no_space;
+  - no majority for the claim: read_only.
+- `PrefixClaim::claim(index, above)` gives the same answer for the same index, and nothing when every prefix is
+  spent. Joining keeps each claimed prefix the head lacks, and adds them all in its reconfigure. It claims nothing
+  while one is pending.
+- A merge joins the prefix maps. It refuses one prefix given to two nodes.
+
 ## The limits in the volume record (M.26, 2026-12-13)
 
 Decision 63's next limit fix. Gate on the cluster: `check` passed, `release` 335 of 335 (8 new).

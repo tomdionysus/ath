@@ -9,8 +9,6 @@ repository's git identity is set to it, and develop was force-pushed with lease 
 4fb3729). Every tree is unchanged, but each commit hash written in TODO/ before then is now stale. The old history is
 in `build/pre-email-rewrite.bundle`; run `git log --format=%B` there to match a commit by its message.
 
-Next on resume: the 24-bit prefixes over a 40-bit counter (M.18), docs first, then failing tests.
-
 **The goal (decisions 27, 31, 32): a working athd on the merged engine, one FUSE volume mounted by three nodes.
 The agreed (POSIX) engine is deferred until it works.** Pins: Dannan 0.14.2, Dagda 0.8.5 (never 0.8.4). Done: 3a, 3b, 3c-1,
 4a-1 to 4a-5, 3d-1, 3d-2, GitHub CI (decision 36), extents as tree keys (`TODO/COMPLETED.md`).
@@ -21,13 +19,14 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
-truncate cap, the libath read loop, M.5, the limits in the volume record (M.26) (`TODO/COMPLETED.md`, 335 of
-335). Dagda's H9 (an empty delta commits
+truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
+further prefix claimed when one fills (decision 64) (`TODO/COMPLETED.md`, 341 of 341). Dagda's H9 (an empty delta commits
 the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
-Dagda develop commit 13627cb9, not yet tagged; the pin moves only to a tag that carries it.
+Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
+carries it.
 
-In progress: the 24-bit prefixes over a 40-bit counter (M.18), not yet begun. Then xattrs as entries, hard links, and the rest in order. LLMS.yaml is brought current with
-each (coordinator, 2026-12-13).
+Next: xattrs as entries, then hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
+cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
@@ -71,7 +70,8 @@ the `PrefixClaim` port and `Joining`; the engine given a `Joining&`; `node::spac
 `PrefixClaimFake` over a shared register in `ath/test/fakes/merged_fakes.h`, and HeadsFake running a reconfigure;
 engine tests (a joiner numbers under the prefix after the highest, claims once, a failed claim makes nothing), and
 `DISABLED_ANewNodeTakesAGoneFoundersPlace` enabled on the fake. (7b, later) the real adapter: one agreement
-register per volume, keyed by NodeId so a retry or a restart finds the same answer. The acceptors must keep the
+register per volume, keyed by NodeId and the claim's index (decision 64) so a retry or a restart finds the same
+answer. The acceptors must keep the
 claim durably: Dannan's MemoryStore forgets its votes on a restart and
 could then grant one prefix twice. So 7b waits on Dagda's DurableStore (Dagda 0.9.0). Dannan 0.14.1's agreement
 offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
@@ -491,3 +491,19 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     option (Tom, 2026-12-13), and the audit's limit fixes: truncate and punch as one range erase, 24-bit inode
     prefixes, xattrs as their own entries, libath reads looping to EOF, the limits in the volume record, a short
     write past the spool. Each starts with a failing test, and `docs/operations.md` changes first.
+
+64. M.18's form (2026-12-22, decision 63's 24-bit prefixes and the audit's "a node that fills its counter claims
+    another prefix"): a prefix is 24 bits (`Prefix`, uint32_t, 1 to 2^24 - 1) above a 40-bit counter, so a volume
+    numbers 2^64 less a few reserved. The head's prefixes become `std::map<Prefix, NodeId>` (prefix to holder; a
+    node may hold several, none taken back), stored as count then (u32 prefix, 16-byte node) ascending by prefix,
+    refusing 0, past 2^24 - 1, or out of order; the form stays version 1 (never deployed). A node numbers under
+    the highest prefix it holds. When all `draws_max` draws under it are held, the make refuses no_space and the
+    Edit says `full()`; the engine then asks `Joining::extend(head)` and retries the make once. `PrefixClaim`
+    becomes `std::optional<Prefix> claim(uint32_t index, Prefix above)`: this node's index-th claimed prefix
+    (index = prefixes it holds in the head), the same answer for the same index, nullopt when every prefix is
+    spent (the make keeps no_space), throwing when no majority answers (the make answers read_only). Joining
+    keeps every claimed prefix the head lacks and its reconfigure adds them all; extend claims nothing while one
+    is pending. A merge joins the prefix maps, refusing one prefix with two holders. Reason: the capability
+    principle (no cap of ours below the reference); 2^40 per prefix keeps a node's draws cheap, and claiming on
+    a full prefix needs no new mechanism beyond the joiner's (decision 48). 7b's register is then keyed by
+    (NodeId, index).
