@@ -17,9 +17,11 @@
 //   M.1, M.7     no acknowledged change is lost: a made file is there, in the namespace or kept as a
 //                conflict, unless a removal of it was acknowledged; an attribute set is on its file
 //                or on a conflict kept of it, unless a later change to that file saw it (M.8, M.12).
-//   M.10, M.11   every merged head is whole: each file but the root has one name, in a directory
-//                that holds it and lists it, and reaches the root without a cycle; each directory's
-//                counts agree with its listing.
+//   M.10, M.11   every merged head is whole: each file but the root has its first name, in a
+//                directory that holds it and lists it, and reaches the root without a cycle, or is
+//                unnamed and holds further names; each further name is of its file, listed in its
+//                directory under its number; each file's count of further names and each
+//                directory's counts agree with what is there (M.14, decision 66).
 //
 // and each proves the outcome its path owes:
 //
@@ -35,7 +37,13 @@
 //   resolve_clashes          two files for one name: the later stands, the other a name conflict
 //                            (M.7); a directory holding entries keeps its name over a file (M.11);
 //                            of two such directories the other is renamed beside it; a file a
-//                            rename replaced, changed unseen, comes back and gives way.
+//                            rename replaced, changed unseen, comes back and gives way; a further
+//                            name gives way alone, or stands over a file made earlier; a first name
+//                            of a file holding others gives way alone; two names of one file at one
+//                            place are one (decision 66).
+//   settle_names             further names given on both sides both stand; one given beside a
+//                            removal brings its file back under it alone (M.8, decision 66).
+//   settle, unnamed          a record left unnamed yields to a rename it did not see (decision 66).
 //   settle_conflicts         a conflict goes with its removed file; a file that gave way and came
 //                            back with an unseen change gives way again, the conflict holding that
 //                            change (M.11).
@@ -213,6 +221,18 @@ class MergedConvergenceTest : public ::testing::Test {
 
   Ino mkdir(size_t n, Ino parent, const std::string& name) { return make(n, parent, name, Type::directory); }
 
+  // A further name for `ino` (decision 66). It keeps its file as a make does: the file stays, as
+  // itself or as a conflict kept of it, unless a removal of it was acknowledged.
+  void link(size_t n, Ino ino, Ino parent, const std::string& name) {
+    tick();
+    const uint64_t invoked = now_ms;
+    const uint64_t before = nodes[n]->heads.commits();
+    const auto reply = ask<Attr>(n, [&](Engine& e, auto executor, auto done) { e.link(ino, parent, name, root_caller, deadline, executor, done); });
+    ASSERT_TRUE(reply.ok()) << "link " << name << " on node " << n;
+    acknowledge(n, Change{Change::Kind::make, 0, ino, name, {}, {}, {}}, invoked, before);
+    sync();
+  }
+
   void remove(size_t n, Ino parent, const std::string& name) {
     const auto found = lookup(n, parent, name);
     ASSERT_TRUE(found) << "remove " << name << " on node " << n << ": not there";
@@ -367,23 +387,48 @@ class MergedConvergenceTest : public ::testing::Test {
   void whole(const Head& head) {
     const auto items = items_of(head);
     std::map<Ino, const FileRecord*> records;
+    std::map<Ino, const LinkEntry*> links;
     size_t name_links = 0;
     size_t listed = 0;
     for (const auto& [key, item] : items) {
       if (const auto* file = std::get_if<FileRecord>(&item)) records.emplace(file->ino, file);
+      if (const auto* link = std::get_if<LinkEntry>(&item)) links.emplace(link_of_key(key).value_or(0), link);
       if (std::holds_alternative<NameLink>(item)) ++name_links;
       if (std::holds_alternative<Listed>(item)) ++listed;
     }
     ASSERT_TRUE(records.contains(root_ino));
-    EXPECT_EQ(name_links, records.size() - 1);
-    EXPECT_EQ(listed, records.size() - 1);
+    size_t named = 0;
     for (const auto& [ino, file] : records) {
+      if (file->parent != 0) ++named;
+    }
+    // Every name is a first name of a named record or a further name (decision 66).
+    EXPECT_EQ(name_links, named + links.size());
+    EXPECT_EQ(listed, named + links.size());
+    std::map<Ino, uint32_t> further;
+    for (const auto& [number, link] : links) {
+      ++further[link->ino];
+      const auto file = records.find(link->ino);
+      ASSERT_NE(file, records.end()) << "name " << number << " of a file not there";
+      EXPECT_EQ(file->second->born, link->file_born) << "name " << number << " of another file";
+      EXPECT_NE(file->second->type, Type::directory) << "a directory with a further name";
+      const auto parent = records.find(link->parent);
+      ASSERT_NE(parent, records.end()) << "name " << number << " in a directory not there";
+      EXPECT_EQ(parent->second->type, Type::directory);
+      const auto name = items.find(name_key(link->parent, link->name));
+      ASSERT_NE(name, items.end()) << "name " << number << " is not in its directory";
+      EXPECT_EQ(std::get<NameLink>(name->second), (NameLink{link->ino, number}));
+      EXPECT_TRUE(items.contains(listing_key(link->parent, number))) << "name " << number << " not listed";
+    }
+    for (const auto& [ino, file] : records) {
+      EXPECT_EQ(file->links, further[ino]) << "file " << ino << "'s count of further names";
       if (file->type == Type::directory) {
         uint64_t entries = 0;
         uint32_t subdirs = 0;
         for (auto at = items.lower_bound(listing_prefix(ino)); at != items.end() && at->first.starts_with(listing_prefix(ino)); ++at) {
           ++entries;
-          const auto child = records.find(listed_ino(at->first).value_or(0));
+          const Ino number = listed_ino(at->first).value_or(0);
+          if (links.contains(number)) continue;
+          const auto child = records.find(number);
           ASSERT_NE(child, records.end()) << "directory " << ino << " lists a file not there";
           if (child->second->type == Type::directory) ++subdirs;
         }
@@ -391,12 +436,16 @@ class MergedConvergenceTest : public ::testing::Test {
         EXPECT_EQ(file->subdirs, subdirs) << "directory " << ino;
       }
       if (ino == root_ino) continue;
+      if (file->parent == 0) {
+        EXPECT_GT(file->links, 0u) << "file " << ino << " has no name";
+        continue;
+      }
       const auto parent = records.find(file->parent);
       ASSERT_NE(parent, records.end()) << "file " << ino << " in a directory not there";
       EXPECT_EQ(parent->second->type, Type::directory);
       const auto name = items.find(name_key(file->parent, file->name));
       ASSERT_NE(name, items.end()) << "file " << ino << " has no name";
-      EXPECT_EQ(std::get<NameLink>(name->second).ino, ino);
+      EXPECT_EQ(std::get<NameLink>(name->second), (NameLink{ino, 0}));
       EXPECT_TRUE(items.contains(listing_key(file->parent, ino))) << "file " << ino << " not listed";
       // Reaches the root without a cycle.
       Ino up = file->parent;
@@ -773,6 +822,124 @@ TEST_F(MergedConvergenceTest, AFileThatGaveWayAndCameBackWithAChangeGivesWayHold
   ASSERT_EQ(kept.size(), 1u) << "one pair is one conflict";
   EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
   EXPECT_EQ(attribute(2, kept[0], "user.late"), value) << "the conflict lost the change made where it was not seen";
+}
+
+// settle_names: two further names given to one file on two sides both stand; the file counts both
+// (decision 66).
+TEST_F(MergedConvergenceTest, FurtherNamesGivenOnBothSidesBothStand) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  link(0, file, root_ino, "a");
+  link(2, file, root_ino, "b");
+  converge();
+  for (const char* name : {"f", "a", "b"}) {
+    const auto found = lookup(1, root_ino, name);
+    ASSERT_TRUE(found) << name << " did not stand";
+    EXPECT_EQ(found->ino, file);
+    EXPECT_EQ(found->nlink, 3u);
+  }
+}
+
+// settle_names: a further name given where the file was removed unseen brings the file back under
+// that name alone; the first name, whose removal saw it, stays gone (M.8, decision 66).
+TEST_F(MergedConvergenceTest, AFurtherNameGivenBesideARemovalBringsTheFileBackUnderIt) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  remove(0, root_ino, "f");
+  link(2, file, root_ino, "g");
+  converge();
+  const auto found = lookup(1, root_ino, "g");
+  ASSERT_TRUE(found) << "the file did not come back";
+  EXPECT_EQ(found->ino, file);
+  EXPECT_EQ(found->nlink, 1u);
+  EXPECT_FALSE(lookup(1, root_ino, "f")) << "a removed name came back";
+  ASSERT_TRUE(record(1, file));
+  EXPECT_EQ(record(1, file)->parent, 0u);
+}
+
+// settle: a record left unnamed yields to a rename of its first name it did not see, though the
+// unnaming is the later change (decision 66).
+TEST_F(MergedConvergenceTest, AnUnnamedRecordYieldsToARenameItDidNotSee) {
+  const Ino file = make(0, root_ino, "f");
+  link(0, file, root_ino, "g");
+  split({0, 0, 1});
+  rename(2, root_ino, "f", root_ino, "h");
+  remove(0, root_ino, "f");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "h")) << "the rename was lost";
+  EXPECT_EQ(lookup(1, root_ino, "h")->ino, file);
+  ASSERT_TRUE(lookup(1, root_ino, "g"));
+  EXPECT_EQ(lookup(1, root_ino, "g")->ino, file);
+  EXPECT_FALSE(lookup(1, root_ino, "f"));
+  EXPECT_EQ(lookup(1, root_ino, "g")->nlink, 2u);
+}
+
+// resolve_clashes: two names of one file at one place, given on two sides, are one name.
+TEST_F(MergedConvergenceTest, TwoNamesOfOneFileAtOnePlaceAreOne) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  link(0, file, root_ino, "a");
+  link(2, file, root_ino, "a");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "a"));
+  EXPECT_EQ(lookup(1, root_ino, "a")->ino, file);
+  EXPECT_EQ(lookup(1, root_ino, "a")->nlink, 2u);
+  EXPECT_TRUE(conflicts(1, file).empty()) << "one file's two names at one place made a conflict";
+}
+
+// resolve_clashes: a further name and a file made later under one name. The file stands; the name
+// gives way alone, kept as a name conflict, and its file keeps its first name.
+TEST_F(MergedConvergenceTest, AFurtherNameGivesWayAloneToALaterFile) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  link(2, file, root_ino, "a");
+  const Ino later = make(0, root_ino, "a");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "a"));
+  EXPECT_EQ(lookup(1, root_ino, "a")->ino, later);
+  ASSERT_TRUE(lookup(1, root_ino, "f")) << "the file lost the name it kept";
+  EXPECT_EQ(lookup(1, root_ino, "f")->ino, file);
+  EXPECT_EQ(lookup(1, root_ino, "f")->nlink, 1u);
+  const auto kept = conflicts(1, file);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
+  EXPECT_EQ(kept[0].alternative.name, "a");
+}
+
+// resolve_clashes: a file made and a further name given later under one name. The name stands, and
+// the file made is the name conflict.
+TEST_F(MergedConvergenceTest, ALaterFurtherNameStandsOverAFileMade) {
+  const Ino file = make(0, root_ino, "f");
+  split({0, 0, 1});
+  const Ino earlier = make(2, root_ino, "a");
+  link(0, file, root_ino, "a");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "a"));
+  EXPECT_EQ(lookup(1, root_ino, "a")->ino, file);
+  EXPECT_EQ(lookup(1, root_ino, "a")->nlink, 2u);
+  EXPECT_FALSE(record(1, earlier));
+  ASSERT_EQ(conflicts(1, earlier).size(), 1u);
+}
+
+// resolve_clashes: a first name gives way to a file made later under it. The file holds another
+// name, so it gives way alone: left unnamed under that name, its first kept as a name conflict.
+TEST_F(MergedConvergenceTest, AFirstNameGivesWayAloneWhenItsFileHasOthers) {
+  const Ino file = make(0, root_ino, "f");
+  link(0, file, root_ino, "g");
+  split({0, 0, 1});
+  rename(0, root_ino, "f", root_ino, "x");
+  const Ino later = make(2, root_ino, "x");
+  converge();
+  ASSERT_TRUE(lookup(1, root_ino, "x"));
+  EXPECT_EQ(lookup(1, root_ino, "x")->ino, later);
+  ASSERT_TRUE(lookup(1, root_ino, "g"));
+  EXPECT_EQ(lookup(1, root_ino, "g")->ino, file);
+  EXPECT_EQ(lookup(1, root_ino, "g")->nlink, 1u);
+  ASSERT_TRUE(record(1, file));
+  EXPECT_EQ(record(1, file)->parent, 0u);
+  const auto kept = conflicts(1, file);
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_EQ(kept[0].alternative.name, "x");
 }
 
 // Merge order (M.3): three heads, each changed on its own side with changes that conflict, merged

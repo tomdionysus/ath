@@ -46,6 +46,14 @@ struct Version {
   bool content_secondary = false;
 };
 
+// One further name the heads differ on (decision 66), under its number: as each side holds it, and
+// as the merge settles it.
+struct NameVersion {
+  std::optional<LinkEntry> primary;
+  std::optional<LinkEntry> secondary;
+  std::optional<LinkEntry> settled;
+};
+
 // Decision 51: a moved file's number is derived by the fixed mixer, so every node merging the same
 // heads moves it to the same number.
 uint64_t move_seed(Ino ino, const Stamp& born) {
@@ -86,6 +94,10 @@ class Merging {
         auto& version = _files[ino];
         if (difference.before) version.primary = std::get<FileRecord>(*difference.before);
         if (difference.after) version.secondary = std::get<FileRecord>(*difference.after);
+      } else if (const auto number = link_of_key(key)) {
+        auto& name = _names[*number];
+        if (difference.before) name.primary = std::get<LinkEntry>(*difference.before);
+        if (difference.after) name.secondary = std::get<LinkEntry>(*difference.after);
       } else if (key[0] == 'x') {
         conflicts.emplace(key, difference);
       } else if (key == volume_key()) {
@@ -101,6 +113,7 @@ class Merging {
     for (auto& [ino, version] : _files) {
       if (auto why = settle(version)) return why;
     }
+    if (auto why = settle_names()) return why;
     if (auto why = restore_parents()) return why;
     if (auto why = undo_cycles()) return why;
     if (auto why = recount()) return why;
@@ -187,17 +200,78 @@ class Merging {
       _made.emplace_back(std::move(conflict), content == Side::primary ? Side::secondary : Side::primary);
     }
     bool renamed_on_both = false;
-    const FileRecord& named = pick(primary.name_stamp, secondary.name_stamp, renamed_on_both) == Side::primary ? primary : secondary;
+    Side name_side = pick(primary.name_stamp, secondary.name_stamp, renamed_on_both);
+    // Decision 66: a record left unnamed yields to a rename of its first name it did not see, so the
+    // rename is not lost; the file keeps its further names beside it.
+    if (renamed_on_both && (primary.parent == 0) != (secondary.parent == 0)) name_side = primary.parent != 0 ? Side::primary : Side::secondary;
+    const FileRecord& named = name_side == Side::primary ? primary : secondary;
     settled.parent = named.parent;
     settled.name = named.name;
     settled.name_stamp = named.name_stamp;
-    if (settled.type == Type::directory) {
-      // A directory's times move with its entries, which leave its stamps alone: the later stand.
-      settled.mtime = std::max(primary.mtime, secondary.mtime);
-      settled.ctime = std::max(primary.ctime, secondary.ctime);
-    }
+    // A file's ctime moves with its further names, and a directory's times with its entries, which
+    // leave their stamps alone: the later stand.
+    settled.ctime = std::max(primary.ctime, secondary.ctime);
+    if (settled.type == Type::directory) settled.mtime = std::max(primary.mtime, secondary.mtime);
     version.settled = std::move(settled);
     return std::nullopt;
+  }
+
+  // Decision 66: a further name one side alone holds was given there unseen, and stays; or the other
+  // side saw it and took it away, unless its file came back from this side (M.8), bringing the names
+  // this side holds. A name both hold takes its place from the side whose change stands. A name
+  // standing for a file the merge would remove brings the file back, unnamed.
+  std::optional<std::string> settle_names() {
+    for (auto& [number, name] : _names) {
+      pause();
+      if (name.primary && name.secondary) {
+        if (name.primary->ino != name.secondary->ino || name.primary->born != name.secondary->born) return "one name number is two names";
+        bool concurrent = false;
+        name.settled = pick(name.primary->name_stamp, name.secondary->name_stamp, concurrent) == Side::primary ? name.primary : name.secondary;
+        continue;
+      }
+      if (!name.primary && !name.secondary) continue;
+      const Side side = name.primary ? Side::primary : Side::secondary;
+      const LinkEntry& held = side == Side::primary ? *name.primary : *name.secondary;
+      const HeadClock& other = side == Side::primary ? _s.clock : _p.clock;
+      const bool seen = clock_covers(other, held.born.dot) && clock_covers(other, held.name_stamp.dot);
+      if (!seen || kept_from(held.ino, side)) name.settled = held;
+    }
+    for (const auto& [number, name] : _names) {
+      if (!name.settled) continue;
+      const auto found = _files.find(name.settled->ino);
+      if (found == _files.end()) {
+        const auto file = agreed(name.settled->ino);
+        if (!file) return "a name of a file neither head holds";
+        if (file->born != name.settled->file_born) return "a name of another file";
+        continue;
+      }
+      auto& file = found->second;
+      if (!file.settled) {
+        if (file.primary) {
+          file.settled = file.primary;
+        } else {
+          file.settled = file.secondary;
+          file.content_secondary = true;
+        }
+        if (!file.settled) return "a name of a file neither head holds";
+        // The side that removed the file saw its first name (else the file would have stayed), so
+        // that name stays gone: the file comes back unnamed, under the names that stand.
+        if (file.settled->ino != meta::root_ino) {
+          file.settled->parent = 0;
+          file.settled->name.clear();
+        }
+      }
+      if (file.settled->born != name.settled->file_born) return "a name of another file";
+    }
+    return std::nullopt;
+  }
+
+  // Whether the merge keeps a file that only `side` holds.
+  bool kept_from(Ino ino, Side side) const {
+    const auto found = _files.find(ino);
+    if (found == _files.end() || !found->second.settled) return false;
+    const auto& version = found->second;
+    return side == Side::primary ? version.primary && !version.secondary : version.secondary && !version.primary;
   }
 
   // Decision 51: two records under one number with different births are two files, the later born
@@ -216,7 +290,7 @@ class Merging {
       auto& held = side == Side::primary ? _files[from].primary : _files[from].secondary;
       FileRecord record = std::move(*held);
       held.reset();
-      const auto target = number_for(record);
+      const auto target = number_for(record.ino, record.born);
       if (!target) return "no number to move a file to";
       if (side == Side::primary) {
         _original[from] = record;
@@ -229,36 +303,137 @@ class Merging {
       if (there) return "a file under two numbers";
       there = std::move(record);
     }
-    if (moved_to.empty()) return std::nullopt;
-    for (auto& [ino, version] : _files) {
-      for (const Side side : {Side::primary, Side::secondary}) {
-        auto& record = side == Side::primary ? version.primary : version.secondary;
-        if (!record) continue;
-        const auto found = moved_to.find({record->parent, side});
-        if (found == moved_to.end()) continue;
-        if (side == Side::primary && _original.count(ino) == 0) _original[ino] = record;
-        record->parent = found->second;
+    if (!moved_to.empty()) {
+      for (auto& [ino, version] : _files) {
+        for (const Side side : {Side::primary, Side::secondary}) {
+          auto& record = side == Side::primary ? version.primary : version.secondary;
+          if (!record) continue;
+          const auto found = moved_to.find({record->parent, side});
+          if (found == moved_to.end()) continue;
+          if (side == Side::primary && _original.count(ino) == 0) _original[ino] = record;
+          record->parent = found->second;
+        }
       }
+      follow(moved_to);
+    }
+    return renumber_names();
+  }
+
+  // Decision 66: a moved file's further names follow it, matched by its birth, and the names in a
+  // moved directory follow it on the side it moved on. Each head's names are read, since a name the
+  // heads agree on follows as well; moves are rare (a node restored from a backup).
+  void follow(const std::map<std::pair<Ino, Side>, Ino>& moved_to) {
+    std::map<std::pair<Ino, Stamp>, Ino> by_birth;
+    for (const auto& [target, move] : _moved) by_birth[{move.from, move.born}] = target;
+    const auto moved = [&](LinkEntry& link, Side side) {
+      bool changed = false;
+      if (const auto file = by_birth.find({link.ino, link.file_born}); file != by_birth.end()) {
+        link.ino = file->second;
+        changed = true;
+      }
+      if (const auto dir = moved_to.find({link.parent, side}); dir != moved_to.end()) {
+        link.parent = dir->second;
+        changed = true;
+      }
+      return changed;
+    };
+    std::set<Ino> touched;
+    for (const Side side : {Side::primary, Side::secondary}) {
+      const Head& head = side == Side::primary ? _p : _s;
+      pause();
+      _tree.for_each_with_prefix(*head.root, _reader, links_prefix(), [&](const std::string& key, const Item& item) {
+        LinkEntry link = std::get<LinkEntry>(item);
+        if (!moved(link, side)) return;
+        if (const auto number = link_of_key(key)) touched.insert(*number);
+      });
+    }
+    for (const Ino number : touched) {
+      auto [at, added] = _names.try_emplace(number);
+      auto& name = at->second;
+      if (added) {
+        name.primary = read_link(_p, number);
+        name.secondary = read_link(_s, number);
+      }
+      if (name.primary) {
+        const LinkEntry original = *name.primary;
+        if (moved(*name.primary, Side::primary)) _original_names.try_emplace(number, original);
+      }
+      if (name.secondary) moved(*name.secondary, Side::secondary);
+    }
+  }
+
+  // Decision 66: a further name under a number a file holds, or two names under one number with
+  // different births, made where the other was not yet seen. The name moves (of two names, the later
+  // born), on the side that holds it, to a number derived from its number and birth.
+  std::optional<std::string> renumber_names() {
+    std::vector<std::pair<Ino, Side>> collided;
+    for (const auto& [number, name] : _names) {
+      if (name.primary && name.secondary) {
+        if (name.primary->born != name.secondary->born) {
+          collided.emplace_back(number, name.secondary->born > name.primary->born ? Side::secondary : Side::primary);
+        }
+        continue;
+      }
+      if ((name.primary || name.secondary) && file_at(number)) collided.emplace_back(number, name.primary ? Side::primary : Side::secondary);
+    }
+    for (const auto& [from, side] : collided) {
+      auto& held = side == Side::primary ? _names[from].primary : _names[from].secondary;
+      LinkEntry link = std::move(*held);
+      held.reset();
+      const auto target = number_for(from, link.born);
+      if (!target) return "no number to move a name to";
+      if (side == Side::primary) {
+        _original_names.try_emplace(from, link);
+        _original_names.try_emplace(*target, std::nullopt);
+      }
+      _names_moved.insert(*target);
+      auto& there = side == Side::primary ? _names[*target].primary : _names[*target].secondary;
+      if (there) return "a name under two numbers";
+      there = std::move(link);
     }
     return std::nullopt;
   }
 
-  // The number a moved file takes: derived from its number and birth, under the same prefix, past
-  // any number either head holds for another file. A head holding this file there already (moved by
-  // an earlier merge) is the same file.
-  std::optional<Ino> number_for(const FileRecord& record) {
-    const uint64_t seed = move_seed(record.ino, record.born);
+  // Whether either head holds a file under the number, or the merge moved one there.
+  bool file_at(Ino number) {
+    if (_moved.count(number) != 0) return true;
+    for (const Head* head : {&_p, &_s}) {
+      pause();
+      if (_tree.contains(*head->root, file_key(number), _reader)) return true;
+    }
+    return false;
+  }
+
+  std::optional<LinkEntry> read_link(const Head& head, Ino number) {
+    pause();
+    auto item = _tree.lookup(*head.root, link_key(number), _reader, false);
+    if (!item) return std::nullopt;
+    return std::get<LinkEntry>(std::move(*item));
+  }
+
+  // The further name under a number as the merge leaves it.
+  std::optional<LinkEntry> name_at(Ino number) {
+    if (const auto found = _names.find(number); found != _names.end()) return found->second.settled;
+    return read_link(_p, number);
+  }
+
+  // The number a moved file or further name takes: derived from its number and birth, under the
+  // same prefix, past any number either head holds for another file or name. A head holding this
+  // one there already (moved by an earlier merge) is the same.
+  std::optional<Ino> number_for(Ino from, const Stamp& born) {
+    const uint64_t seed = move_seed(from, born);
     for (unsigned attempt = 0; attempt < moves_max; ++attempt) {
       const uint64_t counter = mix(seed + attempt) & ino_counter_max;
       if (!counter_usable(counter)) continue;
-      const Ino ino = make_ino(ino_prefix(record.ino), counter);
-      if (ino == record.ino || _moved.count(ino) != 0) continue;
+      const Ino ino = make_ino(ino_prefix(from), counter);
+      if (ino == from || _moved.count(ino) != 0 || _names_moved.count(ino) != 0) continue;
       bool free = true;
       for (const Head* head : {&_p, &_s}) {
         pause();
-        const auto item = _tree.lookup(*head->root, file_key(ino), _reader, false);
-        if (item) {
-          if (std::get<FileRecord>(*item).born != record.born) free = false;
+        if (const auto item = _tree.lookup(*head->root, file_key(ino), _reader, false)) {
+          if (std::get<FileRecord>(*item).born != born) free = false;
+        } else if (const auto link = _tree.lookup(*head->root, link_key(ino), _reader, false)) {
+          if (std::get<LinkEntry>(*link).born != born) free = false;
         } else if (holds_content(*head, ino)) {
           // An unlinked file's entries, left for collection (M.25), are not the moved file's.
           free = false;
@@ -303,25 +478,33 @@ class Merging {
   // back, from the side that kept it, and so on up.
   std::optional<std::string> restore_parents() {
     std::vector<Ino> work;
+    // The directory a settled file or name is in, brought back if the merge would remove it.
+    const auto restore = [&](Ino parent) -> std::optional<std::string> {
+      if (parent == 0) return std::nullopt;
+      const auto found = _files.find(parent);
+      if (found == _files.end()) {
+        if (!agreed(parent)) return "a file whose directory neither head holds";
+        return std::nullopt;
+      }
+      auto& above = found->second;
+      if (above.settled) return std::nullopt;
+      above.settled = above.primary ? above.primary : above.secondary;
+      if (above.settled->type != Type::directory) return "a file beneath a file";
+      work.push_back(parent);
+      return std::nullopt;
+    };
     for (const auto& [ino, version] : _files) {
       if (version.settled) work.push_back(ino);
+    }
+    for (const auto& [number, name] : _names) {
+      if (!name.settled) continue;
+      if (auto why = restore(name.settled->parent)) return why;
     }
     while (!work.empty()) {
       pause();
       const Ino ino = work.back();
       work.pop_back();
-      const Ino parent = _files[ino].settled->parent;
-      if (parent == 0) continue;
-      const auto found = _files.find(parent);
-      if (found == _files.end()) {
-        if (!agreed(parent)) return "a file whose directory neither head holds";
-        continue;
-      }
-      auto& above = found->second;
-      if (above.settled) continue;
-      above.settled = above.primary ? above.primary : above.secondary;
-      if (above.settled->type != Type::directory) return "a file beneath a file";
-      work.push_back(parent);
+      if (auto why = restore(_files[ino].settled->parent)) return why;
     }
     return std::nullopt;
   }
@@ -410,6 +593,47 @@ class Merging {
         if (*record && (*record)->parent != 0) directories.insert((*record)->parent);
       }
     }
+    // A further name is an entry of its directory, never a subdirectory, and one of its file's names.
+    std::map<Ino, int64_t> links_primary, links_secondary, links_settled;
+    std::set<Ino> linked;
+    const auto add_name = [&](std::map<Ino, Count>& counts, std::map<Ino, int64_t>& links, const std::optional<LinkEntry>& link) {
+      if (!link) return;
+      ++counts[link->parent].entries;
+      ++links[link->ino];
+      directories.insert(link->parent);
+      linked.insert(link->ino);
+    };
+    for (const auto& [number, name] : _names) {
+      add_name(in_primary, links_primary, name.primary);
+      add_name(in_secondary, links_secondary, name.secondary);
+      add_name(in_settled, links_settled, name.settled);
+    }
+    for (const Ino ino : linked) {
+      pause();
+      const auto found = _files.find(ino);
+      const bool from_primary = found == _files.end() || found->second.primary;
+      std::optional<FileRecord> base;
+      if (found == _files.end()) {
+        base = agreed(ino);
+      } else {
+        if (!found->second.settled) continue;
+        base = from_primary ? found->second.primary : found->second.secondary;
+      }
+      if (!base) return "a name of a file neither head holds";
+      const int64_t links = static_cast<int64_t>(base->links) + links_settled[ino] - (from_primary ? links_primary[ino] : links_secondary[ino]);
+      if (links < 0 || links > static_cast<int64_t>(meta::link_max)) return "a file's further names that do not add up";
+      if (found != _files.end()) {
+        found->second.settled->links = static_cast<uint32_t>(links);
+      } else if (static_cast<uint32_t>(links) != base->links) {
+        FileRecord counted = *base;
+        counted.links = static_cast<uint32_t>(links);
+        _files[ino] = Version{base, base, std::move(counted)};
+      }
+    }
+    // A file left with no name, its first gone and its further names with it, is removed (M.14).
+    for (auto& [ino, version] : _files) {
+      if (version.settled && ino != meta::root_ino && version.settled->parent == 0 && version.settled->links == 0) version.settled.reset();
+    }
     for (const Ino dir : directories) {
       pause();
       const auto found = _files.find(dir);
@@ -440,58 +664,127 @@ class Merging {
     return std::nullopt;
   }
 
+  // The merge's version of a file it will change, made from the primary's record where the heads
+  // agree on it; nothing when the merge leaves no such file.
+  Version* version_of(Ino ino) {
+    auto& version = _files[ino];
+    if (!version.primary && !version.secondary) version.primary = version.secondary = version.settled = agreed(ino);
+    return version.settled ? &version : nullptr;
+  }
+
+  // A further name the merge gives up: its file and its directory each count one name fewer.
+  std::optional<std::string> drop_further(Ino number) {
+    auto& name = _names[number];
+    if (!name.primary && !name.secondary) name.primary = name.secondary = name.settled = read_link(_p, number);
+    if (!name.settled) return "a name neither head holds";
+    const LinkEntry link = *name.settled;
+    name.settled.reset();
+    auto* file = version_of(link.ino);
+    if (!file || file->settled->links == 0) return "a file's further names that do not add up";
+    --file->settled->links;
+    auto* above = version_of(link.parent);
+    if (!above || above->settled->entries == 0) return "a name in a directory neither head holds";
+    --above->settled->entries;
+    return std::nullopt;
+  }
+
   // M.7, M.11: two files for one name. A directory holding entries keeps it over anything else, else
-  // the later name stamp; a directory holding entries that gives way is renamed beside it, and
-  // anything else that gives way leaves the namespace, kept whole as a name conflict.
+  // the later name stamp; a directory holding entries that gives way is renamed beside it. A name of
+  // a file holding others gives way alone (decision 66): a further name is dropped, a first name
+  // leaves the record unnamed. Anything else that gives way leaves the namespace, kept whole as a
+  // name conflict; so does the name a file holding others gives up, its alternative the file at that
+  // name. Two names of one file at one place are one: its first, else the earlier born.
   std::optional<std::string> resolve_clashes() {
-    std::map<std::pair<Ino, std::string>, std::vector<Ino>> claims;
+    // A file's first name (link 0), or a further name by its number.
+    struct Claimant {
+      Ino ino = 0;
+      Ino link = 0;
+    };
+    std::map<std::pair<Ino, std::string>, std::vector<Claimant>> claims;
     for (const auto& [ino, version] : _files) {
-      if (version.settled && version.settled->parent != 0) claims[{version.settled->parent, version.settled->name}].push_back(ino);
+      if (version.settled && version.settled->parent != 0) claims[{version.settled->parent, version.settled->name}].push_back({ino, 0});
     }
-    for (auto& [name, claimants] : claims) {
+    for (const auto& [number, name] : _names) {
+      if (name.settled) claims[{name.settled->parent, name.settled->name}].push_back({name.settled->ino, number});
+    }
+    for (auto& [place, claimants] : claims) {
       pause();
-      if (auto item = _tree.lookup(*_p.root, name_key(name.first, name.second), _reader, false)) {
-        const Ino holder = std::get<NameLink>(*item).ino;
-        if (_files.find(holder) == _files.end()) claimants.push_back(holder);
+      if (auto item = _tree.lookup(*_p.root, name_key(place.first, place.second), _reader, false)) {
+        const auto& holder = std::get<NameLink>(*item);
+        const bool differs = holder.link == 0 ? _files.count(holder.ino) != 0 : _names.count(holder.link) != 0;
+        if (!differs) claimants.push_back({holder.ino, holder.link});
       }
     }
-    for (const auto& [name, claimants] : claims) {
+    for (const auto& [place, claimants] : claims) {
       if (claimants.size() < 2) continue;
-      std::vector<FileRecord> records;
-      for (const Ino ino : claimants) {
+      std::map<Ino, Claimant> by_file;
+      for (const auto& claimant : claimants) {
+        auto [at, added] = by_file.try_emplace(claimant.ino, claimant);
+        if (added) continue;
+        Claimant drop = claimant;
+        if (at->second.link != 0) {
+          const auto kept = name_at(at->second.link);
+          const auto other = claimant.link != 0 ? name_at(claimant.link) : std::nullopt;
+          if (!kept) return "a name neither head holds";
+          if (claimant.link == 0 || (other && other->born < kept->born)) std::swap(at->second, drop);
+        }
+        if (auto why = drop_further(drop.link)) return why;
+      }
+      if (by_file.size() < 2) continue;
+      std::vector<std::pair<Claimant, FileRecord>> records;
+      for (const auto& [ino, claimant] : by_file) {
         auto record = settled(ino);
         if (!record) return "a name held by a file neither head holds";
-        records.push_back(std::move(*record));
+        if (claimant.link != 0) {
+          const auto link = name_at(claimant.link);
+          if (!link) return "a name neither head holds";
+          record->parent = link->parent;
+          record->name = link->name;
+          record->name_stamp = link->name_stamp;
+        }
+        records.emplace_back(claimant, std::move(*record));
       }
       const auto holding = [](const FileRecord& record) { return record.type == Type::directory && record.entries > 0; };
-      const auto winner = std::max_element(records.begin(), records.end(), [&](const FileRecord& a, const FileRecord& b) {
-        return std::make_pair(holding(a), a.name_stamp) < std::make_pair(holding(b), b.name_stamp);
+      const auto winner = std::max_element(records.begin(), records.end(), [&](const auto& a, const auto& b) {
+        return std::make_pair(holding(a.second), a.second.name_stamp) < std::make_pair(holding(b.second), b.second.name_stamp);
       });
-      for (auto& loser : records) {
-        if (loser.ino == winner->ino) continue;
-        auto& version = _files[loser.ino];
-        if (!version.primary && !version.secondary) version.primary = version.secondary = loser;
-        if (holding(loser)) {
+      const Ino winner_ino = winner->first.ino;
+      const Stamp installed = winner->second.name_stamp;
+      for (auto& [claimant, loser] : records) {
+        if (claimant.ino == winner_ino) continue;
+        auto* version = version_of(claimant.ino);
+        if (!version) return "a name held by a file neither head holds";
+        if (claimant.link == 0 && holding(loser)) {
           loser.name = beside_name(loser.name, loser.ino);
           if (claims.count({loser.parent, loser.name}) != 0 || _tree.contains(*_p.root, name_key(loser.parent, loser.name), _reader)) {
             return "a directory that gave way has no name to take";
           }
-          version.settled = loser;
+          version->settled = loser;
           continue;
         }
         Conflict conflict;
         conflict.kind = Conflict::Kind::name;
-        conflict.installed = winner->name_stamp;
+        conflict.installed = installed;
         conflict.alternative = loser;
-        _made.emplace_back(std::move(conflict), version.content_secondary ? Side::secondary : Side::primary);
-        version.settled.reset();
-        auto above = settled(loser.parent);
-        if (!above) return "a name in a directory neither head holds";
-        --above->entries;
-        if (loser.type == Type::directory) --above->subdirs;
-        auto& parent = _files[loser.parent];
-        if (!parent.primary && !parent.secondary) parent.primary = parent.secondary = agreed(loser.parent);
-        parent.settled = std::move(above);
+        _made.emplace_back(std::move(conflict), version->content_secondary ? Side::secondary : Side::primary);
+        const FileRecord& file = *version->settled;
+        const uint64_t names = (file.parent != 0 ? 1u : 0u) + file.links;
+        if (claimant.link != 0) {
+          if (auto why = drop_further(claimant.link)) return why;
+          // The file's last name: it leaves the namespace whole.
+          if (names <= 1) version->settled.reset();
+          continue;
+        }
+        auto* above = version_of(loser.parent);
+        if (!above || above->settled->entries == 0) return "a name in a directory neither head holds";
+        --above->settled->entries;
+        if (names > 1) {
+          version->settled->parent = 0;
+          version->settled->name.clear();
+          continue;
+        }
+        if (loser.type == Type::directory) --above->settled->subdirs;
+        version->settled.reset();
       }
     }
     return std::nullopt;
@@ -592,9 +885,14 @@ class Merging {
   // conflict's is its file's content stamp, a name conflict's the name stamp of the file holding the
   // name. A cycle's stays the latest move of the cycle that made it.
   void stand_over() {
-    std::map<std::pair<Ino, std::string>, Ino> holders;
+    // Each name the merge settles, by its place, with the stamp of the change that put it there: a
+    // file's first name or a further name (decision 66).
+    std::map<std::pair<Ino, std::string>, Stamp> holders;
     for (const auto& [ino, version] : _files) {
-      if (version.settled && version.settled->parent != 0) holders[{version.settled->parent, version.settled->name}] = ino;
+      if (version.settled && version.settled->parent != 0) holders[{version.settled->parent, version.settled->name}] = version.settled->name_stamp;
+    }
+    for (const auto& [number, name] : _names) {
+      if (name.settled) holders[{name.settled->parent, name.settled->name}] = name.settled->name_stamp;
     }
     const auto standing = [&](const Conflict& conflict) -> std::optional<Stamp> {
       if (conflict.kind == Conflict::Kind::content) {
@@ -603,14 +901,19 @@ class Merging {
         return file->content_stamp;
       }
       if (conflict.kind != Conflict::Kind::name) return std::nullopt;
-      if (const auto found = holders.find({conflict.alternative.parent, conflict.alternative.name}); found != holders.end()) {
-        return _files[found->second].settled->name_stamp;
-      }
+      if (const auto found = holders.find({conflict.alternative.parent, conflict.alternative.name}); found != holders.end()) return found->second;
       pause();
       const auto item = _tree.lookup(*_p.root, name_key(conflict.alternative.parent, conflict.alternative.name), _reader, false);
       if (!item) return std::nullopt;
-      const Ino ino = std::get<NameLink>(*item).ino;
+      const auto& holder = std::get<NameLink>(*item);
+      const Ino ino = holder.ino;
       // A holder the heads differ on that holds the name still is among the holders above.
+      if (holder.link != 0) {
+        if (_names.count(holder.link) != 0) return std::nullopt;
+        const auto link = read_link(_p, holder.link);
+        if (!link) return std::nullopt;
+        return link->name_stamp;
+      }
       if (_files.count(ino) != 0) return std::nullopt;
       const auto file = agreed(ino);
       if (!file) return std::nullopt;
@@ -744,6 +1047,25 @@ class Merging {
         put[listing_key(now->parent, ino)] = Listed{};
       }
     }
+    // Each further name the merge changed (decision 66): its entry, and its name and listing under
+    // its number where its place or file changed.
+    for (const auto& [number, name] : _names) {
+      const auto original = _original_names.find(number);
+      const auto& was = original != _original_names.end() ? original->second : name.primary;
+      const auto& now = name.settled;
+      const bool placed = was && now && now->parent == was->parent && now->name == was->name;
+      if (was && !now) erase[link_key(number)] = std::nullopt;
+      if (was && !placed) {
+        erase[name_key(was->parent, was->name)] = std::nullopt;
+        erase[listing_key(was->parent, number)] = std::nullopt;
+      }
+      if (!now) continue;
+      if (!was || *now != *was) put[link_key(number)] = *now;
+      if (!placed || now->ino != was->ino) {
+        put[name_key(now->parent, now->name)] = NameLink{now->ino, number};
+        put[listing_key(now->parent, number)] = Listed{};
+      }
+    }
     for (auto& [key, conflict] : _conflicts) {
       if (!conflict) {
         // A conflict dropped takes the content entries it held in the primary's tree with it.
@@ -789,6 +1111,11 @@ class Merging {
   // The primary's record of a file as its tree holds it, where a move changed it: the file that left
   // a number, nothing under the number it took, a child whose parent moved.
   std::map<Ino, std::optional<FileRecord>> _original;
+  // The further names the heads differ on, or a move changed, by number (decision 66); the primary's
+  // as its tree holds it, where a move changed it; and the numbers names were moved to.
+  std::map<Ino, NameVersion> _names;
+  std::map<Ino, std::optional<LinkEntry>> _original_names;
+  std::set<Ino> _names_moved;
   // The content entries (extents and attributes) the heads differ on, by file.
   std::map<Ino, std::vector<std::pair<std::string, Tree::Difference>>> _entries;
   std::map<Ino, std::optional<FileRecord>> _agreed;

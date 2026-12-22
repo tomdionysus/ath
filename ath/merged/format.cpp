@@ -49,6 +49,7 @@ constexpr uint8_t tag_conflict = 4;
 constexpr uint8_t tag_extent = 5;
 constexpr uint8_t tag_volume = 6;
 constexpr uint8_t tag_xattr = 7;
+constexpr uint8_t tag_link = 8;
 // The volume record's own layout (decision 45): a later one is refused.
 constexpr uint8_t volume_version = 1;
 
@@ -74,6 +75,7 @@ constexpr char key_conflict_extent = 'y';
 constexpr char key_volume = 'v';
 constexpr char key_xattr = 'a';
 constexpr char key_conflict_xattr = 'b';
+constexpr char key_link = 'h';
 constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
 constexpr size_t conflict_extent_key_bytes = conflict_key_bytes + 8;
@@ -173,6 +175,44 @@ void write_xattr(Writer& out, const XattrEntry& entry) {
 
 XattrEntry read_xattr(Reader& in) { return XattrEntry{in.bytes(meta::xattr_value_max)}; }
 
+void write_name(Writer& out, const NameLink& link) {
+  if (link.ino == 0) throw std::invalid_argument("merged format: a name naming inode 0");
+  if (link.link == link.ino) throw std::invalid_argument("merged format: a further name under its file's number");
+  out.u64(link.ino);
+  out.u64(link.link);
+}
+
+NameLink read_name(Reader& in) {
+  NameLink link;
+  link.ino = in.u64();
+  link.link = in.u64();
+  if (link.ino == 0) throw DecodeError("merged format: a name naming inode 0");
+  if (link.link == link.ino) throw DecodeError("merged format: a further name under its file's number");
+  return link;
+}
+
+void write_link(Writer& out, const LinkEntry& link) {
+  if (const auto fault = link_fault(link)) throw std::invalid_argument("merged format: " + *fault);
+  out.u64(link.ino);
+  write_stamp(out, link.file_born);
+  out.u64(link.parent);
+  out.string(link.name);
+  write_stamp(out, link.name_stamp);
+  write_stamp(out, link.born);
+}
+
+LinkEntry read_link(Reader& in) {
+  LinkEntry link;
+  link.ino = in.u64();
+  link.file_born = read_stamp(in);
+  link.parent = in.u64();
+  link.name = in.string(meta::name_max);
+  link.name_stamp = read_stamp(in);
+  link.born = read_stamp(in);
+  if (const auto fault = link_fault(link)) throw DecodeError("merged format: " + *fault);
+  return link;
+}
+
 // An attribute's name as a key holds it: 1 to xattr_name_max bytes, no NUL.
 bool valid_xattr_name(std::string_view name) { return !name.empty() && name.size() <= meta::xattr_name_max && name.find('\0') == std::string_view::npos; }
 
@@ -242,6 +282,7 @@ void write_fields(Writer& out, const FileRecord& record) {
   out.i64(record.ctime);
   out.u32(record.subdirs);
   out.u64(record.entries);
+  out.u32(record.links);
   write_stamp(out, record.born);
   out.u64(record.parent);
   out.string(record.name);
@@ -262,6 +303,7 @@ FileRecord read_fields(Reader& in) {
   record.ctime = in.i64();
   record.subdirs = in.u32();
   record.entries = in.u64();
+  record.links = in.u32();
   record.born = read_stamp(in);
   record.parent = in.u64();
   record.name = in.string(meta::name_max);
@@ -653,6 +695,26 @@ std::optional<std::string> volume_fault(const Volume& volume) {
 
 std::string volume_key() { return std::string(1, key_volume); }
 
+std::string link_key(Ino number) {
+  std::string key(1, key_link);
+  put_be64(key, number);
+  return key;
+}
+
+std::optional<Ino> link_of_key(std::string_view key) {
+  if (key.size() != 9 || key[0] != key_link) return std::nullopt;
+  return get_be64(key, 1);
+}
+
+std::string links_prefix() { return std::string(1, key_link); }
+
+std::optional<std::string> link_fault(const LinkEntry& link) {
+  if (link.ino == 0) return "a further name of inode 0";
+  if (link.parent == 0 || link.parent == link.ino) return "a further name without a parent";
+  if (!valid_name(link.name)) return "a name that is not one";
+  return std::nullopt;
+}
+
 std::optional<Ino> listed_ino(std::string_view key) {
   if (key.size() != 17 || key[0] != key_listing) return std::nullopt;
   return get_be64(key, 9);
@@ -688,6 +750,8 @@ bool valid_key(std::string_view key) {
     case key_conflict_xattr:
       return key.size() > conflict_key_bytes && get_be64(key, 1) != 0 && known_conflict_kind(static_cast<uint8_t>(key[9])) &&
              valid_xattr_name(key.substr(conflict_key_bytes));
+    case key_link:
+      return key.size() == 9 && get_be64(key, 1) != 0;
     default:
       return false;
   }
@@ -702,7 +766,12 @@ bool valid_entry(std::string_view key, const Item& item) {
     }
     case key_name: {
       const auto* link = std::get_if<NameLink>(&item);
-      return link != nullptr && link->ino != 0;
+      return link != nullptr && link->ino != 0 && link->link != link->ino;
+    }
+    case key_link: {
+      // A further name's number is no file's, its own file's least of all.
+      const auto* link = std::get_if<LinkEntry>(&item);
+      return link != nullptr && !link_fault(*link) && link->ino != get_be64(key, 1);
     }
     case key_listing:
       return std::holds_alternative<Listed>(item);
@@ -739,10 +808,15 @@ std::optional<std::string> record_fault(const FileRecord& record) {
   if (record.ino == meta::root_ino) {
     if (record.type != meta::Type::directory) return "a root that is not a directory";
     if (record.parent != 0 || !record.name.empty()) return "a root with a parent or a name";
+  } else if (record.parent == 0) {
+    // Unnamed (decision 66): its first name went while further names stand.
+    if (!record.name.empty()) return "a name without a parent";
+    if (record.links == 0) return "a file without a name";
   } else {
-    if (record.parent == 0 || record.parent == record.ino) return "a file without a parent";
+    if (record.parent == record.ino) return "a file its own parent";
     if (!valid_name(record.name)) return "a name that is not one";
   }
+  if (record.type == meta::Type::directory && record.links != 0) return "a directory with further names";
   if (record.type == meta::Type::symlink) {
     if (record.target.empty() || record.target.size() > meta::symlink_max) return "a symbolic link's target out of its bounds";
   } else if (!record.target.empty()) {
@@ -770,9 +844,8 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
     write_fields(out, *file);
     write_tree_extents(out, *file, children);
   } else if (const auto* link = std::get_if<NameLink>(&item)) {
-    if (link->ino == 0) throw std::invalid_argument("merged format: a name naming inode 0");
     out.u8(tag_name);
-    out.u64(link->ino);
+    write_name(out, *link);
   } else if (std::holds_alternative<Listed>(item)) {
     out.u8(tag_listed);
   } else if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
@@ -784,6 +857,9 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
   } else if (const auto* xattr = std::get_if<XattrEntry>(&item)) {
     out.u8(tag_xattr);
     write_xattr(out, *xattr);
+  } else if (const auto* further = std::get_if<LinkEntry>(&item)) {
+    out.u8(tag_link);
+    write_link(out, *further);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -798,11 +874,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
   switch (in.u8()) {
     case tag_file:
       return read_tree_record(in, children, with_children, _inline_max);
-    case tag_name: {
-      NameLink link{in.u64()};
-      if (link.ino == 0) throw DecodeError("merged format: a name naming inode 0");
-      return link;
-    }
+    case tag_name:
+      return read_name(in);
     case tag_listed:
       return Listed{};
     case tag_conflict: {
@@ -818,6 +891,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       return read_volume(in);
     case tag_xattr:
       return read_xattr(in);
+    case tag_link:
+      return read_link(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -845,7 +920,10 @@ TreeRecordShape Values::shape(Reader& in) const {
       shape_record(in, out, _inline_max);
       break;
     case tag_name:
-      (void)in.u64();
+      (void)read_name(in);
+      break;
+    case tag_link:
+      (void)read_link(in);
       break;
     case tag_listed:
       break;
@@ -891,9 +969,8 @@ void write_flat_item(Writer& out, const Item& item) {
     out.u8(tag_file);
     write_flat_record(out, *file);
   } else if (const auto* link = std::get_if<NameLink>(&item)) {
-    if (link->ino == 0) throw std::invalid_argument("merged format: a name naming inode 0");
     out.u8(tag_name);
-    out.u64(link->ino);
+    write_name(out, *link);
   } else if (std::holds_alternative<Listed>(item)) {
     out.u8(tag_listed);
   } else if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
@@ -905,6 +982,9 @@ void write_flat_item(Writer& out, const Item& item) {
   } else if (const auto* xattr = std::get_if<XattrEntry>(&item)) {
     out.u8(tag_xattr);
     write_xattr(out, *xattr);
+  } else if (const auto* further = std::get_if<LinkEntry>(&item)) {
+    out.u8(tag_link);
+    write_link(out, *further);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -918,11 +998,10 @@ Item read_flat_item(Reader& in) {
   switch (in.u8()) {
     case tag_file:
       return read_flat_record(in);
-    case tag_name: {
-      NameLink link{in.u64()};
-      if (link.ino == 0) throw DecodeError("merged format: a name naming inode 0");
-      return link;
-    }
+    case tag_name:
+      return read_name(in);
+    case tag_link:
+      return read_link(in);
     case tag_listed:
       return Listed{};
     case tag_conflict: {

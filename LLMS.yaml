@@ -157,8 +157,8 @@ standards:
       Partial and unproven against an outside suite: the agreed engine is
       held to docs/operations.md Part 2, which takes Linux's choice where
       POSIX leaves one open; the merged engine departs from it as Part 3 says.
-      Today locks stay local to a node and the merged engine refuses hard
-      links; cluster-wide fencing locks and hard links are in work.
+      Today locks stay local to a node; cluster-wide fencing locks are in
+      work. The merged engine carries hard links (M.14).
     references:
       - path: docs/operations.md
         description: Every operation's rules, each with an identifier.

@@ -20,15 +20,12 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
 truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
-further prefix claimed when one fills (decision 64), and xattrs as entries (decision 65) (`TODO/COMPLETED.md`, 348 of 348). Dagda's H9 (an empty delta commits
+further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), and hard links (decision 66) (`TODO/COMPLETED.md`, 366 of 366). Dagda's H9 (an empty delta commits
 the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-In progress: hard links (M.14, decisions 62 and 66). `docs/operations.md` M.14, M.18 and the Files limit are
-rewritten; next the format (LinkEntry, NameLink's link, FileRecord's links), then the edit, then the merge, each
-red first.
-Next, in order: hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
+Next, in order: the range merge, then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:

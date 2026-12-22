@@ -75,22 +75,21 @@ Attr Edit::attr_of(const FileRecord& record) {
   attr.mtime = record.mtime;
   attr.atime = record.mtime;
   attr.ctime = record.ctime;
+  // A file's names: its record's, unless it is unnamed, and each further one (decision 66).
+  attr.nlink = (record.parent != 0 ? 1 : 0) + record.links;
   switch (record.type) {
     case Type::directory:
       attr.nlink = 2 + record.subdirs;
       attr.size = record.entries;
       break;
     case Type::regular:
-      attr.nlink = 1;
       attr.size = record.extents.size();
       attr.blocks = (stored_bytes(record) + 511) / 512;
       break;
     case Type::symlink:
-      attr.nlink = 1;
       attr.size = record.target.size();
       break;
     default:
-      attr.nlink = 1;
       break;
   }
   return attr;
@@ -120,6 +119,22 @@ std::optional<Ino> Edit::named(Ino parent, const std::string& name) const {
   const auto* link = std::get_if<NameLink>(&*found);
   if (link == nullptr) throw dannan::net::DecodeError("merged edit: a name key holding something else");
   return link->ino;
+}
+
+std::optional<NameLink> Edit::name_entry(Ino parent, const std::string& name) const {
+  const auto found = item(name_key(parent, name), false);
+  if (!found) return std::nullopt;
+  const auto* link = std::get_if<NameLink>(&*found);
+  if (link == nullptr) throw dannan::net::DecodeError("merged edit: a name key holding something else");
+  return *link;
+}
+
+std::optional<LinkEntry> Edit::further(Ino number) const {
+  const auto found = item(link_key(number), false);
+  if (!found) return std::nullopt;
+  const auto* link = std::get_if<LinkEntry>(&*found);
+  if (link == nullptr) throw dannan::net::DecodeError("merged edit: a link key holding something else");
+  return *link;
 }
 
 std::vector<std::string> Edit::keys_with_prefix(const std::string& prefix) const {
@@ -221,11 +236,18 @@ Reply<meta::DirPage> Edit::readdir(meta::InodeRef dir_ino_ref, uint64_t after, s
   size_t listed = 0;
   for (const auto& key : keys) {
     if (listed == room) break;
-    const auto ino = listed_ino(key);
-    if (!ino) throw dannan::net::DecodeError("merged edit: a listing key that is not one");
-    const auto node = record(*ino);
-    if (!node) throw dannan::net::DecodeError("merged edit: a listing naming no file");
-    page.entries.push_back(meta::DirEntry{node->name, attr_of(*node), *ino + cookie_offset});
+    const auto number = listed_ino(key);
+    if (!number) throw dannan::net::DecodeError("merged edit: a listing key that is not one");
+    // The number is a file's for its first name, else a further name's (decision 66).
+    if (const auto node = record(*number)) {
+      page.entries.push_back(meta::DirEntry{node->name, attr_of(*node), *number + cookie_offset});
+    } else {
+      const auto link = further(*number);
+      if (!link) throw dannan::net::DecodeError("merged edit: a listing naming no file");
+      const auto file = record(link->ino);
+      if (!file) throw dannan::net::DecodeError("merged edit: a further name naming no file");
+      page.entries.push_back(meta::DirEntry{link->name, attr_of(*file), *number + cookie_offset});
+    }
     ++listed;
   }
   page.end = tree_end && keys.size() <= room;
@@ -470,11 +492,72 @@ void Edit::remove_file(const FileRecord& gone) {
     for (const auto& key : keys_with_prefix(prefix)) erase(key);
   }
   erase(file_key(gone.ino));
-  erase(name_key(gone.parent, gone.name));
-  erase(listing_key(gone.parent, gone.ino));
+  // An unnamed record's name went before it (decision 66).
+  if (gone.parent != 0) {
+    erase(name_key(gone.parent, gone.name));
+    erase(listing_key(gone.parent, gone.ino));
+  }
   FileRecord last = gone;
   last.ctime = _stamp.time;
   _removed.push_back(std::move(last));
+}
+
+void Edit::drop_name(FileRecord file, const NameLink& at, Ino parent, const std::string& name) {
+  erase(name_key(parent, name));
+  file.ctime = _stamp.time;
+  if (at.link != 0) {
+    erase(link_key(at.link));
+    erase(listing_key(parent, at.link));
+    --file.links;
+    if (file.parent == 0 && file.links == 0) {
+      remove_file(file);
+    } else {
+      put_record(file);
+    }
+    return;
+  }
+  if (file.links == 0) {
+    remove_file(file);
+    return;
+  }
+  // The first name goes and the further names stand: the record is left unnamed rather than taking
+  // one of them, so a concurrent rename of the first gives the file no name beyond its count.
+  erase(listing_key(parent, file.ino));
+  file.parent = 0;
+  file.name.clear();
+  file.name_stamp = _stamp;
+  put_record(file);
+}
+
+void Edit::place_name(FileRecord& file, Ino link, Ino parent, const std::string& name) {
+  file.ctime = _stamp.time;
+  if (link == 0) {
+    file.parent = parent;
+    file.name = name;
+    file.name_stamp = _stamp;
+    return;
+  }
+  auto entry = further(link);
+  if (!entry) throw dannan::net::DecodeError("merged edit: a name naming no further name");
+  entry->parent = parent;
+  entry->name = name;
+  entry->name_stamp = _stamp;
+  put(link_key(link), std::move(*entry));
+}
+
+std::optional<Ino> Edit::draw_number() {
+  // The counter is drawn (decision 50), one a file may take; a number the tree holds, as a file, as
+  // a further name or as content entries an unlinked file left for collection (M.25), is drawn
+  // again. Bounded: a prefix so full that every draw is held answers none, and says it is full so
+  // the node claims another (decision 64).
+  for (unsigned attempt = 0; attempt < draws_max; ++attempt) {
+    const uint64_t counter = _draw() & ino_counter_max;
+    if (!counter_usable(counter)) continue;
+    const Ino candidate = make_ino(_prefix, counter);
+    if (!record(candidate) && !further(candidate) && !holds_content(candidate)) return candidate;
+  }
+  _full = true;
+  return std::nullopt;
 }
 
 Reply<Attr> Edit::found(const Root& root) {
@@ -527,21 +610,8 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   if (made.type == Type::directory && uint64_t{2} + dir->subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
   // A node without a prefix is not a founding node, and numbers no file (decision 29).
   if (_prefix == 0 || !_draw) return refuse(Error::read_only);
-  // The counter is drawn (decision 50), one a file may take; a number the tree holds, as a file or as
-  // content entries an unlinked file left for collection (M.25), is drawn again.
-  // Bounded: a prefix so full that every draw is held answers no_space, and says it is full so the
-  // node claims another (decision 64).
-  std::optional<Ino> drawn;
-  for (unsigned attempt = 0; attempt < draws_max && !drawn; ++attempt) {
-    const uint64_t counter = _draw() & ino_counter_max;
-    if (!counter_usable(counter)) continue;
-    const Ino candidate = make_ino(_prefix, counter);
-    if (!record(candidate) && !holds_content(candidate)) drawn = candidate;
-  }
-  if (!drawn) {
-    _full = true;
-    return refuse(Error::no_space);
-  }
+  const auto drawn = draw_number();
+  if (!drawn) return refuse(Error::no_space);
 
   const Ino ino = *drawn;
   const Attr attr = meta::made_attr(attr_of(*dir), made, caller, ino, _stamp.time);
@@ -562,12 +632,35 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   return Reply<Attr>::success(attr_of(node));
 }
 
-Reply<Attr> Edit::link(meta::InodeRef ino, meta::InodeRef parent, const std::string& name, const meta::Caller&) {
-  if (!record(ino)) return refuse(Error::stale);
-  if (const Error e = directory(parent); e != Error::none) return refuse(e);
+Reply<Attr> Edit::link(meta::InodeRef ino, meta::InodeRef parent_ref, const std::string& name, const meta::Caller&) {
+  const Ino parent = parent_ref.ino;
+  auto node = record(ino);
+  if (!node) return refuse(Error::stale);
+  if (const Error e = directory(parent_ref); e != Error::none) return refuse(e);
   if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
-  // M.14: a file has one name.
-  return refuse(Error::not_permitted);
+  // M.14: a directory has one name.
+  if (node->type == Type::directory) return refuse(Error::not_permitted);
+  if (named(parent, name)) return refuse(Error::exists);
+  if (uint64_t{attr_of(*node).nlink} + 1 > limits().link_max) return refuse(Error::too_many_links);
+  if (_prefix == 0 || !_draw) return refuse(Error::read_only);
+  // The name's number is drawn as a file's is, from the same space (M.18).
+  const auto drawn = draw_number();
+  if (!drawn) return refuse(Error::no_space);
+
+  LinkEntry entry;
+  entry.ino = node->ino;
+  entry.file_born = node->born;
+  entry.parent = parent;
+  entry.name = name;
+  entry.name_stamp = entry.born = _stamp;
+  put(link_key(*drawn), std::move(entry));
+  put(name_key(parent, name), NameLink{node->ino, *drawn});
+  put(listing_key(parent, *drawn), Listed{});
+  ++node->links;
+  node->ctime = _stamp.time;
+  put_record(*node);
+  touch_directory(parent, 1, 0);
+  return Reply<Attr>::success(attr_of(*node));
 }
 
 Reply<> Edit::unlink(meta::InodeRef parent_ref, const std::string& name, const meta::Caller& caller) {
@@ -576,13 +669,13 @@ Reply<> Edit::unlink(meta::InodeRef parent_ref, const std::string& name, const m
   if (!dir) return refuse(Error::stale);
   if (dir->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
-  const auto ino = named(parent, name);
-  if (!ino) return refuse(Error::no_entry);
-  const auto node = record(*ino);
+  const auto at = name_entry(parent, name);
+  if (!at) return refuse(Error::no_entry);
+  const auto node = record(at->ino);
   if (!node) throw dannan::net::DecodeError("merged edit: a name naming no file");
   if (node->type == Type::directory) return refuse(Error::is_directory);
   if (!meta::may_remove(attr_of(*dir), attr_of(*node), caller)) return refuse(Error::not_permitted);
-  remove_file(*node);
+  drop_name(*node, *at, parent, name);
   touch_directory(parent, -1, 0);
   return Reply<>::success();
 }
@@ -619,20 +712,26 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
   if (to->type != Type::directory) return refuse(Error::not_directory);
   if (const Error e = meta::check_name(name, limits()); e != Error::none) return refuse(e);
   if (const Error e = meta::check_name(new_name, limits()); e != Error::none) return refuse(e);
-  const auto src = named(parent, name);
-  if (!src) return refuse(Error::no_entry);
-  const auto dst = named(new_parent, new_name);
-  const bool replacing = dst.has_value();
+  const auto src_at = name_entry(parent, name);
+  if (!src_at) return refuse(Error::no_entry);
+  const auto dst_at = name_entry(new_parent, new_name);
+  const bool replacing = dst_at.has_value();
+  // The files the names name; `dst` is 0 when the new name is free.
+  const Ino src = src_at->ino;
+  const Ino dst = replacing ? dst_at->ino : 0;
+  // Each name is listed under its own number: the file's for its first, the name's for a further.
+  const Ino src_number = src_at->link != 0 ? src_at->link : src;
+  const Ino dst_number = replacing ? (dst_at->link != 0 ? dst_at->link : dst) : 0;
 
   if (flag == RenameFlag::exchange && !replacing) return refuse(Error::no_entry);
   if (flag == RenameFlag::noreplace && replacing) return refuse(Error::exists);
-  // R.2: both names already name the one file, which with one name each is one name.
-  if (replacing && *dst == *src) return Reply<>::success();
-  auto moved = record(*src);
+  // R.2: both names already name the one file: nothing is done.
+  if (replacing && dst == src) return Reply<>::success();
+  auto moved = record(src);
   if (!moved) throw dannan::net::DecodeError("merged edit: a name naming no file");
   std::optional<FileRecord> other;
   if (replacing) {
-    other = record(*dst);
+    other = record(dst);
     if (!other) throw dannan::net::DecodeError("merged edit: a name naming no file");
   }
   if (!meta::may_remove(attr_of(*from), attr_of(*moved), caller)) return refuse(Error::not_permitted);
@@ -644,32 +743,27 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
   if (flag == RenameFlag::exchange) {
     const bool dst_dir = other->type == Type::directory;
     // R.4, both ways: neither directory may land in or below itself.
-    if (src_dir && across && within(*src, new_parent)) return refuse(Error::invalid);
-    if (dst_dir && across && within(*dst, parent)) return refuse(Error::invalid);
+    if (src_dir && across && within(src, new_parent)) return refuse(Error::invalid);
+    if (dst_dir && across && within(dst, parent)) return refuse(Error::invalid);
     int64_t to_subdirs = 0;
     if (across && src_dir != dst_dir) {
       const FileRecord& gains = src_dir ? *to : *from;
       if (uint64_t{2} + gains.subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
       to_subdirs = src_dir ? 1 : -1;
     }
-    // Each takes the other's name; a listing entry follows its file.
-    put(name_key(parent, name), NameLink{*dst});
-    put(name_key(new_parent, new_name), NameLink{*src});
+    // Each name takes the other's place; a listing entry follows its name.
+    put(name_key(parent, name), *dst_at);
+    put(name_key(new_parent, new_name), *src_at);
     if (across) {
-      erase(listing_key(parent, *src));
-      erase(listing_key(new_parent, *dst));
-      put(listing_key(parent, *dst), Listed{});
-      put(listing_key(new_parent, *src), Listed{});
+      erase(listing_key(parent, src_number));
+      erase(listing_key(new_parent, dst_number));
+      put(listing_key(parent, dst_number), Listed{});
+      put(listing_key(new_parent, src_number), Listed{});
     }
-    moved->parent = new_parent;
-    moved->name = new_name;
-    other->parent = parent;
-    other->name = name;
-    for (FileRecord* node : {&*moved, &*other}) {
-      node->name_stamp = _stamp;
-      node->ctime = _stamp.time;
-      put_record(*node);
-    }
+    place_name(*moved, src_at->link, new_parent, new_name);
+    place_name(*other, dst_at->link, parent, name);
+    put_record(*moved);
+    put_record(*other);
     touch_directory(parent, 0, -to_subdirs);
     if (across) touch_directory(new_parent, 0, to_subdirs);
     return Reply<>::success();
@@ -683,22 +777,20 @@ Reply<> Edit::rename(meta::InodeRef parent_ref, const std::string& name, meta::I
     if (replaces_dir && other->entries != 0) return refuse(Error::not_empty);
   }
   if (src_dir && across) {
-    if (within(*src, new_parent)) return refuse(Error::invalid);
+    if (within(src, new_parent)) return refuse(Error::invalid);
     if (!replaces_dir && uint64_t{2} + to->subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
   }
 
   if (replacing) {
-    remove_file(*other);
+    // The name replaced goes, and with it its file only when it was the file's last (R.2).
+    drop_name(*other, *dst_at, new_parent, new_name);
     touch_directory(new_parent, -1, replaces_dir ? -1 : 0);
   }
   erase(name_key(parent, name));
-  erase(listing_key(parent, *src));
-  put(name_key(new_parent, new_name), NameLink{*src});
-  put(listing_key(new_parent, *src), Listed{});
-  moved->parent = new_parent;
-  moved->name = new_name;
-  moved->name_stamp = _stamp;
-  moved->ctime = _stamp.time;
+  erase(listing_key(parent, src_number));
+  put(name_key(new_parent, new_name), *src_at);
+  put(listing_key(new_parent, src_number), Listed{});
+  place_name(*moved, src_at->link, new_parent, new_name);
   put_record(*moved);
   const int64_t subdirs = src_dir && across ? 1 : 0;
   touch_directory(parent, -1, -subdirs);

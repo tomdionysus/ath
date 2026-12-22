@@ -641,6 +641,126 @@ TEST_F(MergedMergeTest, TheDeltaGivesTheMergedHeadAndTheClaimsNameThePieces) {
   EXPECT_EQ(Codec::head_of(result.state).merge_parents.size(), 1u);
 }
 
+// ---- Hard links (M.14, decision 66) --------------------------------------------
+
+class MergedMergeLinkTest : public MergedMergeTest {
+ protected:
+  // A further name for `ino`, given on `branch` by node `author`; returns its number.
+  Ino link(Branch& branch, uint8_t author, Ino ino, Ino parent, const std::string& name) {
+    on(branch, author, [&](Edit& e) { return e.link(ino, parent, name, owner).error; });
+    return number_of(branch, parent, name);
+  }
+
+  // The number a name is held under: its file's for a first name, its own for a further name.
+  Ino number_of(const Branch& branch, Ino parent, const std::string& name) {
+    const auto found = tree.lookup(*branch.root, name_key(parent, name), store);
+    EXPECT_TRUE(found.has_value()) << name;
+    if (!found) return 0;
+    const auto& held = std::get<NameLink>(*found);
+    return held.link != 0 ? held.link : held.ino;
+  }
+};
+
+// renumber_names: a further name drawn under a number a file was given where it was not yet seen (a
+// node restored from a backup). Both stand, whichever head is primary; the name moves, under the
+// same prefix, and its file keeps both its names.
+TEST_F(MergedMergeLinkTest, AFileAndAFurtherNameBornUnderOneNumberBothStand) {
+  const Attr t = make(base, 1, root_ino, "t", regular());
+  Branch a = base, b = base;
+  draws.line_up({700});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  restore(2);
+  draws.line_up({700});
+  const Ino drawn = link(b, 2, t.ino, root_ino, "n");
+  ASSERT_EQ(drawn, f.ino);
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(everything(m), everything(merged(merge(b, a))));
+  EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"f", "n", "t"}));
+  EXPECT_EQ(find(m, root_ino, "f")->ino, f.ino);
+  ASSERT_TRUE(find(m, root_ino, "n"));
+  EXPECT_EQ(find(m, root_ino, "n")->ino, t.ino);
+  EXPECT_EQ(find(m, root_ino, "n")->nlink, 2u);
+  const Ino moved = number_of(m, root_ino, "n");
+  EXPECT_NE(moved, f.ino);
+  EXPECT_EQ(ino_prefix(moved), ino_prefix(f.ino));
+  EXPECT_EQ(record(m, t.ino).links, 1u);
+  EXPECT_EQ(record(m, root_ino).entries, 3u);
+  counts_agree(m);
+}
+
+// renumber_names: two further names drawn under one number, the later where the earlier was not yet
+// seen. Both stand, whichever head is primary; the later born moves.
+TEST_F(MergedMergeLinkTest, TwoFurtherNamesBornUnderOneNumberBothStand) {
+  const Attr t = make(base, 1, root_ino, "t", regular());
+  const Attr u = make(base, 1, root_ino, "u", regular());
+  Branch a = base, b = base;
+  draws.line_up({710});
+  const Ino p = link(a, 2, t.ino, root_ino, "p");
+  restore(2);
+  draws.line_up({710});
+  const Ino q = link(b, 2, u.ino, root_ino, "q");
+  ASSERT_EQ(p, q);
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(everything(m), everything(merged(merge(b, a))));
+  EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"p", "q", "t", "u"}));
+  EXPECT_EQ(find(m, root_ino, "p")->ino, t.ino);
+  EXPECT_EQ(find(m, root_ino, "q")->ino, u.ino);
+  EXPECT_EQ(number_of(m, root_ino, "p"), p);
+  EXPECT_NE(number_of(m, root_ino, "q"), q);
+  EXPECT_EQ(record(m, t.ino).links, 1u);
+  EXPECT_EQ(record(m, u.ino).links, 1u);
+  counts_agree(m);
+}
+
+// follow: a file moved to a new number takes its further names with it; none is left naming the
+// number it left, which the other file keeps.
+TEST_F(MergedMergeLinkTest, AMovedFilesFurtherNamesFollowIt) {
+  const Attr d = make(base, 1, root_ino, "d", directory());
+  Branch a = base, b = base;
+  draws.line_up({720});
+  const Attr f = make(a, 2, root_ino, "f", regular());
+  restore(2);
+  draws.line_up({720, 721});
+  const Attr g = make(b, 2, root_ino, "g", regular());
+  link(b, 2, g.ino, d.ino, "g2");
+  ASSERT_EQ(f.ino, g.ino);
+  const Branch m = merged(merge(a, b));
+  EXPECT_EQ(everything(m), everything(merged(merge(b, a))));
+  const auto moved = find(m, root_ino, "g");
+  const auto named = find(m, d.ino, "g2");
+  ASSERT_TRUE(moved && named);
+  EXPECT_NE(moved->ino, f.ino);
+  EXPECT_EQ(named->ino, moved->ino);
+  EXPECT_EQ(moved->nlink, 2u);
+  EXPECT_EQ(find(m, root_ino, "f")->nlink, 1u);
+  EXPECT_EQ(record(m, moved->ino).links, 1u);
+  EXPECT_EQ(record(m, f.ino).links, 0u);
+  counts_agree(m);
+}
+
+// recount and readdir: names given and taken on both sides leave each file's count of names and
+// each directory's entries as the merged listing has them, and readdir lists each name once.
+TEST_F(MergedMergeLinkTest, CountsAndListingsAgreeAfterNamesChangeOnBothSides) {
+  const Attr d = make(base, 1, root_ino, "d", directory());
+  const Attr t = make(base, 1, root_ino, "t", regular());
+  link(base, 1, t.ino, d.ino, "t1");
+  Branch a = base, b = base;
+  link(a, 2, t.ino, d.ino, "t2");
+  on(a, 2, [&](Edit& e) { return e.unlink(d.ino, "t1", owner).error; });
+  link(b, 3, t.ino, root_ino, "t3");
+  on(b, 3, [&](Edit& e) { return e.rename(root_ino, "t", d.ino, "t4", RenameFlag::none, owner).error; });
+  for (const bool b_primary : {false, true}) {
+    const Branch m = merged(b_primary ? merge(b, a) : merge(a, b));
+    EXPECT_EQ(names(m, root_ino), (std::vector<std::string>{"d", "t3"})) << b_primary;
+    EXPECT_EQ(names(m, d.ino), (std::vector<std::string>{"t2", "t4"})) << b_primary;
+    EXPECT_EQ(record(m, t.ino).links, 2u) << b_primary;
+    EXPECT_EQ(attr(m, t.ino).nlink, 3u) << b_primary;
+    EXPECT_EQ(record(m, root_ino).entries, 2u) << b_primary;
+    EXPECT_EQ(record(m, d.ino).entries, 2u) << b_primary;
+    counts_agree(m);
+  }
+}
+
 // ---- Keyed files (decisions 40, 41) -------------------------------------------
 
 class MergedMergeKeyedTest : public MergedMergeTest {

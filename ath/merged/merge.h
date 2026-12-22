@@ -19,6 +19,13 @@
 //     that has seen the other's change, else the later stamp (decision 21). Two content changes
 //     that did not see each other keep the earlier as a content conflict (M.7). A file renamed on
 //     one side and changed on the other ends under its new name with its new content (M.9).
+// A file's further names (M.14, decision 66) settle as files do, name by name: one only one side
+// holds stays unless the other saw it and took it away; one both hold takes its place from the side
+// whose change stands. A name standing for a file the merge would remove brings the file back,
+// without the first name its remover saw. A record left unnamed yields to a rename it did not see.
+// A file or name drawn under a number the other side gave another (a node restored from a backup)
+// moves to a number derived from its own and its birth, and a moved file's names follow it
+// (decision 51).
 // Then the namespace is made whole again:
 //   - a directory removed on one side while a file was added beneath it on the other comes back,
 //     from the side that kept it (M.10);
@@ -27,9 +34,11 @@
 //   - two files for one name: a directory holding entries keeps it, else the later name stamp; a
 //     file or empty directory that gives way leaves the namespace and is kept whole as a name
 //     conflict (M.7, M.11). A directory holding entries that gives way to another is renamed
-//     beside it, "<name>.conflict-<inode in hex>", so nothing beneath it is lost (M.11b);
+//     beside it, "<name>.conflict-<inode in hex>", so nothing beneath it is lost (M.11b). A name
+//     of a file holding others gives way alone: the file stays under its other names, and the name
+//     is kept as a name conflict. Two names of one file at one place are one;
 //   - every directory whose entries changed is recounted, and takes the later of the two sides'
-//     times.
+//     times; every file whose names changed is recounted, and one left with none is removed.
 // A merge that would lose a directory rather than keep it is refused (M.11b): the result carries the
 // reason, and Dagda sets the head aside.
 //

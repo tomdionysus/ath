@@ -20,6 +20,10 @@
 //   the conflict's key, ordered by end;
 // - decision 45: the volume's record is one entry under 'v', holding the extent size, a power of two
 //   within its bounds, in a layout of its own version, and names no piece;
+// - decision 66 (M.14): a file's further name is an entry under a number of its own, naming the file
+//   and holding its place and stamps; a name entry names the file and the further name's number; a
+//   record holds its count of further names, and is unnamed (parent 0) only while some stand, a
+//   directory never having one;
 // - M.13: a record names every piece its extents point at, inline or in a child sequence, and a
 //   conflict names its alternative's;
 // - every reader refuses what it does not understand, a form it takes reads back to its own bytes,
@@ -853,6 +857,123 @@ TEST(MergedFormatExtentTest, FlatItemsCarryEntriesAndKeyedRecords) {
     EXPECT_EQ(read_flat_item(in), item);
     in.finish();
   }
+}
+
+// ---- Further names (M.14, decision 66) ------------------------------------------
+
+LinkEntry further(Ino ino, Ino parent, const std::string& name) {
+  LinkEntry out;
+  out.ino = ino;
+  out.file_born = stamp(9, 1, 1);
+  out.parent = parent;
+  out.name = name;
+  out.name_stamp = stamp(20, 2, 4);
+  out.born = stamp(19, 2, 3);
+  return out;
+}
+
+TEST(MergedFormatLinkTest, AFurtherNameIsAnEntryUnderItsOwnNumber) {
+  const Ino number = make_ino(1, 77);
+  EXPECT_EQ(link_key(5), std::string("h\0\0\0\0\0\0\0\5", 9));
+  EXPECT_EQ(link_of_key(link_key(number)), number);
+  EXPECT_EQ(link_key(number).rfind(links_prefix(), 0), 0u);
+  EXPECT_FALSE(link_of_key(file_key(number)).has_value());
+  EXPECT_FALSE(valid_key(link_key(0)));
+  EXPECT_FALSE(valid_key(links_prefix()));
+  const auto link = further(make_ino(1, 5), meta::root_ino, "b");
+  EXPECT_FALSE(link_fault(link).has_value());
+  EXPECT_TRUE(valid_entry(link_key(number), link));
+  // Its number is no file's, its own file's least of all; it holds only its own value.
+  EXPECT_FALSE(valid_entry(link_key(link.ino), link));
+  EXPECT_FALSE(valid_entry(link_key(number), file(make_ino(1, 5), "b", 0)));
+  EXPECT_FALSE(valid_entry(file_key(number), link));
+  auto bad = link;
+  bad.ino = 0;
+  EXPECT_TRUE(link_fault(bad).has_value());
+  bad = link;
+  bad.parent = 0;
+  EXPECT_TRUE(link_fault(bad).has_value());
+  bad = link;
+  bad.parent = bad.ino;
+  EXPECT_TRUE(link_fault(bad).has_value());
+  for (const std::string& name :
+       {std::string(), std::string("."), std::string(".."), std::string("a/b"), std::string(1, '\0'), std::string(meta::name_max + 1, 'n')}) {
+    bad = link;
+    bad.name = name;
+    EXPECT_TRUE(link_fault(bad).has_value()) << name.size();
+    EXPECT_FALSE(valid_entry(link_key(number), bad));
+  }
+  // A name entry names the file and, for a further name, the name's number.
+  EXPECT_TRUE(valid_entry(name_key(1, "b"), NameLink{link.ino, number}));
+  EXPECT_FALSE(valid_entry(name_key(1, "b"), NameLink{link.ino, link.ino}));
+  // Listed under the name's number, as a file is under its own.
+  EXPECT_TRUE(valid_entry(listing_key(1, number), Listed{}));
+}
+
+TEST(MergedFormatLinkTest, AFileIsUnnamedOnlyWhileFurtherNamesStand) {
+  auto f = file(make_ino(1, 1), "a", 0);
+  f.links = 2;
+  EXPECT_FALSE(record_fault(f).has_value());
+  f.parent = 0;
+  f.name.clear();
+  EXPECT_FALSE(record_fault(f).has_value());
+  f.links = 0;
+  EXPECT_TRUE(record_fault(f).has_value());
+  f.links = 1;
+  f.name = "a";
+  EXPECT_TRUE(record_fault(f).has_value());
+  // A directory has one name.
+  auto d = file(make_ino(1, 2), "d", 0);
+  d.type = meta::Type::directory;
+  EXPECT_FALSE(record_fault(d).has_value());
+  d.links = 1;
+  EXPECT_TRUE(record_fault(d).has_value());
+}
+
+TEST_F(MergedFormatTest, AFurtherNameRoundTripsInEveryForm) {
+  const auto link = further(make_ino(1, 5), make_ino(1, 9), "b");
+  const NameLink named{make_ino(1, 5), make_ino(1, 77)};
+  auto unnamed = file(make_ino(1, 5), "a", 2);
+  unnamed.parent = 0;
+  unnamed.name.clear();
+  unnamed.links = 0xffffffff;
+  for (const Item& item : {Item(link), Item(named), Item(NameLink{make_ino(1, 5)}), Item(unnamed)}) {
+    EXPECT_EQ(round_trip(item), item);
+    Writer out;
+    write_flat_item(out, item);
+    const Bytes bytes = out.take();
+    Reader in(bytes);
+    EXPECT_EQ(read_flat_item(in), item);
+    in.finish();
+  }
+  HeadDelta delta;
+  delta.upsert[link_key(make_ino(1, 77))] = link;
+  delta.upsert[name_key(make_ino(1, 9), "b")] = named;
+  EXPECT_EQ(decode_delta(encode_delta(delta)).upsert, delta.upsert);
+  EXPECT_TRUE(references(link).data.empty());
+  // Nothing a reader would refuse is written.
+  TreeChildWriter writer(store, form, values);
+  Writer refused;
+  auto bad = link;
+  bad.parent = 0;
+  EXPECT_THROW(values.encode(refused, bad, writer), std::invalid_argument);
+  EXPECT_THROW(values.encode(refused, NameLink{5, 5}, writer), std::invalid_argument);
+  // Every cut of the entry is refused, by the reader and the shape alike.
+  Writer out;
+  values.encode(out, link, writer);
+  const Bytes good = out.take();
+  const TreeChildReader children(store, form);
+  for (size_t cut = 0; cut < good.size(); ++cut) {
+    Reader in(std::span<const uint8_t>(good).first(cut));
+    EXPECT_THROW((void)values.decode(in, children, true), DecodeError) << cut;
+    Reader shaped(std::span<const uint8_t>(good).first(cut));
+    EXPECT_THROW((void)values.shape(shaped), DecodeError) << cut;
+  }
+  // A further name of inode 0, read: the file's number follows the tag.
+  Bytes zero = good;
+  for (size_t i = 1; i < 9; ++i) zero[i] = 0;
+  Reader zero_in(zero);
+  EXPECT_THROW((void)values.decode(zero_in, children, true), DecodeError);
 }
 
 // ---- The volume's record (decision 45) ------------------------------------------

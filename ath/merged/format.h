@@ -18,9 +18,16 @@
 // L.3). A conflict (M.7, M.11, M.11a) is a record of its own under the subject's inode, holding the
 // alternative kept aside whole, so its pieces stay alive while it does (M.13).
 //
+// A file's first name is in its record. Each further name (M.14, decision 66) is an entry of its own
+// under a number drawn as a file's is, from the same space, so no file takes it: the entry names the
+// file and holds the name's place and stamps, and the name's number is its key in the listing in
+// place of the file's, so two names of one file in one directory list apart. A file whose first
+// name went while others stand is unnamed: parent 0 and no name.
+//
 //   'f' ino                  a file's record
 //   'n' parent name          the inode named
-//   'l' parent ino           nothing: the file is listed in the directory
+//   'l' parent ino           nothing: the file, or the further name of that number, is listed
+//   'h' number               a further name of a file (decision 66)
 //   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
 //   'e' ino end              one extent of a keyed file (decision 40), by its end offset
 //   'y' ino kind dot end     one extent of a conflict's keyed alternative (decision 43)
@@ -138,7 +145,8 @@ inline meta::Generation generation_of(const Stamp& born) noexcept {
   return h == 0 ? 1 : h;
 }
 
-// One file, keyed by its inode number. The root has parent 0 and no name.
+// One file, keyed by its inode number. The root has parent 0 and no name, as has a file whose first
+// name went while further names stand.
 struct FileRecord {
   Ino ino = 0;
   meta::Type type = meta::Type::regular;
@@ -155,6 +163,9 @@ struct FileRecord {
   // them; a merge recounts them from what it changed.
   uint32_t subdirs = 0;
   uint64_t entries = 0;
+  // How many further names the file has (decision 66): 'h' entries naming it. An edit keeps it; a
+  // merge recounts it from what it changed. Zero on a directory, which has one name.
+  uint32_t links = 0;
 
   // The stamp of the change that made the file (decision 51); it never changes.
   Stamp born;
@@ -181,11 +192,29 @@ struct FileRecord {
   bool operator==(const FileRecord&) const = default;
 };
 
-// The name entry's value: the file a (parent, name) names.
+// The name entry's value: the file a (parent, name) names, and the further name's number when it is
+// one, 0 when it is the file's first name.
 struct NameLink {
   Ino ino = 0;
+  Ino link = 0;
   bool operator==(const NameLink&) const = default;
 };
+
+// A file's further name (M.14, decision 66), under 'h' and its number: the file it names and that
+// file's birth (so a merge that moves the file moves the names of that file alone), the name's place
+// and the stamp of the change that gave it, and the stamp of the change that made it.
+struct LinkEntry {
+  Ino ino = 0;
+  Stamp file_born;
+  Ino parent = 0;
+  std::string name;
+  Stamp name_stamp;
+  Stamp born;
+
+  bool operator==(const LinkEntry&) const = default;
+};
+// Why a further name cannot be stored, or nothing when it can.
+std::optional<std::string> link_fault(const LinkEntry& link);
 
 // The listing entry's value: nothing, the key says it.
 struct Listed {
@@ -249,7 +278,7 @@ inline constexpr uint64_t volume_extent_max = 64 * 1024 * 1024;
 std::optional<std::string> volume_fault(const Volume& volume);
 
 // What a tree entry holds; the key's first byte says which.
-using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry>;
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry, LinkEntry>;
 
 // The keys.
 std::string file_key(Ino ino);
@@ -258,6 +287,11 @@ std::string name_key(Ino parent, const std::string& name);
 std::string name_prefix(Ino parent);
 std::string listing_key(Ino parent, Ino ino);
 std::string listing_prefix(Ino parent);
+// A further name's entry, by its number; the number such a key names, nothing for another key; and
+// the prefix every further name's key starts with.
+std::string link_key(Ino number);
+std::optional<Ino> link_of_key(std::string_view key);
+std::string links_prefix();
 // A conflict's key: under the alternative's inode, by kind and the alternative's dot for that kind
 // (the content stamp's for content, the name stamp's otherwise), so one pair is one conflict
 // however many heads carry it (M.7).
@@ -312,7 +346,7 @@ std::string volume_key();
 std::optional<Ino> listed_ino(std::string_view key);
 // The longest key: a conflict's attribute's.
 inline constexpr size_t key_max_bytes = 1 + 8 + 1 + 16 + 8 + meta::xattr_name_max;
-// Whether `key` is one of the nine forms above, and `item` the value that form holds, agreeing
+// Whether `key` is one of the ten forms above, and `item` the value that form holds, agreeing
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);

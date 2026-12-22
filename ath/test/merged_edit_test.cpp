@@ -8,7 +8,10 @@
 // The merged engine's change (ath/merged/edit.h, ath/merged/mutation.h), against
 // docs/operations.md and decisions 21, 29 and 30:
 // - K.1 to K.10, R.1 to R.9, T.1 to T.5, X.1 to X.5, D.5, D.9, L.1 to L.3 as the merged engine
-//   decides them: a file has one name, link gives not_permitted and a file's nlink is 1 (M.14);
+//   decides them: a directory has one name and link to one gives not_permitted; a file's further
+//   name is an entry under a number drawn as a file's is, listed and paged under it, and its
+//   nlink counts its names; unlink and rename take one name, the first leaving the record
+//   unnamed while others stand, and the file goes with its last (M.14, M.18, decision 66);
 //   atime is mtime (M.19); a directory's nlink is 2 and its subdirectories, its size its entries;
 // - a refused operation changes nothing;
 // - a file is numbered by the node's prefix and a drawn counter, drawn again past a number held, 0
@@ -347,13 +350,194 @@ TEST_F(MergedEditTest, LookupFindsByName) {
   EXPECT_EQ(edit().getattr(make_ino(1, 50)).error, Error::stale);
 }
 
-TEST_F(MergedEditTest, LinkIsNotPermitted) {
+TEST_F(MergedEditTest, LinkRefusesWhatK7Refuses) {
   const Attr f = make(root_ino, "f", regular());
-  // M.14: a file has one name.
-  EXPECT_EQ(edit().link(f.ino, root_ino, "g", owner).error, Error::not_permitted);
-  EXPECT_EQ(edit().link(make_ino(1, 50), root_ino, "g", owner).error, Error::stale);
-  EXPECT_EQ(edit().link(f.ino, f.ino, "g", owner).error, Error::not_directory);
+  const Attr d = make(root_ino, "d", directory());
+  const auto refused = [&](Error expected, Ino ino, Ino parent, const std::string& name) {
+    Edit change = edit();
+    EXPECT_EQ(change.link(ino, parent, name, owner).error, expected) << name;
+    EXPECT_TRUE(change.changes().empty()) << name;
+  };
+  // M.14: a directory has one name.
+  refused(Error::not_permitted, d.ino, root_ino, "g");
+  refused(Error::stale, make_ino(1, 50), root_ino, "g");
+  refused(Error::not_directory, f.ino, f.ino, "g");
+  refused(Error::exists, f.ino, root_ino, "d");
+  refused(Error::exists, f.ino, root_ino, "f");
+  refused(Error::invalid, f.ino, root_ino, "..");
+  EXPECT_EQ(Edit(tree, root, store, stamp(5000, 1, 900), 1, nullptr).link(f.ino, root_ino, "g", owner).error, Error::read_only);
   EXPECT_EQ(attr(f.ino).nlink, 1u);
+  // K.7: no more names than the volume's link limit.
+  ASSERT_TRUE(run([](Edit& e) { return e.found_volume(Volume{1 << 20, meta::Limits{255, 4095, 65536, 8}}); }).ok());
+  for (int i = 1; i < 8; ++i) ASSERT_TRUE(run([&](Edit& e) { return e.link(f.ino, d.ino, "l" + std::to_string(i), owner); }).ok()) << i;
+  EXPECT_EQ(attr(f.ino).nlink, 8u);
+  refused(Error::too_many_links, f.ino, d.ino, "l8");
+}
+
+TEST_F(MergedEditTest, LinkGivesAFurtherNameUnderANumberOfItsOwn) {  // K.7, M.14, M.18, decision 66
+  draws.line_up({10, 20, 30});
+  const Attr f = make(root_ino, "f", regular());
+  const Attr d = make(root_ino, "d", directory());
+  const FileRecord before = record(f.ino);
+  const auto linked = run([&](Edit& e) { return e.link(f.ino, d.ino, "g", owner); });
+  ASSERT_TRUE(linked.ok()) << meta::error_name(linked.error);
+  EXPECT_EQ(linked.value.ino, f.ino);
+  EXPECT_EQ(linked.value.nlink, 2u);
+  EXPECT_EQ(attr(f.ino).nlink, 2u);
+  EXPECT_EQ(edit().lookup(d.ino, "g").value.ino, f.ino);
+  EXPECT_EQ(edit().lookup(root_ino, "f").value.ino, f.ino);
+  // The name holds the number drawn for it, and is listed under it.
+  const Ino number = make_ino(1, 30);
+  const auto held = tree.lookup(*root, name_key(d.ino, "g"), store);
+  ASSERT_TRUE(held.has_value());
+  EXPECT_EQ(std::get<NameLink>(*held), (NameLink{f.ino, number}));
+  const auto entry = tree.lookup(*root, link_key(number), store);
+  ASSERT_TRUE(entry.has_value());
+  const auto& link = std::get<LinkEntry>(*entry);
+  EXPECT_EQ(link.ino, f.ino);
+  EXPECT_EQ(link.file_born, before.born);
+  EXPECT_EQ(link.parent, d.ino);
+  EXPECT_EQ(link.name, "g");
+  EXPECT_GT(link.born, before.born);
+  EXPECT_EQ(link.name_stamp, link.born);
+  EXPECT_TRUE(has(listing_key(d.ino, number)));
+  EXPECT_FALSE(has(listing_key(d.ino, f.ino)));
+  // The record keeps its first name and counts the further one; only its ctime moves.
+  const FileRecord after = record(f.ino);
+  EXPECT_EQ(after.links, 1u);
+  EXPECT_EQ(after.parent, root_ino);
+  EXPECT_EQ(after.name, "f");
+  EXPECT_EQ(after.name_stamp, before.name_stamp);
+  EXPECT_EQ(after.content_stamp, before.content_stamp);
+  EXPECT_GT(after.ctime, before.ctime);
+  EXPECT_EQ(attr(d.ino).size, 1u);
+  EXPECT_EQ(attr(d.ino).nlink, 2u);
+  // Readdir gives the name, the file's attributes and the name's number as its cookie (L.1).
+  const auto page = edit().readdir(d.ino, 2, 10);
+  ASSERT_EQ(page.value.entries.size(), 1u);
+  EXPECT_EQ(page.value.entries[0].name, "g");
+  EXPECT_EQ(page.value.entries[0].attr.ino, f.ino);
+  EXPECT_EQ(page.value.entries[0].attr.nlink, 2u);
+  EXPECT_EQ(page.value.entries[0].cookie, number + 2);
+  // M.18: a make draws past a number a name holds.
+  draws.line_up({30, 40});
+  EXPECT_EQ(make(root_ino, "h", regular()).ino, make_ino(1, 40));
+  // A symlink takes further names as a file does.
+  const Attr s = make(root_ino, "s", NewNode{Type::symlink, 0, 0, "t"});
+  EXPECT_TRUE(run([&](Edit& e) { return e.link(s.ino, d.ino, "s", owner); }).ok());
+  EXPECT_EQ(attr(s.ino).nlink, 2u);
+}
+
+TEST_F(MergedEditTest, UnlinkTakesOneNameAndTheFileWithItsLast) {  // K.8, K.9, decision 66
+  const Attr f = make(root_ino, "f", regular());
+  const Attr d = make(root_ino, "d", directory());
+  ASSERT_TRUE(run([&](Edit& e) { return e.link(f.ino, root_ino, "g", owner); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.link(f.ino, d.ino, "h", owner); }).ok());
+  const Ino g_number = std::get<NameLink>(*tree.lookup(*root, name_key(root_ino, "g"), store)).link;
+  ASSERT_EQ(attr(f.ino).nlink, 3u);
+
+  // A further name goes alone.
+  ASSERT_TRUE(run([&](Edit& e) { return e.unlink(root_ino, "g", owner); }).ok());
+  EXPECT_FALSE(has(name_key(root_ino, "g")));
+  EXPECT_FALSE(has(link_key(g_number)));
+  EXPECT_FALSE(has(listing_key(root_ino, g_number)));
+  EXPECT_EQ(attr(f.ino).nlink, 2u);
+  EXPECT_EQ(record(f.ino).links, 1u);
+  EXPECT_TRUE(removed.empty());
+
+  // The first name goes while another stands: the record is left unnamed.
+  const Stamp named = record(f.ino).name_stamp;
+  ASSERT_TRUE(run([&](Edit& e) { return e.unlink(root_ino, "f", owner); }).ok());
+  const FileRecord unnamed = record(f.ino);
+  EXPECT_EQ(unnamed.parent, 0u);
+  EXPECT_TRUE(unnamed.name.empty());
+  EXPECT_GT(unnamed.name_stamp, named);
+  EXPECT_FALSE(has(name_key(root_ino, "f")));
+  EXPECT_FALSE(has(listing_key(root_ino, f.ino)));
+  EXPECT_EQ(attr(f.ino).nlink, 1u);
+  EXPECT_EQ(edit().lookup(d.ino, "h").value.ino, f.ino);
+  EXPECT_EQ(names(root_ino), (std::vector<std::string>{".", "..", "d"}));
+  EXPECT_EQ(attr(root_ino).size, 1u);
+  EXPECT_TRUE(removed.empty());
+
+  // The last name takes the file.
+  ASSERT_TRUE(run([&](Edit& e) { return e.unlink(d.ino, "h", owner); }).ok());
+  EXPECT_FALSE(has(file_key(f.ino)));
+  EXPECT_FALSE(has(name_key(d.ino, "h")));
+  EXPECT_EQ(edit().getattr(f.ino).error, Error::stale);
+  EXPECT_EQ(names(d.ino), (std::vector<std::string>{".", ".."}));
+  ASSERT_EQ(removed.size(), 1u);
+  EXPECT_EQ(removed[0].ino, f.ino);
+}
+
+TEST_F(MergedEditTest, RenameMovesOneNameAndReplacesOneName) {  // R.1, R.2, decision 66
+  const Attr f = make(root_ino, "f", regular());
+  const Attr d = make(root_ino, "d", directory());
+  ASSERT_TRUE(run([&](Edit& e) { return e.link(f.ino, root_ino, "g", owner); }).ok());
+  const Ino number = std::get<NameLink>(*tree.lookup(*root, name_key(root_ino, "g"), store)).link;
+  const FileRecord before = record(f.ino);
+
+  // A further name moves under its own number; the record's name and stamp stay.
+  ASSERT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "g", d.ino, "k", RenameFlag::none, owner); }).ok());
+  EXPECT_EQ(edit().lookup(d.ino, "k").value.ino, f.ino);
+  EXPECT_EQ(edit().lookup(root_ino, "g").error, Error::no_entry);
+  const auto link = std::get<LinkEntry>(*tree.lookup(*root, link_key(number), store));
+  EXPECT_EQ(link.parent, d.ino);
+  EXPECT_EQ(link.name, "k");
+  EXPECT_GT(link.name_stamp, link.born);
+  EXPECT_TRUE(has(listing_key(d.ino, number)));
+  EXPECT_FALSE(has(listing_key(root_ino, number)));
+  EXPECT_EQ(record(f.ino).name, "f");
+  EXPECT_EQ(record(f.ino).name_stamp, before.name_stamp);
+  EXPECT_EQ(attr(f.ino).nlink, 2u);
+
+  // R.2: two names of one file: nothing is done, and both stay.
+  Edit same = edit();
+  EXPECT_TRUE(same.rename(root_ino, "f", d.ino, "k", RenameFlag::none, owner).ok());
+  EXPECT_TRUE(same.changes().empty());
+
+  // Replacing a name of a file that has others takes that name alone.
+  const Attr x = make(root_ino, "x", regular());
+  ASSERT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "x", root_ino, "f", RenameFlag::none, owner); }).ok());
+  EXPECT_EQ(edit().lookup(root_ino, "f").value.ino, x.ino);
+  EXPECT_TRUE(removed.empty());
+  EXPECT_EQ(record(f.ino).parent, 0u);
+  EXPECT_EQ(attr(f.ino).nlink, 1u);
+  EXPECT_EQ(edit().lookup(d.ino, "k").value.ino, f.ino);
+  EXPECT_EQ(attr(root_ino).size, 2u);
+
+  // And replacing its last name takes the file.
+  ASSERT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", d.ino, "k", RenameFlag::none, owner); }).ok());
+  EXPECT_FALSE(has(file_key(f.ino)));
+  EXPECT_FALSE(has(link_key(number)));
+  EXPECT_FALSE(has(listing_key(d.ino, number)));
+  EXPECT_TRUE(has(listing_key(d.ino, x.ino)));
+  ASSERT_EQ(removed.size(), 1u);
+  EXPECT_EQ(removed[0].ino, f.ino);
+  EXPECT_EQ(attr(x.ino).nlink, 1u);
+}
+
+TEST_F(MergedEditTest, ExchangeSwapsAFurtherNameWithAnother) {  // R.1, decision 66
+  const Attr f = make(root_ino, "f", regular());
+  const Attr a = make(root_ino, "a", directory());
+  const Attr e_file = make(a.ino, "e", regular());
+  ASSERT_TRUE(run([&](Edit& e) { return e.link(f.ino, root_ino, "g", owner); }).ok());
+  const Ino number = std::get<NameLink>(*tree.lookup(*root, name_key(root_ino, "g"), store)).link;
+  ASSERT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "g", a.ino, "e", RenameFlag::exchange, owner); }).ok());
+  EXPECT_EQ(edit().lookup(root_ino, "g").value.ino, e_file.ino);
+  EXPECT_EQ(edit().lookup(a.ino, "e").value.ino, f.ino);
+  const auto link = std::get<LinkEntry>(*tree.lookup(*root, link_key(number), store));
+  EXPECT_EQ(link.parent, a.ino);
+  EXPECT_EQ(link.name, "e");
+  EXPECT_EQ(record(e_file.ino).parent, root_ino);
+  EXPECT_EQ(record(e_file.ino).name, "g");
+  EXPECT_EQ(record(f.ino).name, "f");
+  EXPECT_TRUE(has(listing_key(a.ino, number)));
+  EXPECT_TRUE(has(listing_key(root_ino, e_file.ino)));
+  EXPECT_FALSE(has(listing_key(root_ino, number)));
+  EXPECT_FALSE(has(listing_key(a.ino, e_file.ino)));
+  EXPECT_EQ(attr(root_ino).size, 3u);
+  EXPECT_EQ(attr(a.ino).size, 1u);
 }
 
 TEST_F(MergedEditTest, UnlinkTakesEverythingOfTheFile) {

@@ -16,7 +16,10 @@
 // in-memory namespace.
 //
 // What the merged engine decides differently from the agreed one (Part 3):
-//   - a file has one name: link is refused with not_permitted and a file's nlink is 1 (M.14);
+//   - a directory has one name, and link to one is refused with not_permitted; a file's further
+//     names are entries of their own, each under a number drawn as a file's is, and its first name
+//     is its record's, which is left unnamed when that name goes while others stand (M.14,
+//     decision 66);
 //   - atime is mtime (M.19);
 //   - "fails if it exists" is decided on the tree this node has (M.15);
 //   - a held file whose name went is the engine's, kept in memory (K.9): removed() hands it over.
@@ -78,13 +81,15 @@ class Edit {
 
   meta::Reply<meta::Attr> getattr(meta::InodeRef ino) const;
   meta::Reply<meta::Attr> lookup(meta::InodeRef parent, const std::string& name) const;
-  // A listing's cookie is the entry's inode number and 2, so it survives any change to the
-  // directory but the entry's own removal (L.1 to L.3).
+  // A listing's cookie is the entry's number and 2: the file's for its first name, the name's own
+  // for a further one (M.18). It survives any change to the directory but the entry's own removal
+  // (L.1 to L.3).
   meta::Reply<meta::DirPage> readdir(meta::InodeRef dir, uint64_t after, size_t max) const;
   meta::Reply<std::string> readlink(meta::InodeRef ino) const;
 
   // read_only on a node with no prefix (prefix 0) or no draw: it numbers no file. no_space when
-  // every draw finds its number held.
+  // every draw finds its number held. link draws its name's number the same way, and refuses a
+  // directory with not_permitted and a name past the volume's link limit with too_many_links.
   meta::Reply<meta::Attr> make(meta::InodeRef parent, const std::string& name, const meta::NewNode& node, const meta::Caller& caller);
   meta::Reply<meta::Attr> link(meta::InodeRef ino, meta::InodeRef parent, const std::string& name, const meta::Caller& caller);
   meta::Reply<> unlink(meta::InodeRef parent, const std::string& name, const meta::Caller& caller);
@@ -126,6 +131,13 @@ class Edit {
   // The file under the ref's number, none when it holds none or another generation's (decision 52).
   std::optional<FileRecord> record(meta::InodeRef ref) const;
   std::optional<meta::Ino> named(meta::Ino parent, const std::string& name) const;
+  // The name's entry: the file it names and, for a further name, the name's number.
+  std::optional<NameLink> name_entry(meta::Ino parent, const std::string& name) const;
+  // The further name under `number`, none when the number holds none.
+  std::optional<LinkEntry> further(meta::Ino number) const;
+  // A number under the prefix that no file, content and further name holds (decisions 50 and 64,
+  // M.18): none, the edit then full, when every draw finds its number held.
+  std::optional<meta::Ino> draw_number();
   // Every key under `prefix` now present.
   std::vector<std::string> keys_with_prefix(const std::string& prefix) const;
   // Whether any key under `prefix` is now present, stopping at the first.
@@ -149,6 +161,13 @@ class Edit {
   // Takes a file out of the tree: its record, name, listing and conflicts. A keyed file's extent
   // entries stay, for collection (decision 41).
   void remove_file(const FileRecord& record);
+  // Takes one of the file's names, `at`, at (parent, name), out of the tree: a further name's entry,
+  // or the first name, leaving the record unnamed while further names stand; the file goes with its
+  // last name. The parent's counts are the caller's.
+  void drop_name(FileRecord file, const NameLink& at, meta::Ino parent, const std::string& name);
+  // Sets the place of the file's name `link` (0 for its first) to (parent, name), with the edit's
+  // stamp; the name and listing entries are the caller's, and so is putting the record.
+  void place_name(FileRecord& file, meta::Ino link, meta::Ino parent, const std::string& name);
 
   // A keyed file's entries ending at or after `from` and starting at or before `to`: the extents
   // over [from, to) and the neighbour touching either end, the change set's over the tree's. One

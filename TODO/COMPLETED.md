@@ -2,6 +2,28 @@
 
 The record, newest first, with the gate counts.
 
+## Hard links on the merged engine (M.14, 2026-12-22)
+
+Decisions 62 and 66. Red first: on HEAD's edit, the 5 new edit tests failed and the rest passed (350). Each of
+the 11 new merge and convergence tests was shown red by a mutant of merge.cpp with one handling taken out, ten in
+all: unseen names stay, a brought-back file stays unnamed, an unnamed record yields, one file's names at one
+place are one, a further name gives way alone, a first name gives way alone, names take part in clashes, names
+renumber, a moved file's names follow, the links recount. Green on jupiter, Dannan 0.14.2 and Dagda 0.8.5:
+`check` clean, `release` 366 of 366 (18 new; LinkIsNotPermitted rewritten as LinkRefusesWhatK7Refuses).
+
+- A file's record keeps its first name; each further name is a `LinkEntry` under `'h'` and a number drawn from the
+  files' space, which is its listing key and readdir cookie. A name entry says which (`NameLink.link`, 0 for the
+  first). `FileRecord.links` counts the further names; nlink is the named first plus links. A record left unnamed
+  (its first name unlinked while others stand) is valid only while it has further names.
+- The edit gives link, unlink, rename and exchange by name entry: unlinking the first name of a file with others
+  leaves it unnamed; its last name takes the file.
+- The merge settles further names one by one as files: one side's unseen name stays, a name both hold takes the
+  standing side's place, a name standing for a removed file brings it back unnamed. An unnamed record yields to a
+  rename it did not see. Names renumber where a file or another name holds their number, and follow a moved file.
+  A name of a file holding others gives way alone, kept as a name conflict; two names of one file at one place
+  are one. Every file whose names changed is recounted; one left with none is removed.
+- `MergedConvergenceTest`'s whole-head check counts names; fixed a GCC maybe-uninitialized error in rename.
+
 ## Extended attributes as entries (M.27, 2026-12-22)
 
 Decision 65. Red first: with the leftover-entry check taken out of `Edit::make`'s draw, 1 failed of 348, the draw
