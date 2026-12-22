@@ -25,23 +25,9 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-In design: hard links (M.14, decision 62), nothing written yet. The shape being worked out (to become decision 66
-once `docs/operations.md` M.14 is rewritten):
-- The record keeps its first name (parent, name, name_stamp). Each further name is an entry 'h' ino number holding
-  a `LinkEntry{parent, name, name_stamp, born}`. Its number is drawn under the node's prefix and need only be
-  unique within its directory: the listing key 'l' parent number then gives a readdir cookie per name (a file
-  named twice in one directory has two cookies). Listed carries the file's number; NameLink carries the file and
-  the name's number (the file's own number for the record's name).
-- `FileRecord::links` counts further names, kept by edits and recounted by a merge from the entries;
-  nlink = (named ? 1 : 0) + links. Unlinking the record's own name while others remain leaves it unnamed
-  (parent 0, no name, not the root). The last name gone removes the file as now.
-- Merge: a link entry is a small record. Held on one side only, it stays when its birth or name stamp is unseen by
-  the other (as `settle` does for files), else it was removed. Held on both, its name is `pick`'s (M.9: concurrent
-  renames of one name, the later stands). Links join `resolve_clashes`, `recount` and `restore_parents` (M.10).
-  A link losing a clash leaves the namespace as a name conflict. `renumber` carries a moved file's 'h' entries.
-  A file removed on one side and linked unseen on the other comes back, holding that name.
-- Then libath and the mount's link op, the agreed engine's link (check it has one), and tests from POSIX's link
-  rules (L.*, the link table) and the merge cases above, each red first.
+In progress: hard links (M.14, decisions 62 and 66). `docs/operations.md` M.14, M.18 and the Files limit are
+rewritten; next the format (LinkEntry, NameLink's link, FileRecord's links), then the edit, then the merge, each
+red first.
 Next, in order: hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
@@ -533,3 +519,21 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     again past a number holding any content entry an unlinked file left (M.25), which also mends a latent fault:
     a file drawn onto such a number read the dead file's extents once keyed. Reason: the capability principle;
     separate letters keep the extent keys and their tests as they are.
+66. Hard links' form (M.14, 2026-12-22, within decision 62): the record keeps a file's first name; each further
+    name is an entry 'h' number holding a `LinkEntry{ino, file_born, parent, name, name_stamp, born}`, its number
+    drawn as a file's is (M.18), from the same space, so a make draws past numbers names hold and a name's number
+    is its listing key and readdir cookie ('l' parent number; readdir reads the name from the record or the
+    entry). `NameLink` gains the name's number (0 for the record's name); `FileRecord` gains `links`, the count of
+    further names, kept by edits and recounted by a merge; nlink is (named ? 1 : 0) + links. Unlinking the
+    record's name while other names stand leaves it unnamed (parent 0, not the root); a file left with no name is
+    removed. Merge: a name entry one side alone holds stays when its birth or name stamp is unseen by the other;
+    held by both, its place is `pick`'s; an unnamed record yields to a concurrent rename, as removal yields to an
+    unseen change (M.8); a name standing for a file gone brings it back (M.10's rule); names join recount,
+    restore_parents and resolve_clashes, where a name of a file holding others gives way alone, kept as a name
+    conflict, and two names of one file at one place are one. A renumbered file's name entries (matched by
+    file_born) follow it; two names under one number with different births, or a number a file and a name both
+    hold (a restored node), move the later born name, or the name, to a derived number. Reason: no per-file index
+    is needed (a name names its file, and the merge works on differences); directories keep one name, so cycles,
+    `..` and the directory counts stay as they are; one number space keeps listing cookies unique per directory
+    without reserving bits; unnamed rather than promoting a further name keeps a concurrent rename of that name
+    from leaving the file an extra name.

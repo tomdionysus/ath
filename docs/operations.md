@@ -25,7 +25,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | Extended attributes per file | none but the space (XFS's) | no | `ENOSPC` |
 | Extended attribute names one listing returns | 65,536 bytes, each name and its NUL (`XATTR_LIST_MAX`) | no | `E2BIG` |
 | Link count (`LINK_MAX`) | 65,000 | 8 to 2^32 - 1 | `EMLINK` |
-| Files | 2^64 less a few reserved numbers (M.18) | no | `ENOSPC` |
+| Files | 2^64 less a few reserved numbers, shared with names beyond a file's first (M.18) | no | `ENOSPC` |
 
 ### Rules for every operation
 
@@ -233,7 +233,16 @@ P.1 and P.5, and these additions.
 
 ### Rules that differ
 
-- **M.14** `link` gives `EPERM`. A file's link count is 1; a directory's follows T.1. (Decision 11.)
+- **M.14** Any file but a directory may have several names, up to the link limit (K.7), and its link count is the
+  number it holds; a directory's follows T.1. Each name is merged on its own:
+  - A rename moves the one name it names, and two renames of one name follow M.9: the later stands.
+  - A name added on one side stays unless the other side saw it and removed it (M.8). A name removed on one side
+    while the other renamed it, unseen, stays, as a file does.
+  - A file whose last name one side removed, while the other gave it a name the first had not seen, comes back
+    holding that name.
+  - Two names given one place follow M.7 and M.11. A name of a file holding others gives way alone, and is kept
+    as a name conflict on that file. Two names of one file at one place are one name.
+  - A file the merge leaves with no name is removed, as an unlink of its last name would.
 - **M.15** `O_EXCL`, `RENAME_NOREPLACE`, `RENAME_EXCHANGE` and every other "fails if it exists" check is decided
   on the node making the change only; two sides may each succeed, and the merge then follows M.7.
 - **M.16** Locks exclude only among clients of one node.
@@ -249,6 +258,10 @@ P.1 and P.5, and these additions.
   stamp of the change that made it. Two files a merge finds under one number with different births both stand: the later born moves, with its
   entries, extents and conflicts, to a number derived from its number and birth under the same prefix, the same on
   every node that merges.
+  A name beyond a file's first takes a number the same way, which no file then takes; it is the name's key in its
+  directory's listing, so two names of one file in one directory list apart. Two names a merge finds under one
+  number with different births both stand, the later born moved the same way. A number held by a file and by a
+  name moves the name.
   A file's generation is derived from its birth and is never 0; every inode a request names carries the generation
   the caller was given (in the kernel's entry, or at the open), and the engine refuses one of another generation
   stale, at the commit. A handle or a kernel entry on the number the later born left therefore gets `ESTALE` (C.6),
