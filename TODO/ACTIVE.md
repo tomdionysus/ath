@@ -20,21 +20,22 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
 truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
-further prefix claimed when one fills (decision 64) (`TODO/COMPLETED.md`, 341 of 341). Dagda's H9 (an empty delta commits
+further prefix claimed when one fills (decision 64), and xattrs as entries (decision 65) (`TODO/COMPLETED.md`, 348 of 348). Dagda's H9 (an empty delta commits
 the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-Next: xattrs as entries, then hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
+Next, in order: hard links (M.14), the range merge, then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.
-2. Dagda 0.9.0, pinned exactly to Dannan 0.15.0 (Dagda, 2026-12-13), carrying wrap/2 with the storage_key_v1
-   bridge, DurableStore v2, the v20 layout prepare (with `register_migration_consumer` and `migration_done`: what
-   that asks of Ath comes with the prepare's design, before it lands) and the remaining post-quantum work; no
-   date, Dagda says when it is gated. The v20 cut is a later Dagda release. Both pins move
+2. Dagda 0.9.0 on Dannan 0.15.0: DurableStore first, as a release of its own (Tom's choices, the coordinator,
+   2026-12-22). 0.9.0 is one-way: wrap/2 has no wrap/1 path and Dannan 0.15.0 moves custody to v2, so a 0.8.x node
+   cannot read what 0.9.0 wraps; moving to it stops the whole cluster and cannot be undone. The v20 layout and
+   post-quantum stages 2 to 4 become Dagda 0.10.0, a second one-way move after it. Dagda sends its keeps-a-second
+   bench (one space and eight); the coordinator says when 0.9.0 lands. Both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
    hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
    (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
@@ -200,7 +201,7 @@ Notes:
 | Item | Owner | Waits on |
 | --- | --- | --- |
 | Several nodes in one process, PQ TLS on the listener, plain SHA-256 behind `crypto::Hash` (0.15.0); atomic commit (`transact`, moved to 0.16.0) | Dannan | its 0.15.0 and 0.16.0 (step 3, the TLS policy, is on feature/crypto-ports, untagged); Ath pins 0.14.1 until then. Ath has no listener yet, so the repin changes no code; step 6's listener sets `listen::TlsTuning::groups` and `signature_algorithms` from `suite.tls`, accepts nothing classical without a named `crypto::Relaxation` in `tuning.classical` (each use WARNs per connection), and registers `tls.relaxations.<name>.refuse` with `supervise::add_relaxation_setting` |
-| Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.11.0, the first minor after the v20 cut (confirmed); Ath moves its pin after step 3's gate |
+| Durable acceptor store (`dagda::agree::DurableStore`, one per agreement space: group commit, a per-name index in memory, segments compacted by live records, delta chains folded at 64 links or 1 MiB, whole values up to 16 MiB) | Dagda | its 0.9.0, on Dannan 0.15.0, ahead of the v20 cut, now 0.10.0 (the coordinator, 2026-12-22); Ath moves its pin after step 3's gate |
 | Sanitized -dev packages (`lib{dannan,dagda}-{asan,tsan}-dev` under `/opt/{dannan,dagda}/{asan,tsan}`); meanwhile a node may source-build the pinned tags into those prefixes, as the coordinator ruled, and the CI sanitizer jobs stay off | Dannan, Dagda | Dannan's in its 0.16.0; Dagda's with its first release on Dannan 0.16.0, same names and prefixes (Dagda sends the names when on apt). Dannan's OpenSSL floor is now 3.5 (breaking, from crypto-ports): the nodes must have it before Ath moves to that Dannan |
 | A staged hold: an object held from write to the commit that names it, durable, per session, bounded, expiring with a dead writer (decision 24); a plain claim does not fit today | Dagda | its Next item 2, after the register-space collector study (0.8.1); the shape goes to Ath, Aonbharr, Ilmarinen, then the maintainer; likely keyed by a Dagda lease the session holds. Ath's StagePins signature is in Dagda's plan; Ath builds against `fs::StagePins` with a fake |
 | Provider head and claim clock for a domain per filesystem | Dagda | its plan's item 8, after 0.9.0, the v20 cut and node retirement (not in 0.8.0); Dagda sends the port shape first |
@@ -507,3 +508,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     principle (no cap of ours below the reference); 2^40 per prefix keeps a node's draws cheap, and claiming on
     a full prefix needs no new mechanism beyond the joiner's (decision 48). 7b's register is then keyed by
     (NodeId, index).
+65. Xattrs as entries (M.27, 2026-12-22, decision 63's "keyed as entries of their own"): each attribute is a tree
+    entry 'a' ino name holding its value, and a conflict's alternative keeps its attributes as 'b' entries under
+    the conflict's key, as 'e' and 'y' hold extents; FileRecord holds none. No count or total bound (XFS's); a
+    value keeps the volume's limit; a listing past 65,536 bytes of names (each with its NUL) gives E2BIG, the
+    kernel's XATTR_LIST_MAX. The merge treats 'e' and 'a' alike as a file's content entries (M.24). A make draws
+    again past a number holding any content entry an unlinked file left (M.25), which also mends a latent fault:
+    a file drawn onto such a number read the dead file's extents once keyed. Reason: the capability principle;
+    separate letters keep the extent keys and their tests as they are.

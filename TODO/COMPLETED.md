@@ -2,6 +2,21 @@
 
 The record, newest first, with the gate counts.
 
+## Extended attributes as entries (M.27, 2026-12-22)
+
+Decision 65. Red first: with the leftover-entry check taken out of `Edit::make`'s draw, 1 failed of 348, the draw
+test alone. Green on jupiter, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 348 of 348 (7 new).
+
+- A merged-engine attribute is its own entry, `'a' ino name`, holding the value; a conflict's alternative keeps its
+  attributes under `'b' conflict_key name`. `FileRecord` holds none, so a file has no count or total bound but the
+  space (Part 1, XFS's); a value is bounded by `volume.xattr_value_max`. The stored form stays version 1.
+- A listing past 65,536 bytes of names, each with its NUL, counting only the names the caller may see, is too
+  big (`E2BIG`), on both engines. A name holding NUL is refused as invalid.
+- The merge treats extent and attribute entries alike as a file's content (M.24, M.25): a content conflict copies
+  the losing side's attributes under the conflict, a moved file takes them, and a dropped conflict erases them.
+- A make draws again past a number that still holds content entries an unlinked file left, and so does the merge's
+  renumbering (M.18): a latent fault, now proved by its own test.
+
 ## 24-bit prefixes and a further prefix when one fills (M.18, 2026-12-22)
 
 Decision 64, and the next limit fix after decision 63. Red first: with `Engine::extend` stubbed to "spent" (the old
