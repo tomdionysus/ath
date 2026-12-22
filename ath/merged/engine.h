@@ -146,6 +146,9 @@ class Engine final : public meta::Metadata {
   // Claims this node's prefix when it holds none; a claim that fails leaves it none, and the make
   // read_only.
   void join();
+  // Claims one more prefix, this node's newest being full (decision 64).
+  enum class Extended { claimed, spent, unreachable };
+  Extended extend();
 
   const Tree& _tree;
   Heads& _heads;

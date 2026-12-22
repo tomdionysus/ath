@@ -30,10 +30,6 @@ constexpr uint64_t dot_cookie = 1;
 constexpr uint64_t dotdot_cookie = 2;
 // A listing cookie is the inode number and this.
 constexpr uint64_t cookie_offset = 2;
-// Draws one make takes before it answers no_space: with a prefix held to half its numbers, the
-// chance that every draw is held is 2^-32.
-constexpr unsigned draws_max = 32;
-
 bool has_prefix(const std::string& key, const std::string& prefix) { return key.compare(0, prefix.size(), prefix) == 0; }
 
 uint64_t stored_bytes(const data::ExtentMap& extents) {
@@ -64,7 +60,7 @@ void take_attr(FileRecord& record, const Attr& attr) {
 
 }  // namespace
 
-Edit::Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, Draw draw)
+Edit::Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, Prefix prefix, Draw draw)
     : _tree(tree), _root(std::move(root)), _store(store), _stamp(stamp), _prefix(prefix), _draw(std::move(draw)) {}
 
 Attr Edit::attr_of(const FileRecord& record) {
@@ -473,14 +469,18 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   // A node without a prefix is not a founding node, and numbers no file (decision 29).
   if (_prefix == 0 || !_draw) return refuse(Error::read_only);
   // The counter is drawn (decision 50), one a file may take; a number the tree holds is drawn again.
-  // Bounded: a prefix so full that every draw is held answers no_space.
+  // Bounded: a prefix so full that every draw is held answers no_space, and says it is full so the
+  // node claims another (decision 64).
   std::optional<Ino> drawn;
   for (unsigned attempt = 0; attempt < draws_max && !drawn; ++attempt) {
     const uint64_t counter = _draw() & ino_counter_max;
     if (!counter_usable(counter)) continue;
     if (!record(make_ino(_prefix, counter))) drawn = make_ino(_prefix, counter);
   }
-  if (!drawn) return refuse(Error::no_space);
+  if (!drawn) {
+    _full = true;
+    return refuse(Error::no_space);
+  }
 
   const Ino ino = *drawn;
   const Attr attr = meta::made_attr(attr_of(*dir), made, caller, ino, _stamp.time);

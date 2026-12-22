@@ -770,15 +770,13 @@ class Merging {
   uint64_t _superseded = 0;
 };
 
-std::optional<std::string> join_prefixes(const Head& a, const Head& b, std::map<NodeId, uint16_t>& out) {
+// Every prefix either head gives (decision 64: a node may hold several); one prefix given to two
+// nodes cannot stand.
+std::optional<std::string> join_prefixes(const Head& a, const Head& b, std::map<Prefix, NodeId>& out) {
   out = a.prefixes;
-  for (const auto& [node, prefix] : b.prefixes) {
-    const auto [at, added] = out.emplace(node, prefix);
-    if (!added && at->second != prefix) return "one node holds two prefixes";
-  }
-  std::set<uint16_t> used;
-  for (const auto& [node, prefix] : out) {
-    if (!used.insert(prefix).second) return "one prefix given to two nodes";
+  for (const auto& [prefix, node] : b.prefixes) {
+    const auto [at, added] = out.emplace(prefix, node);
+    if (!added && at->second != node) return "one prefix given to two nodes";
   }
   return std::nullopt;
 }

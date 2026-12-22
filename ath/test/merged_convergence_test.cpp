@@ -108,7 +108,7 @@ struct SimNode {
   const NodeId author;
   boost::asio::io_context work;
   boost::asio::io_context caller;
-  // A founder: it never claims.
+  // A founder: it claims only when its prefix is full, which these runs never fill.
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim;
   Joining joining;

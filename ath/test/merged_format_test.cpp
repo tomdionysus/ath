@@ -6,8 +6,11 @@
 //
 
 // The merged engine's stored form (ath/merged/format.h), against its specification:
-// - decision 29: an inode number is a 16-bit prefix above a 48-bit counter; the head carries the
-//   prefixes as policy, which no ordinary commit moves, and no counter (decision 50);
+// - decision 29: the head carries the prefixes as policy, which no ordinary commit moves, and no
+//   counter (decision 50);
+// - decision 64: an inode number is a 24-bit prefix above a 40-bit counter; the head gives each
+//   prefix to one node, a node may hold several and numbers under its newest, and a prefix of 0,
+//   past 2^24 - 1 or out of order is refused;
 // - decision 51: a record carries its birth stamp, read back as written;
 // - decision 30: one record per file under its inode number, a name index under (parent, name), a
 //   listing index under (parent, inode) and a conflict under its alternative's inode, kind and dot;
@@ -119,9 +122,12 @@ class MergedFormatTest : public ::testing::Test {
 
 TEST(MergedFormatInoTest, PrefixIsAboveTheCounter) {
   const Ino ino = make_ino(3, 42);
-  EXPECT_EQ(ino, (uint64_t{3} << 48) | 42);
+  EXPECT_EQ(ino, (uint64_t{3} << 40) | 42);
   EXPECT_EQ(ino_prefix(ino), 3);
   EXPECT_EQ(make_ino(prefix_max, ino_counter_max), ~uint64_t{0});
+  EXPECT_EQ(prefix_max, (Prefix{1} << 24) - 1);
+  EXPECT_EQ(ino_counter_max, (uint64_t{1} << 40) - 1);
+  EXPECT_EQ(ino_prefix(make_ino(prefix_max, 7)), prefix_max);
 }
 
 TEST(MergedFormatKeyTest, KeysHaveTheirForms) {
@@ -353,8 +359,8 @@ Head sample_head() {
   head.clock[node(2)] = 1;
   head.merge_parents.push_back(dagda::heads::Hash256{});
   head.root = ObjectId{};
-  head.prefixes[node(1)] = 1;
-  head.prefixes[node(2)] = 2;
+  head.prefixes[1] = node(1);
+  head.prefixes[2] = node(2);
   head.application = Bytes{9, 9};
   return head;
 }
@@ -374,7 +380,7 @@ TEST(MergedFormatHeadTest, GenesisIsFloorZeroAndHoldsNothing) {
   const auto again = encode_head(genesis);
   EXPECT_TRUE(std::equal(again.begin(), again.end(), genesis_payload().begin(), genesis_payload().end()));
   Head bad = genesis;
-  bad.prefixes[node(1)] = 1;
+  bad.prefixes[1] = node(1);
   EXPECT_THROW(encode_head(bad), std::invalid_argument);
   bad = genesis;
   bad.application = Bytes{1};
@@ -386,14 +392,60 @@ TEST(MergedFormatHeadTest, GenesisIsFloorZeroAndHoldsNothing) {
 
 TEST(MergedFormatHeadTest, NumberingFaultsAreRefused) {
   auto head = sample_head();
-  head.prefixes[node(3)] = 1;
+  head.prefixes[prefix_max + 1] = node(3);
   EXPECT_THROW(encode_head(head), std::invalid_argument);
   head = sample_head();
-  head.prefixes[node(3)] = 0;
+  head.prefixes[0] = node(3);
   EXPECT_THROW(encode_head(head), std::invalid_argument);
   head = sample_head();
   head.application = Bytes(application_max + 1);
   EXPECT_THROW(encode_head(head), std::invalid_argument);
+}
+
+// Decision 64: the widest prefix and a node holding several read back as written, and its newest
+// is the highest it holds.
+TEST(MergedFormatHeadTest, ANodeHoldsSeveralPrefixesToTheWidest) {
+  auto head = sample_head();
+  head.prefixes[9] = node(1);
+  head.prefixes[prefix_max] = node(1);
+  const auto bytes = encode_head(head);
+  EXPECT_EQ(decode_head(bytes), head);
+  EXPECT_EQ(encode_head(decode_head(bytes)), bytes);
+  EXPECT_EQ(newest_prefix(head, node(1)), prefix_max);
+  EXPECT_EQ(prefixes_held(head, node(1)), 3u);
+  EXPECT_EQ(newest_prefix(head, node(2)), 2u);
+  EXPECT_EQ(prefixes_held(head, node(2)), 1u);
+  EXPECT_EQ(newest_prefix(head, node(5)), 0u);
+  EXPECT_EQ(prefixes_held(head, node(5)), 0u);
+}
+
+// A stored head whose prefixes are 0, past 2^24 - 1, or out of order is refused as read.
+TEST(MergedFormatHeadTest, StoredPrefixFaultsAreRefused) {
+  Head head;
+  head.floor = 1;
+  head.prefixes[1] = node(7);
+  head.prefixes[2] = node(8);
+  const auto bytes = encode_head(head);
+  const NodeId seven = node(7);
+  const NodeId eight = node(8);
+  const auto first = std::search(bytes.begin(), bytes.end(), seven.bytes.begin(), seven.bytes.end()) - bytes.begin() - 4;
+  const auto second = std::search(bytes.begin(), bytes.end(), eight.bytes.begin(), eight.bytes.end()) - bytes.begin() - 4;
+  ASSERT_GE(first, 0);
+  ASSERT_EQ(second, first + 20);
+  EXPECT_EQ(decode_head(bytes), head);
+
+  auto zero = bytes;
+  std::fill_n(zero.begin() + first, 4, 0);
+  EXPECT_THROW(decode_head(zero), DecodeError);
+  auto past = bytes;
+  std::fill_n(past.begin() + second, 4, 0xff);
+  EXPECT_THROW(decode_head(past), DecodeError);
+  auto swapped = bytes;
+  std::swap_ranges(swapped.begin() + first, swapped.begin() + first + 20, swapped.begin() + second);
+  EXPECT_THROW(decode_head(swapped), DecodeError);
+  auto twice = bytes;
+  std::copy_n(bytes.begin() + first, 4, twice.begin() + second);
+  EXPECT_THROW(decode_head(twice), DecodeError);
 }
 
 TEST(MergedFormatHeadTest, ForeignAndCutHeadsAreRefused) {
@@ -431,7 +483,7 @@ TEST(MergedFormatHeadTest, ThePrefixesArePolicy) {
   EXPECT_FALSE(fields.policy.empty());
   head.application = Bytes{7};
   EXPECT_EQ(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
-  head.prefixes[node(3)] = 3;
+  head.prefixes[3] = node(3);
   EXPECT_NE(codec.head_fields(std::make_shared<const Head>(head)).policy, fields.policy);
   EXPECT_TRUE(codec.head_fields(codec.decode_full(codec.genesis())).policy.empty());
 }
@@ -504,7 +556,7 @@ TEST_F(MergedFormatDeltaTest, HeadDeltaSaysOnlyWhatADeltaCan) {
   ASSERT_TRUE(through.has_value());
 
   auto moved = before;
-  moved.prefixes[node(9)] = 9;
+  moved.prefixes[9] = node(9);
   EXPECT_FALSE(head_delta(before, moved).has_value());
   moved = before;
   moved.floor = 4;

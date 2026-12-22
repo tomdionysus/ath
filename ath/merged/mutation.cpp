@@ -24,10 +24,8 @@ EditMutation::EditMutation(const Tree& tree, const dagda::heads::State& parent, 
 void EditMutation::edit(const dagda::heads::MutationContext& context) {
   // Founding writes the first head whole (decision 29): a change is made on a founded one.
   if (_head.floor == 0) throw std::logic_error("merged mutation: a change on genesis");
-  const auto prefix = _head.prefixes.find(context.node);
-  const uint16_t mine = prefix == _head.prefixes.end() ? 0 : prefix->second;
-
-  Edit change(_tree, _head.root, context.reader, Stamp{context.now_ns, context.node, context.dot}, mine, _draw);
+  // Decision 64: a node numbers under the newest prefix it holds.
+  Edit change(_tree, _head.root, context.reader, Stamp{context.now_ns, context.node, context.dot}, newest_prefix(_head, context.node), _draw);
   if (const meta::Error refused = _operation(change); refused != meta::Error::none) throw Refused(refused);
 
   _changes = change.changes();

@@ -124,7 +124,7 @@ class MergedMergeTest : public ::testing::Test {
     Head head;
     head.clock = branch.clock;
     head.root = branch.root;
-    for (uint8_t n = 1; n <= 3; ++n) head.prefixes[node(n)] = n;
+    for (uint8_t n = 1; n <= 3; ++n) head.prefixes[n] = node(n);
     return std::make_shared<const Head>(head);
   }
 
@@ -840,10 +840,31 @@ TEST_F(MergedMergeTest, HeadsOfTwoVolumesRefuseTheMerge) {
 TEST_F(MergedMergeTest, OnePrefixForTwoNodesRefusesTheMerge) {
   Head p = Codec::head_of(state(base));
   Head s = p;
-  s.prefixes[node(4)] = 1;
+  s.prefixes[1] = node(4);
   const auto result = merge_states(std::make_shared<const Head>(p), std::make_shared<const Head>(s));
   EXPECT_FALSE(result.state);
   EXPECT_FALSE(result.why.empty());
+}
+
+// Decision 64: a node holds several prefixes, each side may give it one the other has not seen, and
+// the merge holds every prefix either side gives, each with its one holder.
+TEST_F(MergedMergeTest, PrefixesClaimedOnEachSideAreJoined) {
+  Head p = Codec::head_of(state(base));
+  Head s = p;
+  p.prefixes[4] = node(1);
+  s.prefixes[5] = node(1);
+  s.prefixes[6] = node(2);
+  for (const bool flip : {false, true}) {
+    const auto result = flip ? merge_states(std::make_shared<const Head>(s), std::make_shared<const Head>(p))
+                             : merge_states(std::make_shared<const Head>(p), std::make_shared<const Head>(s));
+    ASSERT_TRUE(result.state) << result.why;
+    const Head& merged = Codec::head_of(result.state);
+    EXPECT_EQ(merged.prefixes.size(), 6u) << flip;
+    EXPECT_EQ(merged.prefixes.at(4), node(1)) << flip;
+    EXPECT_EQ(merged.prefixes.at(5), node(1)) << flip;
+    EXPECT_EQ(merged.prefixes.at(6), node(2)) << flip;
+    EXPECT_EQ(newest_prefix(merged, node(1)), 5u) << flip;
+  }
 }
 
 }  // namespace

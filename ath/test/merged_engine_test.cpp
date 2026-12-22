@@ -13,6 +13,10 @@
 //                make, once, and a policy commit puts it in the head; a failed claim makes nothing
 //                and the next make claims again; Joining leaves genesis and a head that already
 //                gives it a prefix alone, and refuses a prefix another node holds.
+//   Decision 64  a make whose every draw under the node's newest prefix is held claims one more
+//                prefix, once, and numbers under it; with every prefix spent it answers no_space,
+//                and with no majority read_only, the next full make asking again; a claim not yet
+//                in the head is not claimed again.
 //   Decision 45  founding writes the volume's record, refusing one out of its bounds, and the
 //                engine reads it back; a head without one answers no_entry.
 //   M.1          a change is answered once it is committed here, and this node's reads see it.
@@ -73,7 +77,14 @@ class MergedEngineTest : public ::testing::Test {
  protected:
   MergedEngineTest()
       : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101), wall),
-        engine(tree, heads, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4}) {}
+        engine(tree, heads, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4}) {
+    heads.reconfigure_with([this](const dagda::heads::State& head) { return joining.reconfigure(head); });
+  }
+
+  // The next make's draws all find held numbers under the newest prefix, the first being `held`.
+  void fill_draws(uint64_t held) {
+    for (unsigned i = 0; i < Edit::draws_max; ++i) draws.line_up({held});
+  }
 
   // Calls `call` with the caller's executor and an answer that keeps what it is given, runs the
   // work and then the answer, and returns it.
@@ -119,7 +130,7 @@ class MergedEngineTest : public ::testing::Test {
   boost::asio::io_context caller;
   std::vector<std::function<void()>> timers;
   const dannan::contract::Schedule schedule = [this](std::chrono::milliseconds, std::function<void()> task) { timers.push_back(std::move(task)); };
-  // The agreement's prefixes; this node, node(1), is a founder and never claims.
+  // The agreement's prefixes; this node, node(1), is a founder and claims only when its prefix is full.
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim{prefixes, node(1)};
   Joining joining{node(1), claim};
@@ -133,9 +144,9 @@ TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
   const Head& head = Codec::head_of(state);
   EXPECT_EQ(head.floor, 1u);
   EXPECT_EQ(head.prefixes.size(), 3u);
-  EXPECT_EQ(head.prefixes.at(node(1)), 1u);
-  EXPECT_EQ(head.prefixes.at(node(2)), 2u);
-  EXPECT_EQ(head.prefixes.at(node(3)), 3u);
+  EXPECT_EQ(head.prefixes.at(1), node(1));
+  EXPECT_EQ(head.prefixes.at(2), node(2));
+  EXPECT_EQ(head.prefixes.at(3), node(3));
   // The same configuration, in any order, is the same head.
   MemoryTreeNodeStore other;
   const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000);
@@ -174,7 +185,7 @@ TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {
   ASSERT_TRUE(made.found(Edit::Root{0, 0, 0777}).ok());
   Head head;
   head.root = tree.update(tree.build({}, bare_store), bare_store, made.changes());
-  head.prefixes[node(1)] = 1;
+  head.prefixes[1] = node(1);
   test::HeadsFake bare(bare_store, std::make_shared<const Head>(std::move(head)), node(1), node(101), wall);
   Engine without(tree, bare, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4});
   const auto got = ask<Volume>([&](auto executor, auto done) { without.volume(deadline, executor, done); });
@@ -218,19 +229,92 @@ TEST_F(MergedEngineTest, AMakeDrawsAgainPastAHeldOrUnusableNumber) {
   ASSERT_TRUE(again.ok()) << meta::error_name(again.error);
   EXPECT_EQ(again.value.ino, make_ino(1, 8));
   EXPECT_EQ(draws.draws(), 6u);
-  // Only the low 48 bits of a draw are used.
+  // Only the low 40 bits of a draw are used.
   draws.line_up({make_ino(9, 11)});
   EXPECT_EQ(make(root_ino, "h").value.ino, make_ino(1, 11));
 }
 
-// The draws are bounded: a make that finds every draw held answers no_space and commits nothing.
+// The draws are bounded: a make that finds every draw held, with every prefix spent (decision 64),
+// answers no_space and commits nothing.
 TEST_F(MergedEngineTest, AMakeWhoseEveryDrawIsHeldAnswersNoSpace) {
   draws.line_up({7});
   ASSERT_TRUE(make(root_ino, "f").ok());
+  prefixes.spend_to(prefix_max);
   for (int i = 0; i < 40; ++i) draws.line_up({7});
   EXPECT_EQ(make(root_ino, "g").error, Error::no_space);
   EXPECT_EQ(heads.commits(), 1u);
   EXPECT_LT(draws.draws(), 41u);
+  EXPECT_EQ(claim.claims(), 1u);
+  EXPECT_EQ(heads.policy_commits(), 0u);
+}
+
+// Decision 64: a make whose every draw under the newest prefix is held claims the prefix above
+// every one the head holds, numbers under it, and goes on numbering under it without claiming again.
+TEST_F(MergedEngineTest, AFullPrefixClaimsTheNextAndTheMakeNumbersUnderIt) {
+  draws.line_up({7});
+  ASSERT_EQ(make(root_ino, "f").value.ino, make_ino(1, 7));
+  fill_draws(7);
+  draws.line_up({9});
+  const Reply<Attr> made = make(root_ino, "g");
+  ASSERT_TRUE(made.ok()) << meta::error_name(made.error);
+  // The founders hold 1 to 3.
+  EXPECT_EQ(made.value.ino, make_ino(4, 9));
+  EXPECT_EQ(claim.claims(), 1u);
+  EXPECT_EQ(heads.policy_commits(), 1u);
+  const auto state = heads.head();
+  const Head& head = Codec::head_of(state);
+  EXPECT_EQ(head.prefixes.at(1), node(1));
+  EXPECT_EQ(head.prefixes.at(4), node(1));
+  EXPECT_EQ(newest_prefix(head, node(1)), 4u);
+
+  draws.line_up({7});
+  EXPECT_EQ(make(root_ino, "h").value.ino, make_ino(4, 7));
+  EXPECT_EQ(claim.claims(), 1u);
+  EXPECT_EQ(heads.policy_commits(), 1u);
+}
+
+// A full prefix whose claim cannot reach a majority answers read_only and commits nothing; the next
+// full make claims again.
+TEST_F(MergedEngineTest, AFullPrefixWhoseClaimFailsAnswersReadOnly) {
+  draws.line_up({7});
+  ASSERT_TRUE(make(root_ino, "f").ok());
+  prefixes.fail_next();
+  fill_draws(7);
+  EXPECT_EQ(make(root_ino, "g").error, Error::read_only);
+  EXPECT_EQ(heads.commits(), 1u);
+  EXPECT_EQ(heads.policy_commits(), 0u);
+
+  fill_draws(7);
+  draws.line_up({9});
+  const Reply<Attr> made = make(root_ino, "g");
+  ASSERT_TRUE(made.ok()) << meta::error_name(made.error);
+  EXPECT_EQ(made.value.ino, make_ino(4, 9));
+  EXPECT_EQ(claim.claims(), 2u);
+}
+
+// Joining's extend asks for this node's next place in its claims, claims nothing more while a prefix
+// it claimed is not yet in the head, and says when every prefix is spent.
+TEST_F(MergedEngineTest, ExtendClaimsNothingWhileAClaimIsPending) {
+  const Head founded = Codec::head_of(heads.head());
+  EXPECT_TRUE(joining.extend(founded));
+  EXPECT_EQ(claim.claims(), 1u);
+  EXPECT_TRUE(joining.extend(founded));
+  EXPECT_EQ(claim.claims(), 1u);
+
+  const auto joined = joining.reconfigure(heads.head());
+  ASSERT_TRUE(joined.has_value());
+  const Head& with = Codec::head_of(*joined);
+  EXPECT_EQ(with.prefixes.at(4), node(1));
+  EXPECT_FALSE(joining.reconfigure(*joined).has_value());
+  EXPECT_TRUE(joining.extend(with));
+  EXPECT_EQ(claim.claims(), 2u);
+  const auto again = joining.reconfigure(*joined);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_EQ(Codec::head_of(*again).prefixes.at(5), node(1));
+  EXPECT_EQ(newest_prefix(Codec::head_of(*again), node(1)), 5u);
+
+  prefixes.spend_to(prefix_max);
+  EXPECT_FALSE(joining.extend(Codec::head_of(*again)));
 }
 
 TEST_F(MergedEngineTest, ARefusalCommitsNothing) {
@@ -303,7 +387,7 @@ TEST_F(MergedEngineTest, ANodeThatJoinsLaterNumbersUnderThePrefixAfterTheHighest
   EXPECT_EQ(joiner.policy_commits(), 1u);
   const auto state = joiner.head();
   const Head& head = Codec::head_of(state);
-  EXPECT_EQ(head.prefixes.at(node(9)), 4);
+  EXPECT_EQ(head.prefixes.at(4), node(9));
   EXPECT_EQ(head.prefixes.size(), 4u);
   // A founder never claims.
   ASSERT_TRUE(make(root_ino, "h").ok());
@@ -343,12 +427,12 @@ TEST_F(MergedEngineTest, JoiningChangesOnlyAHeadThatLacksItsPrefix) {
 
   const auto joined = joiner_joining.reconfigure(heads.head());
   ASSERT_TRUE(joined.has_value());
-  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(node(9)), 4);
+  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(4), node(9));
   EXPECT_TRUE(Codec::head_of(*joined).merge_parents.empty());
   EXPECT_FALSE(joiner_joining.reconfigure(*joined).has_value());
 
   Head taken = Codec::head_of(heads.head());
-  taken.prefixes[node(8)] = 4;
+  taken.prefixes[4] = node(8);
   EXPECT_THROW(joiner_joining.reconfigure(std::make_shared<const Head>(taken)), std::logic_error);
   // A founder's head gives it its prefix: it holds one without a claim.
   Joining founder(node(2), joiner_claim);

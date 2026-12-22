@@ -39,9 +39,10 @@
 // cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
 // two heads holding different records is refused: they are of two volumes.
 //
-// Inode numbers are a node's 16-bit prefix above a 48-bit counter drawn at random (decisions 29,
-// 50, 51). The head holds the prefixes, which founding and a joiner's policy commit set. Each file
-// record holds its birth stamp, so a merge tells two files given one number apart.
+// Inode numbers are a 24-bit prefix above a 40-bit counter drawn at random (decisions 29, 50, 51,
+// 64). The head holds each prefix with the node it was given to, which founding and a node's policy
+// commits set; a node may hold several, and numbers under its newest. Each file record holds its
+// birth stamp, so a merge tells two files given one number apart.
 //
 // Plain code: no I/O, no clock. Every reader here is a parser of untrusted bytes (they come from
 // other nodes): bounded, refusing what it does not understand by throwing dannan::net::DecodeError,
@@ -85,10 +86,11 @@ inline constexpr size_t object_id_size = 32;
 // no_space, as a local filesystem does when its attribute block is full.
 inline constexpr size_t xattr_count_max = 128;
 inline constexpr size_t xattr_bytes_max = 256 * 1024;
-// Decision 29: a prefix is 16 bits above a 48-bit counter. Prefix 0 is no node's.
-inline constexpr unsigned ino_counter_bits = 48;
+// Decision 64: a prefix is 24 bits above a 40-bit counter. Prefix 0 is no node's.
+using Prefix = uint32_t;
+inline constexpr unsigned ino_counter_bits = 40;
 inline constexpr uint64_t ino_counter_max = (uint64_t{1} << ino_counter_bits) - 1;
-inline constexpr uint16_t prefix_max = 0xffff;
+inline constexpr Prefix prefix_max = (Prefix{1} << (64 - ino_counter_bits)) - 1;
 // The application root carried in each commit (decision 12, M.11c): at most this long.
 inline constexpr size_t application_max = 64 * 1024;
 // Changes one delta carries, and authors one head's clock holds. A change past it is not refused
@@ -96,8 +98,8 @@ inline constexpr size_t application_max = 64 * 1024;
 inline constexpr size_t delta_changes_max = 65536;
 
 // The inode number of `counter` under `prefix`.
-constexpr Ino make_ino(uint16_t prefix, uint64_t counter) noexcept { return (uint64_t{prefix} << ino_counter_bits) | (counter & ino_counter_max); }
-constexpr uint16_t ino_prefix(Ino ino) noexcept { return static_cast<uint16_t>(ino >> ino_counter_bits); }
+constexpr Ino make_ino(Prefix prefix, uint64_t counter) noexcept { return (uint64_t{prefix} << ino_counter_bits) | (counter & ino_counter_max); }
+constexpr Prefix ino_prefix(Ino ino) noexcept { return static_cast<Prefix>(ino >> ino_counter_bits); }
 // Whether a file may take `counter` (decision 50): not 0, and below the highest, kept clear so a
 // listing cookie, the number and 2, cannot wrap.
 constexpr bool counter_usable(uint64_t counter) noexcept { return counter != 0 && counter < ino_counter_max - 2; }
@@ -324,13 +326,19 @@ struct Head {
   HeadClock clock;
   std::vector<Hash256> merge_parents;
   std::optional<ObjectId> root;
-  // Decision 29: each node's prefix, set at founding and moved only by a policy commit.
-  std::map<NodeId, uint16_t> prefixes;
+  // Decisions 29 and 64: each prefix given and the node it was given to, set at founding and by a
+  // node's policy commits; a node may hold several, and none is ever taken back.
+  std::map<Prefix, NodeId> prefixes;
   // The application's root (decision 12), opaque here.
   Bytes application;
 
   bool operator==(const Head&) const = default;
 };
+
+// The newest (highest) prefix `head` gives `node`, under which it numbers: 0 when it gives none.
+Prefix newest_prefix(const Head& head, const NodeId& node) noexcept;
+// How many prefixes `head` gives `node`.
+uint32_t prefixes_held(const Head& head, const NodeId& node) noexcept;
 
 // What a delta does to a head: the clock's entries that moved, the parents when they changed, the
 // application root when it changed, and the tree's keys. Floor and

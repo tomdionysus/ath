@@ -142,24 +142,30 @@ class HeadsFake final : public merged::Heads {
 // The agreement's register of prefixes, every node's claim on it.
 class PrefixRegister {
  public:
-  // `node`'s prefix: the one it was given, or the one after the highest given or `above`.
-  uint16_t give(const dagda::heads::NodeId& node, uint16_t above) {
+  // `node`'s prefix at `index`: the one it was given, or the one after the highest given or
+  // `above`; nothing when every prefix is spent.
+  std::optional<merged::Prefix> give(const dagda::heads::NodeId& node, uint32_t index, merged::Prefix above) {
     dannan::contract::Lock lock(_mutex);
-    if (const auto given = _given.find(node); given != _given.end()) return given->second;
+    if (const auto given = _given.find({node, index}); given != _given.end()) return given->second;
     if (_failures > 0) {
       --_failures;
       throw std::runtime_error("the prefix register was told to fail");
     }
-    uint16_t highest = above;
-    for (const auto& [other, prefix] : _given) highest = std::max(highest, prefix);
-    if (highest == merged::prefix_max) throw std::runtime_error("every prefix is spent");
+    merged::Prefix highest = std::max(above, _spent_below);
+    for (const auto& [claim, prefix] : _given) highest = std::max(highest, prefix);
+    if (highest >= merged::prefix_max) return std::nullopt;
     ++_asked;
-    return _given[node] = static_cast<uint16_t>(highest + 1);
+    return _given[{node, index}] = highest + 1;
   }
   // The next `count` claims not yet given throw, giving nothing.
   void fail_next(int count = 1) {
     dannan::contract::Lock lock(_mutex);
     _failures = count;
+  }
+  // Every prefix up to `prefix` counts as given: prefix_max spends them all.
+  void spend_to(merged::Prefix prefix) {
+    dannan::contract::Lock lock(_mutex);
+    _spent_below = prefix;
   }
   // Prefixes given.
   uint64_t given() const {
@@ -169,8 +175,9 @@ class PrefixRegister {
 
  private:
   mutable dannan::contract::Mutex _mutex;
-  std::map<dagda::heads::NodeId, uint16_t> _given DANNAN_GUARDED_BY(_mutex);
+  std::map<std::pair<dagda::heads::NodeId, uint32_t>, merged::Prefix> _given DANNAN_GUARDED_BY(_mutex);
   int _failures DANNAN_GUARDED_BY(_mutex) = 0;
+  merged::Prefix _spent_below DANNAN_GUARDED_BY(_mutex) = 0;
   uint64_t _asked DANNAN_GUARDED_BY(_mutex) = 0;
 };
 
@@ -180,9 +187,9 @@ class PrefixClaimFake final : public merged::PrefixClaim {
   // `prefixes` outlives this.
   PrefixClaimFake(PrefixRegister& prefixes, dagda::heads::NodeId self) : _prefixes(prefixes), _self(self) {}
 
-  uint16_t claim(uint16_t above) override {
+  std::optional<merged::Prefix> claim(uint32_t index, merged::Prefix above) override {
     _claims.fetch_add(1);
-    return _prefixes.give(_self, above);
+    return _prefixes.give(_self, index, above);
   }
   uint64_t claims() const { return _claims.load(); }
 

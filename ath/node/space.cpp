@@ -30,7 +30,7 @@ dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, con
                    founded = volume.founded_ns](dagda::heads::TreeNodeStore& nodes) {
     return merged::founding(parts->tree, nodes, founders, root, volume_record, founded);
   };
-  // A node that founded nothing adds its claimed prefix to the head it stands on: a policy commit.
+  // A node adds the prefixes it claimed to the head it stands on: a policy commit (decisions 48, 64).
   spec.reconfigure = [&joining](const dagda::heads::State& head) { return joining.reconfigure(head); };
   return spec;
 }

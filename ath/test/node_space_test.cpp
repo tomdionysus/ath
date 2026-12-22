@@ -98,7 +98,7 @@ TEST(NodeSpace, TheSpecsReconfigureAddsAJoinersClaimedPrefix) {
   joiner.joining.take(Codec::head_of(founded));
   const auto joined = spec.reconfigure(founded);
   ASSERT_TRUE(joined.has_value());
-  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(node(9)), 4u);
+  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(4), node(9));
   EXPECT_EQ(founder.claim.claims(), 0u);
 }
 
@@ -124,8 +124,8 @@ TEST(NodeSpace, FoundersInAnyOrderFoundOneHead) {
   const Head& head = Codec::head_of(a);
   EXPECT_EQ(head, Codec::head_of(b));
   EXPECT_EQ(head.prefixes.size(), 3u);
-  EXPECT_EQ(head.prefixes.at(node(1)), 1u);
-  EXPECT_EQ(head.prefixes.at(node(3)), 3u);
+  EXPECT_EQ(head.prefixes.at(1), node(1));
+  EXPECT_EQ(head.prefixes.at(3), node(3));
 }
 
 TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {

@@ -73,10 +73,11 @@ project:
         default to names of 255 bytes, link targets of 4,095, extended
         attribute values of 64 KiB and 65,000 links, and each is set when the
         volume is founded (volume.name_max, volume.symlink_max,
-        volume.xattr_value_max, volume.link_max, up to 2^32 - 1 links). Two
-        still sit below the reference and are being lifted: a node's inode
-        prefix is 16 bits, and extended attributes are capped at 128 per
-        file. A truncate or punch of any size is one
+        volume.xattr_value_max, volume.link_max, up to 2^32 - 1 links). A
+        volume numbers 2^64 files less a few reserved: each node numbers under
+        24-bit prefixes of its own and claims another when its newest fills.
+        One still sits below the reference and is being lifted: extended
+        attributes are capped at 128 per file. A truncate or punch of any size is one
         commit, and a libath read reads to its end, up to 2 GiB less a page,
         each 1 MiB part from one snapshot. TODO/2026-12-13-posix-audit.md.
       - >-

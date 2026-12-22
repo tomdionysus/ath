@@ -133,7 +133,8 @@ merged::FileRecord sample_keyed() {
 const dannan::fuzz::Registration merged_format("merged_format", decode_and_check, [] {
   std::vector<Bytes> out;
   merged::Head head;
-  head.prefixes[dagda::heads::NodeId{}] = 1;
+  head.prefixes[1] = dagda::heads::NodeId{};
+  head.prefixes[merged::prefix_max] = dagda::heads::NodeId{};
   head.clock[dagda::heads::NodeId{}] = 3;
   out.push_back(with_pick(pick_head, merged::encode_head(head)));
   const auto genesis = merged::genesis_payload();

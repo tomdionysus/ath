@@ -418,37 +418,35 @@ void shape_record(Reader& in, TreeRecordShape& out, size_t inline_max) {
   }
 }
 
-void write_prefixes(Writer& out, const std::map<NodeId, uint16_t>& prefixes) {
+// Each prefix and its holder, ascending by prefix.
+void write_prefixes(Writer& out, const std::map<Prefix, NodeId>& prefixes) {
   out.u32(static_cast<uint32_t>(prefixes.size()));
-  for (const auto& [node, prefix] : prefixes) {
+  for (const auto& [prefix, node] : prefixes) {
+    out.u32(prefix);
     out.fixed(node.bytes);
-    out.u16(prefix);
   }
 }
 
-std::map<NodeId, uint16_t> read_prefixes(Reader& in) {
+std::map<Prefix, NodeId> read_prefixes(Reader& in) {
   const uint32_t count = in.u32();
   if (count > prefix_max) throw DecodeError("merged format: more prefixes than there are");
-  std::map<NodeId, uint16_t> prefixes;
+  std::map<Prefix, NodeId> prefixes;
   for (uint32_t i = 0; i < count; ++i) {
+    const Prefix prefix = in.u32();
     NodeId node;
     node.bytes = in.fixed<16>();
-    const uint16_t prefix = in.u16();
-    if (!prefixes.empty() && !(prefixes.rbegin()->first < node)) throw DecodeError("merged format: prefixes out of order");
-    prefixes.emplace(node, prefix);
+    if (prefix == 0 || prefix > prefix_max) throw DecodeError("merged format: a prefix out of its bounds");
+    if (!prefixes.empty() && !(prefixes.rbegin()->first < prefix)) throw DecodeError("merged format: prefixes out of order");
+    prefixes.emplace(prefix, node);
   }
   return prefixes;
 }
 
 // Why the prefixes cannot stand, or nothing.
-std::optional<std::string> numbering_fault(const std::map<NodeId, uint16_t>& prefixes) {
-  std::vector<uint16_t> used;
-  for (const auto& [node, prefix] : prefixes) {
-    if (prefix == 0) return "prefix 0 given to a node";
-    used.push_back(prefix);
-  }
-  std::sort(used.begin(), used.end());
-  if (std::adjacent_find(used.begin(), used.end()) != used.end()) return "one prefix given to two nodes";
+std::optional<std::string> numbering_fault(const std::map<Prefix, NodeId>& prefixes) {
+  if (prefixes.empty()) return std::nullopt;
+  if (prefixes.begin()->first == 0) return "prefix 0 given to a node";
+  if (prefixes.rbegin()->first > prefix_max) return "a prefix past the largest";
   return std::nullopt;
 }
 
@@ -1007,6 +1005,19 @@ std::optional<HeadDelta> head_delta(const Head& before, const Head& after) {
 }
 
 std::span<const uint8_t> genesis_payload() { return genesis_magic; }
+
+Prefix newest_prefix(const Head& head, const NodeId& node) noexcept {
+  for (auto at = head.prefixes.rbegin(); at != head.prefixes.rend(); ++at)
+    if (at->second == node) return at->first;
+  return 0;
+}
+
+uint32_t prefixes_held(const Head& head, const NodeId& node) noexcept {
+  uint32_t held = 0;
+  for (const auto& [prefix, holder] : head.prefixes)
+    if (holder == node) ++held;
+  return held;
+}
 
 dagda::heads::ReplicaMagics replica_magics() {
   dagda::heads::ReplicaMagics magics;

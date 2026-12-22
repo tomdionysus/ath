@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -117,7 +118,7 @@ class MergedEditTest : public ::testing::Test {
   }
 
   // A change on the tree as it stands, by node 1 with prefix 1 unless said.
-  Edit edit(uint16_t prefix = 1) {
+  Edit edit(Prefix prefix = 1) {
     ++_time;
     ++_sequence;
     return Edit(tree, root, store, stamp(_time, 1, _sequence), prefix, draws.draw());
@@ -529,6 +530,8 @@ TEST_F(MergedEditTest, AnEditReadsItsOwnChanges) {
   std::vector<std::string> listed;
   const auto page = change.readdir(root_ino, 2, 10);
   for (const auto& entry : page.value.entries) listed.push_back(entry.name);
+  // The listing is in inode order, which the draws decide: what is listed is the point here.
+  std::sort(listed.begin(), listed.end());
   EXPECT_EQ(listed, (std::vector<std::string>{"b", "c"}));
   EXPECT_TRUE(page.value.end);
   EXPECT_EQ(change.lookup(root_ino, "a").error, Error::no_entry);
@@ -903,8 +906,8 @@ class MergedMutationTest : public MergedEditTest {
     head.floor = 1;
     head.clock[node(9)] = 3;
     head.root = root;
-    head.prefixes[node(1)] = 1;
-    head.prefixes[node(2)] = 2;
+    head.prefixes[1] = node(1);
+    head.prefixes[2] = node(2);
     return std::make_shared<const Head>(head);
   }
 

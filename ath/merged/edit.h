@@ -46,14 +46,21 @@ namespace ath::merged {
 class Edit {
  public:
   // Randomness for a made file's counter (decision 50): each call a fresh 64-bit draw, of which
-  // the low 48 bits are used.
+  // the low 40 bits are used.
   using Draw = std::function<uint64_t()>;
+  // Draws one make takes before it says its prefix is full: with a prefix held to half its numbers,
+  // the chance that every draw is held is 2^-32.
+  static constexpr unsigned draws_max = 32;
 
   // An edit of the tree under `root` (none before founding), read through `store`. `stamp` is the
   // change's; its time is the times the change sets, and it is a made file's birth (decision 51). A
   // file made is numbered under `prefix` by a counter from `draw`, drawn again while the tree holds
   // the number; with no draw, or prefix 0, nothing is made.
-  Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, uint16_t prefix, Draw draw);
+  Edit(const Tree& tree, std::optional<ObjectId> root, const dagda::heads::TreeNodeStore& store, Stamp stamp, Prefix prefix, Draw draw);
+
+  // Whether a make answered no_space because every draw under the prefix was held (decision 64):
+  // the node then claims another prefix.
+  bool full() const { return _full; }
 
   // The root's owner and permission bits, at founding.
   struct Root {
@@ -152,8 +159,9 @@ class Edit {
   const std::optional<ObjectId> _root;
   const dagda::heads::TreeNodeStore& _store;
   const Stamp _stamp;
-  const uint16_t _prefix;
+  const Prefix _prefix;
   const Draw _draw;
+  bool _full = false;
   Tree::Changes _changes;
   std::vector<FileRecord> _removed;
   std::vector<Bytes> _introduced;

@@ -40,8 +40,8 @@ dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& node
   if (!made.found_volume(volume).ok()) throw std::logic_error("merged founding: the volume record was not made");
   Head head;
   head.root = tree.update(tree.build({}, nodes), nodes, made.changes());
-  uint16_t prefix = 0;
-  for (const NodeId& founder : founders) head.prefixes[founder] = ++prefix;
+  Prefix prefix = 0;
+  for (const NodeId& founder : founders) head.prefixes[++prefix] = founder;
   return std::make_shared<const Head>(std::move(head));
 }
 
@@ -60,6 +60,20 @@ void Engine::join() {
     throw;
   } catch (const std::exception&) {
     // No prefix now: the make answers read_only, and the next asks again.
+  }
+}
+
+Engine::Extended Engine::extend() {
+  std::optional<Head> head;
+  _heads.read([&](const dagda::heads::State& state, const dagda::heads::TreeNodeStore&) { head = Codec::head_of(state); });
+  if (!head) return Extended::unreachable;
+  try {
+    return _joining.extend(*head) ? Extended::claimed : Extended::spent;
+  } catch (const std::logic_error&) {
+    throw;
+  } catch (const std::exception&) {
+    // No answer now: the make answers read_only, and the next full make asks again.
+    return Extended::unreachable;
   }
 }
 
@@ -166,7 +180,24 @@ void Engine::make(meta::InodeRef parent, std::string name, meta::NewNode node, m
                   meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, parent, name = std::move(name), node = std::move(node), caller = std::move(caller)] {
     join();
-    return change<meta::Attr>([&](Edit& e) { return e.make(parent, name, node, caller); });
+    bool full = false;
+    const auto attempt = [&](Edit& e) {
+      auto made = e.make(parent, name, node, caller);
+      full = e.full();
+      return made;
+    };
+    auto made = change<meta::Attr>(attempt);
+    if (made.error != meta::Error::no_space || !full) return made;
+    // Decision 64: every draw under the newest prefix was held. One more prefix, and once more.
+    switch (extend()) {
+      case Extended::claimed:
+        return change<meta::Attr>(attempt);
+      case Extended::spent:
+        return made;
+      case Extended::unreachable:
+        break;
+    }
+    return meta::Reply<meta::Attr>::refusal(meta::Error::read_only);
   });
 }
 
