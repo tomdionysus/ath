@@ -44,6 +44,8 @@ bool may_write(const Attr& attr, const Caller& caller) noexcept {
 
 Error xattr_allowed(Type type, const std::string& name, const Caller& caller) noexcept {
   if (name.empty() || name.size() > xattr_name_max) return Error::range;
+  // A listing separates names by NUL, so none holds one.
+  if (name.find('\0') != std::string::npos) return Error::invalid;
   if (starts_with(name, "user.")) {
     if (name.size() == 5) return Error::invalid;
     if (type != Type::regular && type != Type::directory) return Error::not_permitted;

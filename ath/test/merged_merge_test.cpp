@@ -410,6 +410,42 @@ TEST_F(MergedMergeTest, ConcurrentContentChangesKeepTheEarlierAsAConflict) {
   EXPECT_EQ(conflicts(again).size(), 1u);
 }
 
+// M.24, M.27: attributes are the file's entries. Of two unseen attribute changes the later side's
+// entries stand under the file, and the earlier side's, every one of them, are kept under the
+// conflict; whichever head is the primary.
+TEST_F(MergedMergeTest, AContentConflictKeepsTheEarlierSidesAttributes) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  on(base, 1, [&](Edit& e) { return e.setxattr(f.ino, "user.a", Bytes{1}, meta::XattrFlag::either, owner).error; });
+  on(base, 1, [&](Edit& e) { return e.setxattr(f.ino, "user.kept", Bytes{9}, meta::XattrFlag::either, owner).error; });
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.setxattr(f.ino, "user.a", Bytes{2}, meta::XattrFlag::either, owner).error; });
+  on(a, 2, [&](Edit& e) { return e.removexattr(f.ino, "user.kept", owner).error; });
+  on(b, 3, [&](Edit& e) { return e.setxattr(f.ino, "user.a", Bytes{3}, meta::XattrFlag::either, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.setxattr(f.ino, "user.b", Bytes{4}, meta::XattrFlag::either, owner).error; });
+  for (const bool b_primary : {false, true}) {
+    const auto pa = b_primary ? state(b) : state(a);
+    const auto result = merge_states(pa, b_primary ? state(a) : state(b));
+    const Branch m = merged(result);
+    std::map<std::string, Item> standing, kept;
+    for (const auto& [key, item] : everything(m)) {
+      if (key.starts_with(xattr_prefix(f.ino))) standing.emplace(key, item);
+    }
+    EXPECT_EQ(standing, (std::map<std::string, Item>{{xattr_key(f.ino, "user.a"), XattrEntry{Bytes{3}}},
+                                                     {xattr_key(f.ino, "user.b"), XattrEntry{Bytes{4}}},
+                                                     {xattr_key(f.ino, "user.kept"), XattrEntry{Bytes{9}}}}))
+        << b_primary;
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u) << b_primary;
+    EXPECT_EQ(found[0].kind, Conflict::Kind::content) << b_primary;
+    const std::string ckey = conflict_key(found[0]);
+    for (const auto& [key, item] : everything(m)) {
+      if (key.starts_with(conflict_xattr_prefix(ckey))) kept.emplace(key, item);
+    }
+    EXPECT_EQ(kept, (std::map<std::string, Item>{{conflict_xattr_key(ckey, "user.a"), XattrEntry{Bytes{2}}}})) << b_primary;
+    EXPECT_EQ(Codec::head_of(codec.apply_delta(pa, result.delta, &store)), Codec::head_of(result.state)) << b_primary;
+  }
+}
+
 TEST_F(MergedMergeTest, ASeenChangeYieldsWithoutAConflict) {
   const Attr f = make(base, 1, root_ino, "f", regular());
   Branch a = base;

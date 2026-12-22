@@ -128,6 +128,12 @@ class Edit {
   std::optional<meta::Ino> named(meta::Ino parent, const std::string& name) const;
   // Every key under `prefix` now present.
   std::vector<std::string> keys_with_prefix(const std::string& prefix) const;
+  // Whether any key under `prefix` is now present, stopping at the first.
+  bool holds_any(const std::string& prefix) const;
+  // Whether the number holds content entries (M.25's, an unlinked file's left for collection).
+  bool holds_content(meta::Ino ino) const;
+  // The file's attribute `name` now (M.27), none when it holds none.
+  std::optional<Bytes> xattr_value(meta::Ino ino, const std::string& name) const;
   // A directory that exists: stale when the inode is gone, not_directory when it is not one.
   meta::Error directory(meta::InodeRef ino) const;
   // Whether `dir` is `ancestor` or lies below it.

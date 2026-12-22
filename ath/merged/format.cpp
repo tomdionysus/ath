@@ -48,6 +48,7 @@ constexpr uint8_t tag_listed = 3;
 constexpr uint8_t tag_conflict = 4;
 constexpr uint8_t tag_extent = 5;
 constexpr uint8_t tag_volume = 6;
+constexpr uint8_t tag_xattr = 7;
 // The volume record's own layout (decision 45): a later one is refused.
 constexpr uint8_t volume_version = 1;
 
@@ -71,6 +72,8 @@ constexpr char key_conflict = 'x';
 constexpr char key_extent = 'e';
 constexpr char key_conflict_extent = 'y';
 constexpr char key_volume = 'v';
+constexpr char key_xattr = 'a';
+constexpr char key_conflict_xattr = 'b';
 constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
 constexpr size_t conflict_extent_key_bytes = conflict_key_bytes + 8;
@@ -163,6 +166,18 @@ ExtentEntry read_entry(Reader& in) {
   return entry;
 }
 
+void write_xattr(Writer& out, const XattrEntry& entry) {
+  if (entry.value.size() > meta::xattr_value_max) throw std::invalid_argument("merged format: an extended attribute's value past its bound");
+  out.bytes(entry.value);
+}
+
+XattrEntry read_xattr(Reader& in) { return XattrEntry{in.bytes(meta::xattr_value_max)}; }
+
+// An attribute's name as a key holds it: 1 to xattr_name_max bytes, no NUL.
+bool valid_xattr_name(std::string_view name) { return !name.empty() && name.size() <= meta::xattr_name_max && name.find('\0') == std::string_view::npos; }
+
+bool known_conflict_kind(uint8_t kind) { return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle); }
+
 // The extents as fixed records. Throws std::invalid_argument for an object id that is not Dagda's.
 Bytes extent_records(const data::ExtentMap& map) {
   Writer out;
@@ -233,11 +248,6 @@ void write_fields(Writer& out, const FileRecord& record) {
   write_stamp(out, record.name_stamp);
   write_stamp(out, record.content_stamp);
   out.string(record.target);
-  out.u32(static_cast<uint32_t>(record.xattrs.size()));
-  for (const auto& [name, value] : record.xattrs) {
-    out.string(name);
-    out.bytes(value);
-  }
 }
 
 FileRecord read_fields(Reader& in) {
@@ -258,17 +268,6 @@ FileRecord read_fields(Reader& in) {
   record.name_stamp = read_stamp(in);
   record.content_stamp = read_stamp(in);
   record.target = in.string(meta::symlink_max);
-  const uint32_t count = in.u32();
-  if (count > xattr_count_max) throw DecodeError("merged format: too many extended attributes");
-  size_t bytes = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    auto name = in.string(meta::xattr_name_max);
-    auto value = in.bytes(meta::xattr_value_max);
-    bytes += name.size() + value.size();
-    if (bytes > xattr_bytes_max) throw DecodeError("merged format: extended attributes past their bound");
-    if (!record.xattrs.empty() && !(record.xattrs.rbegin()->first < name)) throw DecodeError("merged format: extended attributes out of order");
-    record.xattrs.emplace(std::move(name), std::move(value));
-  }
   return record;
 }
 
@@ -570,6 +569,82 @@ std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::stri
   return std::make_pair(std::move(conflict), get_be64(key, conflict_key_bytes));
 }
 
+std::string xattr_prefix(Ino ino) {
+  std::string key(1, key_xattr);
+  put_be64(key, ino);
+  return key;
+}
+
+std::string xattr_key(Ino ino, std::string_view name) {
+  auto key = xattr_prefix(ino);
+  key.append(name);
+  return key;
+}
+
+std::optional<std::pair<Ino, std::string>> xattr_of_key(std::string_view key) {
+  if (key.size() <= 9 || key[0] != key_xattr) return std::nullopt;
+  return std::make_pair(get_be64(key, 1), std::string(key.substr(9)));
+}
+
+std::string conflict_xattr_prefix(const std::string& conflict_key) {
+  std::string key = conflict_key;
+  if (!key.empty()) key[0] = key_conflict_xattr;
+  return key;
+}
+
+std::string conflict_xattr_key(const std::string& conflict_key, std::string_view name) {
+  auto key = conflict_xattr_prefix(conflict_key);
+  key.append(name);
+  return key;
+}
+
+std::array<std::string, 2> content_prefixes(Ino ino) { return {extent_prefix(ino), xattr_prefix(ino)}; }
+
+std::optional<Ino> content_of_key(std::string_view key) {
+  if (const auto extent = extent_of_key(key)) return extent->first;
+  if (const auto xattr = xattr_of_key(key)) return xattr->first;
+  return std::nullopt;
+}
+
+std::string content_key_for(std::string_view key, Ino ino) {
+  if (!content_of_key(key)) throw std::logic_error("merged format: moving a key that is no content entry");
+  std::string out(1, key[0]);
+  put_be64(out, ino);
+  out.append(key.substr(9));
+  return out;
+}
+
+std::array<std::string, 2> conflict_content_prefixes(const std::string& conflict_key) {
+  return {conflict_extent_prefix(conflict_key), conflict_xattr_prefix(conflict_key)};
+}
+
+std::array<std::string, 2> conflict_contents_prefixes(Ino ino) {
+  std::string xattrs(1, key_conflict_xattr);
+  put_be64(xattrs, ino);
+  return {conflict_extents_prefix(ino), xattrs};
+}
+
+std::optional<std::string> conflict_content_of_key(std::string_view key) {
+  if (key.size() <= conflict_key_bytes) return std::nullopt;
+  if (key[0] != key_conflict_extent && key[0] != key_conflict_xattr) return std::nullopt;
+  if (key[0] == key_conflict_extent && key.size() != conflict_extent_key_bytes) return std::nullopt;
+  std::string conflict(key.substr(0, conflict_key_bytes));
+  conflict[0] = key_conflict;
+  return conflict;
+}
+
+std::string conflict_content_key(const std::string& conflict_key, std::string_view key) {
+  if (extent_of_key(key)) return conflict_extent_prefix(conflict_key) + std::string(key.substr(9));
+  if (xattr_of_key(key)) return conflict_xattr_prefix(conflict_key) + std::string(key.substr(9));
+  throw std::logic_error("merged format: keeping a key that is no content entry");
+}
+
+std::string conflict_content_moved(std::string_view key, const std::string& conflict_key) {
+  if (!conflict_content_of_key(key)) throw std::logic_error("merged format: moving a key that is no conflict's content entry");
+  const std::string tail(key.substr(conflict_key_bytes));
+  return key[0] == key_conflict_extent ? conflict_extent_prefix(conflict_key) + tail : conflict_xattr_prefix(conflict_key) + tail;
+}
+
 std::optional<std::string> volume_fault(const Volume& volume) {
   const uint64_t size = volume.extent_size;
   if (size < volume_extent_min || size > volume_extent_max || (size & (size - 1)) != 0) return "an extent size out of its bounds or not a power of two";
@@ -608,6 +683,11 @@ bool valid_key(std::string_view key) {
     }
     case key_volume:
       return key.size() == 1;
+    case key_xattr:
+      return key.size() > 9 && get_be64(key, 1) != 0 && valid_xattr_name(key.substr(9));
+    case key_conflict_xattr:
+      return key.size() > conflict_key_bytes && get_be64(key, 1) != 0 && known_conflict_kind(static_cast<uint8_t>(key[9])) &&
+             valid_xattr_name(key.substr(conflict_key_bytes));
     default:
       return false;
   }
@@ -642,6 +722,11 @@ bool valid_entry(std::string_view key, const Item& item) {
       const auto* volume = std::get_if<Volume>(&item);
       return volume != nullptr && !volume_fault(*volume);
     }
+    case key_xattr:
+    case key_conflict_xattr: {
+      const auto* entry = std::get_if<XattrEntry>(&item);
+      return entry != nullptr && entry->value.size() <= meta::xattr_value_max;
+    }
     default:
       return false;
   }
@@ -674,13 +759,6 @@ std::optional<std::string> record_fault(const FileRecord& record) {
   if (record.keyed && record.extents.extent_count() != 0) return "a keyed record holding extents of its own";
   if (record.keyed && record.stored > record.extents.size()) return "a keyed record storing more than its size";
   if (!record.keyed && record.stored != 0) return "a stored count on a record holding its extents";
-  if (record.xattrs.size() > xattr_count_max) return "too many extended attributes";
-  size_t bytes = 0;
-  for (const auto& [name, value] : record.xattrs) {
-    if (name.empty() || name.size() > meta::xattr_name_max || value.size() > meta::xattr_value_max) return "an extended attribute out of its bounds";
-    bytes += name.size() + value.size();
-  }
-  if (bytes > xattr_bytes_max) return "extended attributes past their bound";
   return std::nullopt;
 }
 
@@ -703,6 +781,9 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
   } else if (const auto* volume = std::get_if<Volume>(&item)) {
     out.u8(tag_volume);
     write_volume(out, *volume);
+  } else if (const auto* xattr = std::get_if<XattrEntry>(&item)) {
+    out.u8(tag_xattr);
+    write_xattr(out, *xattr);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -735,6 +816,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       return read_entry(in);
     case tag_volume:
       return read_volume(in);
+    case tag_xattr:
+      return read_xattr(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -781,6 +864,9 @@ TreeRecordShape Values::shape(Reader& in) const {
     case tag_volume:
       (void)read_volume(in);
       break;
+    case tag_xattr:
+      (void)read_xattr(in);
+      break;
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -816,6 +902,9 @@ void write_flat_item(Writer& out, const Item& item) {
   } else if (const auto* volume = std::get_if<Volume>(&item)) {
     out.u8(tag_volume);
     write_volume(out, *volume);
+  } else if (const auto* xattr = std::get_if<XattrEntry>(&item)) {
+    out.u8(tag_xattr);
+    write_xattr(out, *xattr);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -847,6 +936,8 @@ Item read_flat_item(Reader& in) {
       return read_entry(in);
     case tag_volume:
       return read_volume(in);
+    case tag_xattr:
+      return read_xattr(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }

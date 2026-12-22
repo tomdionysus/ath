@@ -412,8 +412,12 @@ Reply<std::vector<std::string>> Namespace::listxattr(Ino ino, const Caller& call
   const Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   std::vector<std::string> names;
+  size_t bytes = 0;
   for (const auto& [name, value] : node->xattrs) {
-    if (xattr_allowed(node->attr.type, name, caller) == Error::none) names.push_back(name);
+    if (xattr_allowed(node->attr.type, name, caller) != Error::none) continue;
+    bytes += name.size() + 1;
+    if (bytes > xattr_list_max) return refuse(Error::too_big);
+    names.push_back(name);
   }
   return Reply<std::vector<std::string>>::success(std::move(names));
 }

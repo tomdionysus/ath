@@ -76,9 +76,9 @@ project:
         volume.xattr_value_max, volume.link_max, up to 2^32 - 1 links). A
         volume numbers 2^64 files less a few reserved: each node numbers under
         24-bit prefixes of its own and claims another when its newest fills.
-        One still sits below the reference and is being lifted: extended
-        attributes are capped at 128 per file. A truncate or punch of any size is one
-        commit, and a libath read reads to its end, up to 2 GiB less a page,
+        A file holds any number of extended attributes, bounded by the space
+        alone, and a listing returns up to 65,536 bytes of names. A truncate
+        or punch of any size is one commit, and a libath read reads to its end, up to 2 GiB less a page,
         each 1 MiB part from one snapshot. TODO/2026-12-13-posix-audit.md.
       - >-
         While both sides of a split stay writable, the merged engine cannot

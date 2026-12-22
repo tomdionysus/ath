@@ -65,6 +65,8 @@ inline constexpr size_t symlink_max = 4095;
 inline constexpr size_t xattr_name_max = 255;
 inline constexpr size_t xattr_value_max = 65536;
 inline constexpr uint32_t link_max = 65000;
+// The most one attribute listing returns, each name and its NUL (the kernel's XATTR_LIST_MAX).
+inline constexpr size_t xattr_list_max = 65536;
 // The least each settable limit may be (POSIX's _POSIX_NAME_MAX, _POSIX_SYMLINK_MAX and
 // _POSIX_LINK_MAX), and the most links (XFS's).
 inline constexpr size_t name_max_least = 14;

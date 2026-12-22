@@ -41,8 +41,8 @@ struct Version {
   std::optional<FileRecord> primary;
   std::optional<FileRecord> secondary;
   std::optional<FileRecord> settled;
-  // Set when the settled content is the secondary's: a keyed file then takes the secondary's 'e'
-  // entries, the primary's tree holding its own.
+  // Set when the settled content is the secondary's: the file then takes the secondary's content
+  // entries ('e' and 'a', M.27), the primary's tree holding its own.
   bool content_secondary = false;
 };
 
@@ -91,10 +91,10 @@ class Merging {
       } else if (key == volume_key()) {
         // One volume's heads hold one record from founding on (decision 45).
         return "the heads are of two volumes";
-      } else if (const auto extent = extent_of_key(key)) {
-        _entries[extent->first].emplace_back(key, difference);
-      } else if (const auto held = conflict_extent_of_key(key)) {
-        _held[held->first].emplace_back(key, difference);
+      } else if (const auto content = content_of_key(key)) {
+        _entries[*content].emplace_back(key, difference);
+      } else if (const auto held = conflict_content_of_key(key)) {
+        _held[*held].emplace_back(key, difference);
       }
     }
     if (auto why = renumber()) return why;
@@ -257,11 +257,30 @@ class Merging {
       for (const Head* head : {&_p, &_s}) {
         pause();
         const auto item = _tree.lookup(*head->root, file_key(ino), _reader, false);
-        if (item && std::get<FileRecord>(*item).born != record.born) free = false;
+        if (item) {
+          if (std::get<FileRecord>(*item).born != record.born) free = false;
+        } else if (holds_content(*head, ino)) {
+          // An unlinked file's entries, left for collection (M.25), are not the moved file's.
+          free = false;
+        }
       }
       if (free) return ino;
     }
     return std::nullopt;
+  }
+
+  // Whether the head holds content entries under the number, stopping at the first.
+  bool holds_content(const Head& head, Ino ino) {
+    for (const auto& prefix : content_prefixes(ino)) {
+      bool found = false;
+      pause();
+      _tree.walk_from(*head.root, _reader, prefix, [&](Tree::Item&& item) {
+        found = item.first.compare(0, prefix.size(), prefix) == 0;
+        return false;
+      });
+      if (found) return true;
+    }
+    return false;
   }
 
   // The primary's record of a file the heads agree on, read once.
@@ -536,13 +555,16 @@ class Merging {
         if (!supersedes(conflict, std::get<Conflict>(*item))) continue;
         _replaced.insert(key);
       }
-      if (conflict.alternative.keyed) {
-        // A keyed alternative keeps the entries of the side its content came from (decision 43).
-        auto& kept = _kept[key];
-        const Head& from = side == Side::primary ? _p : _s;
+      // The alternative keeps the content entries of the side its content came from: its attributes
+      // (M.27), and its extents when keyed (decision 43).
+      auto& kept = _kept[key];
+      const Head& from = side == Side::primary ? _p : _s;
+      const auto prefixes = content_prefixes(conflict.alternative.ino);
+      for (size_t i = 0; i < prefixes.size(); ++i) {
+        if (i == 0 && !conflict.alternative.keyed) continue;
         pause();
-        _tree.for_each_with_prefix(*from.root, _reader, extent_prefix(conflict.alternative.ino),
-                                   [&](const std::string& at, const Item& item) { kept[conflict_extent_key(key, extent_of_key(at)->second)] = item; });
+        _tree.for_each_with_prefix(*from.root, _reader, prefixes[i],
+                                   [&](const std::string& at, const Item& item) { kept[conflict_content_key(key, at)] = item; });
       }
       _conflicts[key] = std::move(conflict);
       ++_created;
@@ -639,9 +661,11 @@ class Merging {
         }
         auto& kept = _kept[key];
         kept.clear();
-        pause();
-        _tree.for_each_with_prefix(*from.root, _reader, conflict_extent_prefix(old),
-                                   [&](const std::string& at, const Item& item) { kept[conflict_extent_key(key, conflict_extent_of_key(at)->second)] = item; });
+        for (const auto& prefix : conflict_content_prefixes(old)) {
+          pause();
+          _tree.for_each_with_prefix(*from.root, _reader, prefix,
+                                     [&](const std::string& at, const Item& item) { kept[conflict_content_moved(at, key)] = item; });
+        }
         _conflicts[key] = std::move(conflict);
       }
     }
@@ -656,6 +680,11 @@ class Merging {
 
   void claim(const FileRecord& record) {
     for (const auto& piece : record.extents.pieces()) claim(piece);
+  }
+
+  // A content entry's piece, when it is an extent; an attribute names none.
+  void claim(const Item& entry) {
+    if (const auto* extent = std::get_if<ExtentEntry>(&entry)) claim(extent->piece);
   }
 
   // The settled files and conflicts as changes to the primary's tree: erasures first, so a name
@@ -679,21 +708,25 @@ class Merging {
         claim(*now);
       }
       // Content is whole-file (M.7): a file whose content is the secondary's takes the secondary's
-      // extent entries where the heads differ; where they agree, the primary's tree holds them
-      // already. Entries of a file gone, or whose record the heads agree on, are left for
-      // collection (decision 41).
+      // content entries, extents and attributes (M.27), where the heads differ; where they agree,
+      // the primary's tree holds them already. Entries of a file gone, or whose record the heads
+      // agree on, are left for collection (decision 41).
       const auto move = _moved.find(ino);
       if (move != _moved.end() && (move->second.side == Side::secondary) == version.content_secondary) {
-        // A moved file's content from the side it moved on: its extents, from under the number it
+        // A moved file's content from the side it moved on: its entries, from under the number it
         // left, replace any the primary holds under its new one.
         const Head& from = move->second.side == Side::primary ? _p : _s;
-        pause();
-        _tree.for_each_with_prefix(*_p.root, _reader, extent_prefix(ino), [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
-        pause();
-        _tree.for_each_with_prefix(*from.root, _reader, extent_prefix(move->second.from), [&](const std::string& at, const Item& item) {
-          claim(std::get<ExtentEntry>(item).piece);
-          put[extent_key(ino, extent_of_key(at)->second)] = item;
-        });
+        for (const auto& prefix : content_prefixes(ino)) {
+          pause();
+          _tree.for_each_with_prefix(*_p.root, _reader, prefix, [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        }
+        for (const auto& prefix : content_prefixes(move->second.from)) {
+          pause();
+          _tree.for_each_with_prefix(*from.root, _reader, prefix, [&](const std::string& at, const Item& item) {
+            claim(item);
+            put[content_key_for(at, ino)] = item;
+          });
+        }
       } else if (version.content_secondary) {
         if (const auto entries = _entries.find(ino); entries != _entries.end()) {
           for (const auto& [key, difference] : entries->second) {
@@ -701,7 +734,7 @@ class Merging {
               erase[key] = std::nullopt;
               continue;
             }
-            claim(std::get<ExtentEntry>(*difference.after).piece);
+            claim(*difference.after);
             put[key] = *difference.after;
           }
         }
@@ -713,18 +746,22 @@ class Merging {
     }
     for (auto& [key, conflict] : _conflicts) {
       if (!conflict) {
-        // A conflict dropped takes the extents it held in the primary's tree with it.
+        // A conflict dropped takes the content entries it held in the primary's tree with it.
         erase[key] = std::nullopt;
-        pause();
-        _tree.for_each_with_prefix(*_p.root, _reader, conflict_extent_prefix(key), [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        for (const auto& prefix : conflict_content_prefixes(key)) {
+          pause();
+          _tree.for_each_with_prefix(*_p.root, _reader, prefix, [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        }
         continue;
       }
       claim(conflict->alternative);
       put[key] = *conflict;
       if (_replaced.count(key) != 0) {
-        // The alternative replaced takes its extents with it; the new one's are put below.
-        pause();
-        _tree.for_each_with_prefix(*_p.root, _reader, conflict_extent_prefix(key), [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        // The alternative replaced takes its entries with it; the new one's are put below.
+        for (const auto& prefix : conflict_content_prefixes(key)) {
+          pause();
+          _tree.for_each_with_prefix(*_p.root, _reader, prefix, [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+        }
       }
       if (const auto kept = _kept.find(key); kept != _kept.end()) {
         for (const auto& [at, item] : kept->second) {
@@ -732,7 +769,7 @@ class Merging {
             erase[at] = std::nullopt;
             continue;
           }
-          claim(std::get<ExtentEntry>(*item).piece);
+          claim(*item);
           put[at] = *item;
         }
       }
@@ -752,15 +789,15 @@ class Merging {
   // The primary's record of a file as its tree holds it, where a move changed it: the file that left
   // a number, nothing under the number it took, a child whose parent moved.
   std::map<Ino, std::optional<FileRecord>> _original;
-  // The extent entries the heads differ on, by file.
+  // The content entries (extents and attributes) the heads differ on, by file.
   std::map<Ino, std::vector<std::pair<std::string, Tree::Difference>>> _entries;
   std::map<Ino, std::optional<FileRecord>> _agreed;
-  // The entries of a conflict's keyed alternative the heads differ on, by conflict key.
+  // The content entries of a conflict's alternative the heads differ on, by conflict key.
   std::map<std::string, std::vector<std::pair<std::string, Tree::Difference>>> _held;
   // Conflicts this merge made, each with the side its alternative's content came from.
   std::vector<std::pair<Conflict, Side>> _made;
   std::map<std::string, std::optional<Conflict>> _conflicts;
-  // The extent entries a conflict written by this merge brings, by conflict key (decision 43).
+  // The content entries a conflict written by this merge brings, by conflict key (decision 43, M.27).
   std::map<std::string, Tree::Changes> _kept;
   // The conflicts in the primary's tree a made conflict replaces.
   std::set<std::string> _replaced;

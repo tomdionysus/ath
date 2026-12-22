@@ -90,7 +90,6 @@ FileRecord file(Ino ino, const std::string& name, size_t extents) {
   out.born = stamp(9, 1, 1);
   out.name_stamp = stamp(10, 1, 1);
   out.content_stamp = stamp(11, 1, 2);
-  out.xattrs["user.a"] = Bytes{1, 2, 3};
   for (size_t i = 0; i < extents; ++i) EXPECT_TRUE(out.extents.write(i * 10, piece(static_cast<uint8_t>(i + 1), 10), 0, 10));
   return out;
 }
@@ -206,12 +205,9 @@ TEST(MergedFormatRecordTest, RecordFaults) {
   f = file(make_ino(1, 1), "a", 0);
   f.mode = 0100644;
   EXPECT_TRUE(record_fault(f).has_value());
-  f = file(make_ino(1, 1), "a", 0);
-  for (size_t i = 0; i <= xattr_count_max; ++i) f.xattrs["user." + std::to_string(i)] = Bytes{1};
-  EXPECT_TRUE(record_fault(f).has_value());
-  f = file(make_ino(1, 1), "a", 0);
-  f.xattrs["user.big"] = Bytes(meta::xattr_value_max + 1);
-  EXPECT_TRUE(record_fault(f).has_value());
+  // An attribute is an entry of its own (M.27): its value's bound is the entry's.
+  EXPECT_TRUE(valid_entry(xattr_key(make_ino(1, 1), "user.big"), XattrEntry{Bytes(meta::xattr_value_max)}));
+  EXPECT_FALSE(valid_entry(xattr_key(make_ino(1, 1), "user.big"), XattrEntry{Bytes(meta::xattr_value_max + 1)}));
 }
 
 TEST_F(MergedFormatTest, ItemsRoundTrip) {
@@ -240,7 +236,7 @@ TEST_F(MergedFormatTest, AReadWithoutChildrenKeepsTheSizeAndIsPartial) {
   EXPECT_EQ(back.extents.size(), f.extents.size());
   EXPECT_EQ(back.extents.extent_count(), 0u);
   EXPECT_EQ(back.name, f.name);
-  EXPECT_EQ(back.xattrs, f.xattrs);
+  EXPECT_EQ(back.content_stamp, f.content_stamp);
   // Few extents live in the record: nothing is left out.
   const auto small = file(make_ino(1, 2), "small", 3);
   EXPECT_EQ(round_trip(small, false), Item(small));
@@ -706,6 +702,78 @@ TEST(MergedFormatExtentTest, AConflictsExtentsAreEntriesUnderItsKey) {
   EXPECT_FALSE(valid_key(conflict_extent_key(conflict_prefix(0) + key.substr(9), 10)));
   EXPECT_FALSE(conflict_extent_of_key(extent_key(ino, 10)).has_value());
   EXPECT_FALSE(conflict_extent_of_key(key).has_value());
+}
+
+TEST(MergedFormatExtentTest, AnAttributeIsAnEntryUnderItsFileAndName) {
+  // M.27: 'a' ino name holds one attribute's value; 'b' the same under a conflict's key.
+  const Ino ino = make_ino(1, 7);
+  const auto key = xattr_key(ino, "user.k");
+  EXPECT_EQ(key.rfind(xattr_prefix(ino), 0), 0u);
+  EXPECT_TRUE(valid_key(key));
+  EXPECT_TRUE(valid_entry(key, XattrEntry{Bytes{1, 2}}));
+  EXPECT_TRUE(valid_entry(key, XattrEntry{}));
+  const auto back = xattr_of_key(key);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->first, ino);
+  EXPECT_EQ(back->second, "user.k");
+  // Each file's attributes lie apart from the next file's.
+  EXPECT_LT(xattr_key(ino, std::string(meta::xattr_name_max, '\xff')), xattr_prefix(ino + 1));
+  // The faults refused: no name, a name past its bound or holding a NUL, inode 0, another value.
+  EXPECT_FALSE(valid_key(xattr_prefix(ino)));
+  EXPECT_TRUE(valid_key(xattr_key(ino, std::string(meta::xattr_name_max, 'n'))));
+  EXPECT_FALSE(valid_key(xattr_key(ino, std::string(meta::xattr_name_max + 1, 'n'))));
+  EXPECT_FALSE(valid_key(xattr_key(ino, std::string("user.\0k", 7))));
+  EXPECT_FALSE(valid_key(xattr_key(0, "user.k")));
+  EXPECT_FALSE(valid_entry(key, entry(1, 10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), XattrEntry{Bytes{1}}));
+  // Content entries: a file's extents and attributes, and the same under another number.
+  EXPECT_EQ(content_of_key(key), std::optional<Ino>(ino));
+  EXPECT_EQ(content_of_key(extent_key(ino, 10)), std::optional<Ino>(ino));
+  EXPECT_FALSE(content_of_key(file_key(ino)).has_value());
+  EXPECT_EQ(content_key_for(key, ino + 1), xattr_key(ino + 1, "user.k"));
+  EXPECT_EQ(content_key_for(extent_key(ino, 10), ino + 1), extent_key(ino + 1, 10));
+  const auto prefixes = content_prefixes(ino);
+  EXPECT_EQ(prefixes[0], extent_prefix(ino));
+  EXPECT_EQ(prefixes[1], xattr_prefix(ino));
+
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(ino, "a", 0)};
+  const std::string ckey = conflict_key(content);
+  const auto kept = conflict_content_key(ckey, key);
+  EXPECT_EQ(kept, conflict_xattr_key(ckey, "user.k"));
+  EXPECT_EQ(kept.rfind(conflict_xattr_prefix(ckey), 0), 0u);
+  EXPECT_EQ(kept.rfind(conflict_contents_prefixes(ino)[1], 0), 0u);
+  EXPECT_TRUE(valid_entry(kept, XattrEntry{Bytes{3}}));
+  EXPECT_EQ(conflict_content_of_key(kept), std::optional<std::string>(ckey));
+  EXPECT_EQ(conflict_content_key(ckey, extent_key(ino, 10)), conflict_extent_key(ckey, 10));
+  EXPECT_EQ(conflict_content_of_key(conflict_extent_key(ckey, 10)), std::optional<std::string>(ckey));
+  EXPECT_FALSE(conflict_content_of_key(key).has_value());
+  EXPECT_FALSE(conflict_content_of_key(ckey).has_value());
+  EXPECT_FALSE(valid_key(conflict_xattr_prefix(ckey)));
+  std::string odd = kept;
+  odd[9] = 9;
+  EXPECT_FALSE(valid_key(odd));
+  // Moved to another conflict's key, an entry keeps its kind and its tail.
+  Conflict other = content;
+  other.alternative.ino = ino + 1;
+  const std::string okey = conflict_key(other);
+  EXPECT_EQ(conflict_content_moved(kept, okey), conflict_xattr_key(okey, "user.k"));
+  EXPECT_EQ(conflict_content_moved(conflict_extent_key(ckey, 10), okey), conflict_extent_key(okey, 10));
+}
+
+TEST_F(MergedFormatTest, AnAttributeEntryRoundTripsInEveryForm) {
+  const XattrEntry value{Bytes{1, 2, 3}};
+  EXPECT_EQ(round_trip(value), Item(value));
+  EXPECT_EQ(round_trip(XattrEntry{}), Item(XattrEntry{}));
+  const XattrEntry largest{Bytes(meta::xattr_value_max, 7)};
+  EXPECT_EQ(round_trip(largest), Item(largest));
+  HeadDelta delta;
+  delta.upsert[xattr_key(make_ino(1, 1), "user.k")] = value;
+  EXPECT_EQ(decode_delta(encode_delta(delta)).upsert, delta.upsert);
+  // A value past the most a filesystem may set is never written.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, XattrEntry{Bytes(meta::xattr_value_max + 1)}, writer), std::invalid_argument);
+  EXPECT_TRUE(references(value).data.empty());
 }
 
 TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {

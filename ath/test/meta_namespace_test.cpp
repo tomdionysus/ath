@@ -519,6 +519,25 @@ TEST_F(NamespaceTest, ExtendedAttributesKeepTheirNamespaces) {  // X.1, X.2
   EXPECT_EQ(space.getxattr(f, "trusted.t", root).value, (data::Bytes{4}));
 }
 
+// Part 1: a listing returns at most xattr_list_max bytes of names, each with its NUL, counting only
+// the names the caller may see; past it the listing is too big and every attribute still reads.
+TEST_F(NamespaceTest, AListingPastTheKernelsBoundIsTooBig) {
+  const Ino f = make(root_ino, "f", file());
+  const auto long_name = [](size_t i) {
+    std::string name = "user." + std::to_string(i) + ".";
+    return name + std::string(ath::meta::xattr_name_max - name.size(), 'n');
+  };
+  for (size_t i = 0; i < 256; ++i) ASSERT_TRUE(space.setxattr(f, long_name(i), data::Bytes{1}, XattrFlag::create, alice).ok()) << i;
+  ASSERT_TRUE(space.setxattr(f, "trusted.t", data::Bytes{1}, XattrFlag::create, root).ok());
+  const auto listed = space.listxattr(f, alice);
+  ASSERT_TRUE(listed.ok());
+  EXPECT_EQ(listed.value.size(), 256u);
+  EXPECT_EQ(space.listxattr(f, root).error, Error::too_big);
+  ASSERT_TRUE(space.setxattr(f, "user.x", data::Bytes{2}, XattrFlag::create, alice).ok());
+  EXPECT_EQ(space.listxattr(f, alice).error, Error::too_big);
+  EXPECT_EQ(space.getxattr(f, "user.x", alice).value, (data::Bytes{2}));
+}
+
 TEST_F(NamespaceTest, CreateAndReplaceFlagsAndCtime) {  // X.3, X.5
   const Ino f = make(root_ino, "f", file());
   EXPECT_EQ(space.getxattr(f, "user.a", alice).error, Error::no_data);

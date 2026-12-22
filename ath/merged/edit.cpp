@@ -243,19 +243,75 @@ Reply<Bytes> Edit::getxattr(meta::InodeRef ino, const std::string& name, const m
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e == Error::not_permitted ? Error::no_data : e);
-  const auto it = node->xattrs.find(name);
-  if (it == node->xattrs.end()) return refuse(Error::no_data);
-  return Reply<Bytes>::success(it->second);
+  auto value = xattr_value(node->ino, name);
+  if (!value) return refuse(Error::no_data);
+  return Reply<Bytes>::success(std::move(*value));
 }
 
 Reply<std::vector<std::string>> Edit::listxattr(meta::InodeRef ino, const meta::Caller& caller) const {
   const auto node = record(ino);
   if (!node) return refuse(Error::stale);
-  std::vector<std::string> names;
-  for (const auto& [name, value] : node->xattrs) {
-    if (meta::xattr_allowed(node->type, name, caller) == Error::none) names.push_back(name);
+  // However many the file holds (M.27), a listing is the kernel's at most: each name and its NUL.
+  const std::string prefix = xattr_prefix(node->ino);
+  std::set<std::string> names;
+  size_t bytes = 0;
+  bool over = false;
+  const auto take = [&](const std::string& key, const Item& value) {
+    if (!std::holds_alternative<XattrEntry>(value)) throw dannan::net::DecodeError("merged edit: an attribute key holding something else");
+    std::string name = key.substr(prefix.size());
+    if (meta::xattr_allowed(node->type, name, caller) != Error::none) return true;
+    bytes += name.size() + 1;
+    if (bytes > meta::xattr_list_max) {
+      over = true;
+      return false;
+    }
+    names.insert(std::move(name));
+    return true;
+  };
+  if (_root) {
+    _tree.walk_from(*_root, _store, prefix, [&](Tree::Item&& item) {
+      if (!has_prefix(item.first, prefix)) return false;
+      if (_changes.count(item.first) != 0) return true;
+      return take(item.first, item.second);
+    });
   }
-  return Reply<std::vector<std::string>>::success(std::move(names));
+  for (auto it = _changes.lower_bound(prefix); !over && it != _changes.end() && has_prefix(it->first, prefix); ++it) {
+    if (it->second && !take(it->first, *it->second)) break;
+  }
+  if (over) return refuse(Error::too_big);
+  return Reply<std::vector<std::string>>::success(std::vector<std::string>(names.begin(), names.end()));
+}
+
+std::optional<Bytes> Edit::xattr_value(Ino ino, const std::string& name) const {
+  auto found = item(xattr_key(ino, name), false);
+  if (!found) return std::nullopt;
+  auto* entry = std::get_if<XattrEntry>(&*found);
+  if (entry == nullptr) throw dannan::net::DecodeError("merged edit: an attribute key holding something else");
+  return std::move(entry->value);
+}
+
+bool Edit::holds_any(const std::string& prefix) const {
+  for (auto it = _changes.lower_bound(prefix); it != _changes.end() && has_prefix(it->first, prefix); ++it) {
+    if (it->second) return true;
+  }
+  bool found = false;
+  if (_root) {
+    _tree.walk_from(*_root, _store, prefix, [&](Tree::Item&& item) {
+      if (!has_prefix(item.first, prefix)) return false;
+      // An entry this change set erased is gone; one it holds was seen above.
+      if (_changes.count(item.first) != 0) return true;
+      found = true;
+      return false;
+    });
+  }
+  return found;
+}
+
+bool Edit::holds_content(Ino ino) const {
+  for (const auto& prefix : content_prefixes(ino)) {
+    if (holds_any(prefix)) return true;
+  }
+  return false;
 }
 
 Reply<data::ExtentRange> Edit::extents(meta::InodeRef ino_ref, uint64_t offset, uint64_t length) const {
@@ -408,8 +464,11 @@ void Edit::touch_directory(Ino dir_ino, int64_t entries, int64_t subdirs) {
 
 void Edit::remove_file(const FileRecord& gone) {
   for (const auto& key : keys_with_prefix(conflict_prefix(gone.ino))) erase(key);
-  // A conflict's extents go with it (decision 43); the file's own are left for collection (41).
-  for (const auto& key : keys_with_prefix(conflict_extents_prefix(gone.ino))) erase(key);
+  // A conflict's content entries go with it (decision 43); the file's own are left for collection
+  // (41, M.25), and its number is not drawn again while they stand.
+  for (const auto& prefix : conflict_contents_prefixes(gone.ino)) {
+    for (const auto& key : keys_with_prefix(prefix)) erase(key);
+  }
   erase(file_key(gone.ino));
   erase(name_key(gone.parent, gone.name));
   erase(listing_key(gone.parent, gone.ino));
@@ -468,14 +527,16 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   if (made.type == Type::directory && uint64_t{2} + dir->subdirs + 1 > limits().link_max) return refuse(Error::too_many_links);
   // A node without a prefix is not a founding node, and numbers no file (decision 29).
   if (_prefix == 0 || !_draw) return refuse(Error::read_only);
-  // The counter is drawn (decision 50), one a file may take; a number the tree holds is drawn again.
+  // The counter is drawn (decision 50), one a file may take; a number the tree holds, as a file or as
+  // content entries an unlinked file left for collection (M.25), is drawn again.
   // Bounded: a prefix so full that every draw is held answers no_space, and says it is full so the
   // node claims another (decision 64).
   std::optional<Ino> drawn;
   for (unsigned attempt = 0; attempt < draws_max && !drawn; ++attempt) {
     const uint64_t counter = _draw() & ino_counter_max;
     if (!counter_usable(counter)) continue;
-    if (!record(make_ino(_prefix, counter))) drawn = make_ino(_prefix, counter);
+    const Ino candidate = make_ino(_prefix, counter);
+    if (!record(candidate) && !holds_content(candidate)) drawn = candidate;
   }
   if (!drawn) {
     _full = true;
@@ -671,16 +732,10 @@ Reply<> Edit::setxattr(meta::InodeRef ino, const std::string& name, const Bytes&
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
-  const auto present = node->xattrs.find(name);
-  if (const Error e = meta::xattr_set_refusal(present != node->xattrs.end(), value.size(), flag, limits()); e != Error::none) return refuse(e);
-  // The file's attribute block (format.h's bounds): full is no_space.
-  size_t bytes = name.size() + value.size();
-  for (const auto& [kept, kept_value] : node->xattrs) {
-    if (kept != name) bytes += kept.size() + kept_value.size();
-  }
-  const size_t count = node->xattrs.size() + (present == node->xattrs.end() ? 1 : 0);
-  if (count > xattr_count_max || bytes > xattr_bytes_max) return refuse(Error::no_space);
-  node->xattrs[name] = value;
+  const bool present = xattr_value(node->ino, name).has_value();
+  if (const Error e = meta::xattr_set_refusal(present, value.size(), flag, limits()); e != Error::none) return refuse(e);
+  // An entry of its own (M.27): no count or total bound but the space.
+  put(xattr_key(node->ino, name), XattrEntry{value});
   node->ctime = _stamp.time;
   node->content_stamp = _stamp;
   put_record(*node);
@@ -691,7 +746,14 @@ Reply<> Edit::removexattr(meta::InodeRef ino, const std::string& name, const met
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
-  if (node->xattrs.erase(name) == 0) return refuse(Error::no_data);
+  const std::string key = xattr_key(node->ino, name);
+  if (!xattr_value(node->ino, name)) return refuse(Error::no_data);
+  // One this change set made, and the tree lacks, is simply dropped from the set.
+  if (_changes.count(key) != 0 && !(_root && _tree.lookup(*_root, key, _store, false))) {
+    _changes.erase(key);
+  } else {
+    erase(key);
+  }
   node->ctime = _stamp.time;
   node->content_stamp = _stamp;
   put_record(*node);

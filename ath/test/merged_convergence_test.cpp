@@ -279,6 +279,18 @@ class MergedConvergenceTest : public ::testing::Test {
     }
     return out;
   }
+  // A file's attribute in node `n`'s head, and a conflict's alternative's, by its value (M.27);
+  // nothing when it holds none.
+  std::optional<Bytes> attribute(size_t n, Ino ino, const std::string& name) { return attribute_at(n, xattr_key(ino, name)); }
+  std::optional<Bytes> attribute(size_t n, const Conflict& conflict, const std::string& name) {
+    return attribute_at(n, conflict_xattr_key(conflict_key(conflict), name));
+  }
+  std::optional<Bytes> attribute_at(size_t n, const std::string& key) {
+    const auto items = items_of(Codec::head_of(nodes[n]->heads.head()));
+    const auto found = items.find(key);
+    if (found == items.end()) return std::nullopt;
+    return std::get<XattrEntry>(found->second).value;
+  }
 
   static Hash256 hash_of(const Head& head) {
     const Bytes bytes = encode_head(head);
@@ -401,9 +413,10 @@ class MergedConvergenceTest : public ::testing::Test {
   static std::string describe(const std::string& key, const Item& item) {
     std::string out = std::string(1, key.empty() ? '?' : key[0]) + " key of " + std::to_string(key.size()) + " bytes: ";
     if (const auto* file = std::get_if<FileRecord>(&item)) {
-      out += "file " + std::to_string(file->ino) + " " + file->name + " in " + std::to_string(file->parent) + ", " + std::to_string(file->xattrs.size()) +
-             " xattrs, entries " + std::to_string(file->entries) + ", content " + std::to_string(file->content_stamp.time) + ", name " +
-             std::to_string(file->name_stamp.time);
+      out += "file " + std::to_string(file->ino) + " " + file->name + " in " + std::to_string(file->parent) + ", entries " + std::to_string(file->entries) +
+             ", content " + std::to_string(file->content_stamp.time) + ", name " + std::to_string(file->name_stamp.time);
+    } else if (const auto* xattr = std::get_if<XattrEntry>(&item)) {
+      out += "attribute of " + std::to_string(xattr->value.size()) + " bytes";
     } else if (const auto* link = std::get_if<NameLink>(&item)) {
       out += "name of " + std::to_string(link->ino);
     } else if (const auto* conflict = std::get_if<Conflict>(&item)) {
@@ -438,12 +451,19 @@ class MergedConvergenceTest : public ::testing::Test {
   bool holds(const Bytes& value, const Bytes& write) const {
     const Change& change = changes.at(decode_index(write));
     const Snapshot& snapshot = snapshots.at(std::string(value.begin(), value.end()));
-    // The file, and the copies of it kept as conflicts.
+    // The file, and the copies of it kept as conflicts; and where each keeps the attribute (M.27).
     std::vector<const FileRecord*> copies;
-    if (const auto found = snapshot.items.find(file_key(change.ino)); found != snapshot.items.end()) copies.push_back(&std::get<FileRecord>(found->second));
+    std::vector<std::string> attributes;
+    if (const auto found = snapshot.items.find(file_key(change.ino)); found != snapshot.items.end()) {
+      copies.push_back(&std::get<FileRecord>(found->second));
+      attributes.push_back(xattr_key(change.ino, change.name));
+    }
     for (auto at = snapshot.items.lower_bound(conflict_prefix(change.ino)); at != snapshot.items.end() && at->first.starts_with(conflict_prefix(change.ino));
          ++at) {
-      if (const auto* conflict = std::get_if<Conflict>(&at->second)) copies.push_back(&conflict->alternative);
+      if (const auto* conflict = std::get_if<Conflict>(&at->second)) {
+        copies.push_back(&conflict->alternative);
+        attributes.push_back(conflict_xattr_key(at->first, change.name));
+      }
     }
     const auto acknowledged = [&](const std::function<bool(const Change&)>& excuse) {
       for (const auto& other : changes) {
@@ -455,9 +475,9 @@ class MergedConvergenceTest : public ::testing::Test {
       case Change::Kind::make:
         return !copies.empty() || acknowledged([](const Change& other) { return other.kind == Change::Kind::remove; });
       case Change::Kind::set:
-        for (const auto* copy : copies) {
-          const auto found = copy->xattrs.find(change.name);
-          if (found != copy->xattrs.end() && found->second == change.value) return true;
+        for (const auto& key : attributes) {
+          const auto found = snapshot.items.find(key);
+          if (found != snapshot.items.end() && std::get<XattrEntry>(found->second).value == change.value) return true;
         }
         // A later change to the file that saw it (M.8, M.12).
         return acknowledged([&](const Change& other) { return other.kind != Change::Kind::make && dagda::heads::clock_covers(other.clock, change.dot); });
@@ -568,7 +588,7 @@ TEST_F(MergedConvergenceTest, ARemovalYieldsToAChangeItDidNotSee) {
   const auto found = lookup(2, root_ino, "f");
   ASSERT_TRUE(found) << "the removal undid a change it had not seen";
   EXPECT_EQ(found->ino, file);
-  EXPECT_EQ(record(2, file)->xattrs.at("user.a"), value);
+  EXPECT_EQ(attribute(2, file, "user.a"), value);
 }
 
 // settle, content: two changes to one file that did not see each other; the later stands, the
@@ -584,11 +604,12 @@ TEST_F(MergedConvergenceTest, TwoUnseenChangesToAFileKeepTheLaterAndAContentConf
   const Bytes g_later = set(2, g, "user.v");
   converge();
   for (const auto& [file, earlier, later] : {std::tuple{f, f_earlier, f_later}, std::tuple{g, g_earlier, g_later}}) {
-    EXPECT_EQ(record(1, file)->xattrs.at("user.v"), later) << "of " << file << " the later change did not stand";
+    ASSERT_TRUE(record(1, file));
+    EXPECT_EQ(attribute(1, file, "user.v"), later) << "of " << file << " the later change did not stand";
     const auto kept = conflicts(1, file);
     ASSERT_EQ(kept.size(), 1u);
     EXPECT_EQ(kept[0].kind, Conflict::Kind::content);
-    EXPECT_EQ(kept[0].alternative.xattrs.at("user.v"), earlier);
+    EXPECT_EQ(attribute(1, kept[0], "user.v"), earlier);
   }
 }
 
@@ -606,7 +627,7 @@ TEST_F(MergedConvergenceTest, ARenamedFileKeepsAChangeFromTheOtherSide) {
   ASSERT_TRUE(found) << "the file lost its new name";
   EXPECT_EQ(found->ino, file);
   EXPECT_FALSE(lookup(2, root_ino, "f"));
-  EXPECT_EQ(record(0, file)->xattrs.at("user.a"), value);
+  EXPECT_EQ(attribute(0, file, "user.a"), value);
 }
 
 // restore_parents: a directory removed on one side while a file was made in it on the other comes
@@ -657,7 +678,7 @@ TEST_F(MergedConvergenceTest, TwoFilesForOneNameKeepTheLaterAndANameConflict) {
   const auto kept = conflicts(2, earlier);
   ASSERT_EQ(kept.size(), 1u);
   EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
-  EXPECT_TRUE(kept[0].alternative.xattrs.contains("user.a"));
+  EXPECT_TRUE(attribute(2, kept[0], "user.a"));
 }
 
 // resolve_clashes: a directory holding entries keeps its name over a file made later under it on
@@ -715,7 +736,7 @@ TEST_F(MergedConvergenceTest, AFileARenameReplacedComesBackWithItsChangeAndGives
   const auto kept = conflicts(1, f);
   ASSERT_EQ(kept.size(), 1u);
   EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
-  EXPECT_EQ(kept[0].alternative.xattrs.at("user.a"), value);
+  EXPECT_EQ(attribute(1, kept[0], "user.a"), value);
 }
 
 // settle_conflicts: a file with a content conflict, removed on one side where the other made no
@@ -751,8 +772,7 @@ TEST_F(MergedConvergenceTest, AFileThatGaveWayAndCameBackWithAChangeGivesWayHold
   const auto kept = conflicts(2, loser);
   ASSERT_EQ(kept.size(), 1u) << "one pair is one conflict";
   EXPECT_EQ(kept[0].kind, Conflict::Kind::name);
-  ASSERT_TRUE(kept[0].alternative.xattrs.contains("user.late")) << "the conflict lost the change made where it was not seen";
-  EXPECT_EQ(kept[0].alternative.xattrs.at("user.late"), value);
+  EXPECT_EQ(attribute(2, kept[0], "user.late"), value) << "the conflict lost the change made where it was not seen";
 }
 
 // Merge order (M.3): three heads, each changed on its own side with changes that conflict, merged

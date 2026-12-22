@@ -102,7 +102,6 @@ merged::FileRecord sample_file() {
   file.name_stamp.dot.sequence = 1;
   file.content_stamp = file.name_stamp;
   file.born = file.name_stamp;
-  file.xattrs["user.k"] = Bytes{1, 2};
   data::PieceRef piece;
   piece.name = Bytes(data::piece_name_size, 3);
   piece.object = Bytes(merged::object_id_size, 4);
@@ -145,12 +144,13 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   delta.upsert[merged::name_key(file.parent, file.name)] = merged::NameLink{file.ino};
   delta.upsert[merged::listing_key(file.parent, file.ino)] = merged::Listed{};
   delta.upsert[merged::extent_key(file.ino, (uint64_t{1} << 30) + 8192)] = sample_entry();
+  delta.upsert[merged::xattr_key(file.ino, "user.k")] = merged::XattrEntry{Bytes{1, 2}};
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;
   merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file});
   out.push_back(with_pick(pick_flat, flat.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_keyed())}) {
+  for (const Item& item : {Item(sample_entry()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}})}) {
     Writer more;
     merged::write_flat_item(more, item);
     out.push_back(with_pick(pick_flat, more.take()));
@@ -162,7 +162,7 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   Writer tree;
   values.encode(tree, file, writer);
   out.push_back(with_pick(pick_tree, tree.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_keyed())}) {
+  for (const Item& item : {Item(sample_entry()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}})}) {
     Writer more;
     values.encode(more, item, writer);
     out.push_back(with_pick(pick_tree, more.take()));

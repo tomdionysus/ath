@@ -30,6 +30,9 @@
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
 // - M.22: a change past what a delta carries commits whole, with no delta, never refused.
+// - M.27: a file holds attributes without a count or total bound, each an entry of its own that a
+//   change alone rewrites; a listing past XATTR_LIST_MAX bytes is too_big; a number holding an
+//   unlinked file's content entries is drawn again (M.18, M.25).
 
 #include <gtest/gtest.h>
 
@@ -38,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -639,12 +643,77 @@ TEST_F(MergedEditTest, ExtendedAttributesByX1ToX5) {
   EXPECT_EQ(edit().listxattr(f.ino, superuser).value, (std::vector<std::string>{"trusted.a", "user.a"}));
   EXPECT_TRUE(run([&](Edit& e) { return e.removexattr(f.ino, "user.a", owner); }).ok());
   EXPECT_EQ(edit().removexattr(f.ino, "user.a", owner).error, Error::no_data);
-  // The file's attribute block holds xattr_count_max.
-  for (size_t i = 1; i < xattr_count_max; ++i) {
-    ASSERT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user." + std::to_string(i), Bytes{1}, meta::XattrFlag::either, owner); }).ok());
+  // A name holding a NUL could not be listed.
+  EXPECT_EQ(edit().setxattr(f.ino, std::string("user.\0a", 7), value, meta::XattrFlag::either, owner).error, Error::invalid);
+  // A value past the volume's limit is too big.
+  EXPECT_EQ(edit().setxattr(f.ino, "user.big", Bytes(meta::xattr_value_max + 1), meta::XattrFlag::either, owner).error, Error::too_big);
+}
+
+TEST_F(MergedEditTest, AFileHoldsAttributesWithoutACountOrTotalBound) {
+  // M.27: each attribute an entry of its own, however many, XFS's rule. A thousand of 300 bytes
+  // each is past any per-file block.
+  const Attr f = make(root_ino, "f", regular());
+  Edit change = edit();
+  for (size_t i = 0; i < 1000; ++i) {
+    ASSERT_TRUE(change.setxattr(f.ino, "user." + std::to_string(i), Bytes(300, static_cast<uint8_t>(i)), meta::XattrFlag::create, owner).ok()) << i;
   }
-  EXPECT_EQ(edit().setxattr(f.ino, "user.full", Bytes{1}, meta::XattrFlag::either, owner).error, Error::no_space);
-  EXPECT_TRUE(edit().setxattr(f.ino, "user.1", Bytes{2}, meta::XattrFlag::either, owner).ok());
+  keep(change);
+  // Each is an entry, and the record holds none.
+  EXPECT_TRUE(has(xattr_key(f.ino, "user.999")));
+  EXPECT_EQ(edit().getxattr(f.ino, "user.517", owner).value, Bytes(300, static_cast<uint8_t>(517)));
+  EXPECT_EQ(edit().listxattr(f.ino, owner).value.size(), 1000u);
+  // A change rewrites only the attribute it names, and the record's stamps.
+  Edit one = edit();
+  ASSERT_TRUE(one.setxattr(f.ino, "user.1", Bytes{9}, meta::XattrFlag::replace, owner).ok());
+  std::set<std::string> changed;
+  for (const auto& [key, value] : one.changes()) changed.insert(key);
+  EXPECT_EQ(changed, (std::set<std::string>{file_key(f.ino), xattr_key(f.ino, "user.1")}));
+  keep(one);
+  EXPECT_EQ(edit().getxattr(f.ino, "user.1", owner).value, Bytes{9});
+  EXPECT_TRUE(run([&](Edit& e) { return e.removexattr(f.ino, "user.1", owner); }).ok());
+  EXPECT_FALSE(has(xattr_key(f.ino, "user.1")));
+  EXPECT_EQ(edit().listxattr(f.ino, owner).value.size(), 999u);
+}
+
+TEST_F(MergedEditTest, AListingPastTheKernelsBoundIsTooBig) {
+  // XATTR_LIST_MAX: 65,536 bytes of names, each with its NUL. 256 names of 255 bytes fill it.
+  const Attr f = make(root_ino, "f", regular());
+  const auto long_name = [](size_t i) {
+    std::string name = "user." + std::to_string(i) + ".";
+    return name + std::string(meta::xattr_name_max - name.size(), 'n');
+  };
+  Edit change = edit();
+  for (size_t i = 0; i < 256; ++i) ASSERT_TRUE(change.setxattr(f.ino, long_name(i), Bytes{1}, meta::XattrFlag::create, owner).ok()) << i;
+  // One the owner may not see counts only for the superuser.
+  ASSERT_TRUE(change.setxattr(f.ino, "trusted.t", Bytes{1}, meta::XattrFlag::create, superuser).ok());
+  keep(change);
+  const auto listed = edit().listxattr(f.ino, owner);
+  ASSERT_TRUE(listed.ok());
+  EXPECT_EQ(listed.value.size(), 256u);
+  EXPECT_EQ(edit().listxattr(f.ino, superuser).error, Error::too_big);
+  // One more is held, and the owner's listing too is past the bound; the attributes still read.
+  EXPECT_TRUE(run([&](Edit& e) { return e.setxattr(f.ino, "user.x", Bytes{2}, meta::XattrFlag::create, owner); }).ok());
+  EXPECT_EQ(edit().listxattr(f.ino, owner).error, Error::too_big);
+  EXPECT_EQ(edit().getxattr(f.ino, "user.x", owner).value, Bytes{2});
+  // The bound counts the change set's own names too.
+  Edit pending = edit();
+  ASSERT_TRUE(pending.removexattr(f.ino, "user.x", owner).ok());
+  EXPECT_TRUE(pending.listxattr(f.ino, owner).ok());
+}
+
+TEST_F(MergedEditTest, ANumberHoldingAnUnlinkedFilesEntriesIsDrawnAgain) {
+  // M.18 and M.25: an unlinked file's content entries stay for collection, so a number holding
+  // them is drawn again; a file made there would read the dead file's attributes.
+  draws.line_up({10, 10, 20});
+  const Attr dead = make(root_ino, "dead", regular());
+  ASSERT_EQ(dead.ino, make_ino(1, 10));
+  ASSERT_TRUE(run([&](Edit& e) { return e.setxattr(dead.ino, "user.secret", Bytes{7}, meta::XattrFlag::create, owner); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.unlink(root_ino, "dead", owner); }).ok());
+  ASSERT_TRUE(has(xattr_key(dead.ino, "user.secret")));
+  const Attr born = make(root_ino, "born", regular());
+  EXPECT_EQ(born.ino, make_ino(1, 20));
+  EXPECT_EQ(edit().getxattr(born.ino, "user.secret", owner).error, Error::no_data);
+  EXPECT_TRUE(edit().listxattr(born.ino, owner).value.empty());
 }
 
 TEST_F(MergedEditTest, WriteLaysPiecesAndClaimsThem) {

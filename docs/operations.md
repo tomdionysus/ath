@@ -22,6 +22,8 @@ or for links to XFS's. A filesystem created without one takes the default.
 | File size | 2^63 - 1 bytes | no | `EFBIG` |
 | Extended attribute name | 255 bytes | no | `ERANGE` |
 | Extended attribute value | 65,536 bytes | 1 to 65,536 (`XATTR_SIZE_MAX`) | `E2BIG` |
+| Extended attributes per file | none but the space (XFS's) | no | `ENOSPC` |
+| Extended attribute names one listing returns | 65,536 bytes, each name and its NUL (`XATTR_LIST_MAX`) | no | `E2BIG` |
 | Link count (`LINK_MAX`) | 65,000 | 8 to 2^32 - 1 | `EMLINK` |
 | Files | 2^64 less a few reserved numbers (M.18) | no | `ENOSPC` |
 
@@ -238,7 +240,8 @@ P.1 and P.5, and these additions.
 - **M.17** Quota is enforced on each side of a split. After a merge the total may be over; further writes then give
   `EDQUOT` until it is under.
 - **M.18** Inode numbers follow C.2. A number is a 24-bit prefix the making node holds above a 40-bit counter
-  drawn at random, drawn again past any number the node's head holds. A node holds the prefixes its founding and
+  drawn at random, drawn again past any number the node's head holds, as a file or as entries an unlinked file left
+  for collection (M.25). A node holds the prefixes its founding and
   its claims gave it, each its own alone and never reused, and numbers under the newest. When every one of a
   bounded number of draws under it finds a number held, the node claims one more prefix, through Dannan's agreement,
   and the make numbers under that; only when no prefix is left to claim does a make give `ENOSPC`. A make on a node
@@ -266,12 +269,15 @@ P.1 and P.5, and these additions.
   more reads part by part to its end or the end of the file, up to 2 GiB less a page (Linux's largest), configurable;
   a part that fails after others have read answers the bytes read, as a short count. The kernel never asks a mount for
   more than one part.
-- **M.24** A merge carries a file's content whole (M.7): the side whose content stands brings its extent entries
-  where the heads differ. A conflict's alternative keeps its extents, however many, as entries under the conflict,
-  and they go with it when it is resolved or dropped.
-- **M.25** An unlinked file's extent entries are left for collection rather than removed in the commit that
-  unlinks it.
+- **M.24** A merge carries a file's content whole (M.7), its extended attributes with its data: the side whose
+  content stands brings its extent and attribute entries where the heads differ. A conflict's alternative keeps its
+  extents and attributes, however many, as entries under the conflict, and they go with it when it is resolved or
+  dropped.
+- **M.25** An unlinked file's extent and attribute entries are left for collection rather than removed in the commit
+  that unlinks it.
 - **M.26** A volume holds one record, written at founding and never changed: its extent size, the largest piece and
   every node's store extent size, a power of two from 4 KiB to 64 MiB; and the limits of Part 1 that can be set.
   Every node judges an operation by the record's limits. A node whose configured extent size differs
   from the record refuses to start, and two heads holding different records are of two volumes and never merge.
+- **M.27** A file holds any number of extended attributes, each an entry of its own keyed by the file and the name,
+  so a change rewrites only the attribute it names. They are part of the file's content (M.7).

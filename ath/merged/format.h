@@ -24,6 +24,8 @@
 //   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
 //   'e' ino end              one extent of a keyed file (decision 40), by its end offset
 //   'y' ino kind dot end     one extent of a conflict's keyed alternative (decision 43)
+//   'a' ino name             one extended attribute of a file (decision 65)
+//   'b' ino kind dot name    one extended attribute of a conflict's alternative (decision 65)
 //   'v'                      the volume's record (decision 45)
 //
 // A regular file holds its extents in its record while they are few (the tree form's
@@ -34,6 +36,11 @@
 // `offset`, so a range is one forward scan. A conflict whose alternative is keyed holds that
 // alternative's extents the same way under its own key, 'y' for 'x', since the file's 'e' entries
 // are the winner's.
+//
+// A file's extended attributes are entries of their own, 'a' under its inode and the name, however
+// many (M.27); a conflict's alternative keeps its own as 'b' entries under the conflict's key. A
+// file's 'e' and 'a' entries are its content entries, which a merge carries with its content (M.24)
+// and an unlink leaves for collection (M.25).
 //
 // The volume's record holds what every node of the volume must agree on, fixed at founding: the
 // cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
@@ -49,6 +56,7 @@
 // with a fuzz target (ath/fuzz/merged_format_fuzz.cpp). The form is version 1, in its magics and
 // domains; another is refused. Thread-safe: the codecs hold nothing but their constants.
 
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -82,10 +90,6 @@ using meta::Ino;
 inline constexpr uint8_t format_version = 1;
 // A piece's object id in the merged engine is Dagda's: this long.
 inline constexpr size_t object_id_size = 32;
-// Extended attributes one file holds, and their names and values in all: past either a set gives
-// no_space, as a local filesystem does when its attribute block is full.
-inline constexpr size_t xattr_count_max = 128;
-inline constexpr size_t xattr_bytes_max = 256 * 1024;
 // Decision 64: a prefix is 24 bits above a 40-bit counter. Prefix 0 is no node's.
 using Prefix = uint32_t;
 inline constexpr unsigned ino_counter_bits = 40;
@@ -162,7 +166,6 @@ struct FileRecord {
   Stamp content_stamp;
   // A symbolic link's.
   std::string target;
-  std::map<std::string, Bytes> xattrs;
   // A regular file's; its size is the file's.
   data::ExtentMap extents;
   // Set when the extents are 'e' entries of their own (decision 40): `extents` then holds the size
@@ -219,6 +222,13 @@ struct ExtentEntry {
   bool operator==(const ExtentEntry&) const = default;
 };
 
+// One extended attribute, under 'a' ino name or 'b' conflict name: its value.
+struct XattrEntry {
+  Bytes value;
+
+  bool operator==(const XattrEntry&) const = default;
+};
+
 // The volume's record (decision 45), under 'v'.
 struct Volume {
   Volume() = default;
@@ -239,7 +249,7 @@ inline constexpr uint64_t volume_extent_max = 64 * 1024 * 1024;
 std::optional<std::string> volume_fault(const Volume& volume);
 
 // What a tree entry holds; the key's first byte says which.
-using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume>;
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry>;
 
 // The keys.
 std::string file_key(Ino ino);
@@ -273,13 +283,36 @@ std::string conflict_extent_key(const std::string& conflict_key, uint64_t end);
 std::string conflict_extent_prefix(const std::string& conflict_key);
 std::string conflict_extents_prefix(Ino ino);
 std::optional<std::pair<std::string, uint64_t>> conflict_extent_of_key(std::string_view key);
+// A file's extended attribute `name`, and the prefix every attribute of the file starts with; the
+// inode and name such a key names, nothing for another key. A conflict's alternative's attribute
+// `name`, under the conflict's key, and the prefix every attribute of that conflict starts with.
+std::string xattr_key(Ino ino, std::string_view name);
+std::string xattr_prefix(Ino ino);
+std::optional<std::pair<Ino, std::string>> xattr_of_key(std::string_view key);
+std::string conflict_xattr_key(const std::string& conflict_key, std::string_view name);
+std::string conflict_xattr_prefix(const std::string& conflict_key);
+
+// A file's content entries (M.24, M.27), its 'e' and 'a' entries, as the merge and the draw take
+// them: the prefixes they lie under; the inode a content key names, nothing for another key; the
+// same entry for the file under another number. A conflict's content entries, its 'y' and 'b':
+// the prefixes under a conflict's key, and those of every conflict of a file; the conflict key one
+// names, nothing for another key; a file's content key `key` as the entry kept under
+// `conflict_key`; and a conflict's content key moved to another conflict key.
+std::array<std::string, 2> content_prefixes(Ino ino);
+std::optional<Ino> content_of_key(std::string_view key);
+std::string content_key_for(std::string_view key, Ino ino);
+std::array<std::string, 2> conflict_content_prefixes(const std::string& conflict_key);
+std::array<std::string, 2> conflict_contents_prefixes(Ino ino);
+std::optional<std::string> conflict_content_of_key(std::string_view key);
+std::string conflict_content_key(const std::string& conflict_key, std::string_view key);
+std::string conflict_content_moved(std::string_view key, const std::string& conflict_key);
 // The volume record's key.
 std::string volume_key();
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);
-// The longest key: a name entry's.
-inline constexpr size_t key_max_bytes = 1 + 8 + meta::name_max;
-// Whether `key` is one of the seven forms above, and `item` the value that form holds, agreeing
+// The longest key: a conflict's attribute's.
+inline constexpr size_t key_max_bytes = 1 + 8 + 1 + 16 + 8 + meta::xattr_name_max;
+// Whether `key` is one of the nine forms above, and `item` the value that form holds, agreeing
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);
