@@ -31,11 +31,20 @@ path is the append merge: both sides' appends kept, in M.7's order; today two ap
 share. Its rule (M.7b) and form (decision 71) are written. In order: the red tests (two sides' appends; an append
 buffered across a merge, which today covers the other node's bytes silently); `Ranges` and `merge_ranges`; the
 stored form; the engine's append and its group; the filesystem's append buffer; the keyed merge's reads.
-- Written, not yet run: `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing`
-  (`ath/test/fs_filesystem_test.cpp`), on today's public calls. It is to be shown red before any library code
-  changes. `Filesystem::write` is where the offset is fixed too early (its append branch, `ath/fs/filesystem.cpp`).
-- Next: the red test of two sides' appends in `merged_merge_test`, then the code in the order above. Waiting in the
-  board's queue for two cores for the red run.
+- Written and shown red (`release`, 394 tests: 393 passed, this one failed), not committed:
+  `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
+  committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
+  other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
+- No library code is changed yet. No cores are held; claim when there is something to build.
+- Next: the append cases in `merged_ranges_test` and the red test of two sides' appends in `merged_merge_test`, then
+  the code in the order above.
+- To settle before the engine's append is written: a retried append. A commit that times out may yet land
+  (`ath/merged/engine.h`), and the filesystem then puts the bytes back and commits them again. A write at an offset
+  lands on itself; an append would be laid twice. Decision 71 does not cover it. The leaning, not yet checked: the
+  filesystem names each append piece once (its session and a sequence) and keeps the name across retries, and the
+  engine remembers in memory the last one each session committed on a file and answers a repeat with that result,
+  a repeat waiting for an attempt still running. Memory is enough because the buffer dies with the process too. It
+  needs a forced test: an answer lost after its commit, then the flush again, and the bytes once.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
