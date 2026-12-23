@@ -35,17 +35,18 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
   committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
   other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
-- Written, not built and not committed; no cores are held:
-  - `Range::group`, `Ranges::append`, the fixing and `merge_ranges`' union with its `SawStamp`
-    (`ath/merged/ranges.{h,cpp}`), with their cases in `merged_ranges_test`.
-  - `merge.cpp` passes the clocks and carries the group to and from `ExtentEntry::group`, which `format.h` does not
-    have yet. Its keyed read is unchanged: right for appends, and too wide on a long log.
-  - `AppendsOnBothSidesBothStand` and `ThreeNodesAppendsConvergeInAnyOrder` in `merged_merge_test`, which call
-    `Edit::append(ino, group, piece, piece_offset, length, caller)`, not written yet. It answers the attributes and
-    the group; an empty group means a flush's first piece, whose group is the edit's own stamp.
-- Next, in order: `ExtentEntry::group` as its last field and in the stored records (192 bytes for 144; the comment in
-  `format.h`, the faults, the fuzz target); `Edit::append` and the group in `entry_of`, `range_of` and the keyed
-  window; a first build; then the rest in the order above.
+- Written, not built and not committed; no cores are held, and a wait for two is in the board's queue:
+  - The value layer: `Range::group`, `Ranges::append`, `Ranges::whole`, the fixing and `merge_ranges`' union with
+    its `SawStamp` (`ath/merged/ranges.{h,cpp}`).
+  - The stored form: `ExtentEntry::group`, 192-byte records, and `record_fault` refusing a held record whose appends
+    do not start at the file's end (`ath/merged/format.{h,cpp}`).
+  - `merge.cpp` passes the clocks and carries the group. Its keyed read is unchanged: right for appends, and too wide
+    on a long log.
+  - `Edit::append`, answering `Appended{attr, group}`; an empty group means a flush's first piece. A keyed append
+    reads the last entry alone; a keyed change that reaches into the appends reads from the size last set to the last
+    append it touches (`ath/merged/edit.{h,cpp}`).
+  - Their tests in `merged_ranges_test`, `merged_merge_test` and `merged_edit_test`.
+- Next, in order: the first build and those tests; the fuzz target's samples; then the rest in the order above.
 - To settle before the engine's append is written: a retried append. A commit that times out may yet land
   (`ath/merged/engine.h`), and the filesystem then puts the bytes back and commits them again. A write at an offset
   lands on itself; an append would be laid twice. Decision 71 does not cover it. The leaning, not yet checked: the
