@@ -25,6 +25,20 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
+In progress: the range merge (decision 63). Its sources are read; no rule, test or code is written. What the
+reading settled, and what is still a proposal:
+- Every change of a file's data goes through `Edit::change_content` (write, punch, setattr's size), so ranges are
+  stamped in one place. `setattr`, `setxattr` and `removexattr` move the same `content_stamp`, so today a chmod on
+  one side and a write on the other conflict as content.
+- Proposed form (to be decision 68 once worked through): each range carries the stamp of the change that laid it,
+  punched ranges included, and the size carries its own. Not the common base `merge()` is handed: M.3 has the merge
+  read only the two heads, and two nodes merging the same heads could be handed different bases.
+- Still open: how a truncate's dropped range and the size merge; what a conflict holds when only some ranges
+  overlap; what `content_stamp` becomes when both sides stand (M.8, M.12); attributes and xattrs beside data; held
+  against keyed, and a merged file passing 64 extents; `ExtentMap` joins neighbours, which must not join two stamps.
+- Then, in order: `docs/operations.md` (M.3, M.7, M.8, M.9, M.12, M.24), the failing tests, the code, each merge path
+  red with its handling out, `check` and `release` on a claimed node.
+
 Next, in order: the range merge; then, at low priority, the dependency refresh (Tom's order, 2026-12-23,
 scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
 the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
