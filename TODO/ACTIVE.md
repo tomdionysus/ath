@@ -25,7 +25,12 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-Next, in order: the range merge, then the append merge, fencing locks (M.16) and
+Next, in order: the range merge; then, at low priority, the dependency refresh (Tom's order, 2026-12-23,
+scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
+the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
+coordinator. Ath vendors nothing and fetches nothing: its dependencies come by `find_package` from the system
+(the build nodes' apt, which is hands off), so the only pin is CI's `actions/checkout@v5`; Dannan and Dagda stay
+at their planned pins. Then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
