@@ -35,6 +35,12 @@ stated, and the failing tests are being written; no code yet:
 - Next, in order: the failing tests, the code, each merge path
   red with its handling out, `check` and `release` on a claimed node.
 
+Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
+awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
+is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter, which may start without the coordinator's word.
+It merges to Ath's develop only after the upstream tag; nothing is packaged, released or deployed on an untagged
+pin; an integration fault goes to the upstream session and the coordinator at once.
+
 Next, in order: the range merge; then, at low priority, the dependency refresh (Tom's order, 2026-12-23,
 scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
 the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
