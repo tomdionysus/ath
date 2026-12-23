@@ -49,7 +49,7 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
     fuzz target's samples (`release` does not build that target: check it with g++ `-fsyntax-only -Werror`).
 - The rising stamps of decision 71 are written: `Ranges::append_stamps`, used by `Edit::append`, with
   `MergedEditAppendTest.AnAppendByAClockBehindGoesAtTheEnd` and `AppendsUnderOneStampAreEachLaid`; in that run.
-- Written since and never compiled:
+- Written since; its first build and suite run are on the mars node (`build/append-keep.log`, `build/append-run.log`):
   - The port's `append` (`ath/meta/ports.h`), `Namespace::append`, the metadata fake's `append` (honours the id;
     `lose_next`, `appends`), `group_bytes` and `group_of_bytes` (`ath/merged/format`).
   - `Engine::append` with its retry record (`_attempts`), eight tests in `MergedEngineAppendTest`, and
@@ -59,16 +59,12 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
     engine, asks again if one was sent meanwhile, and settles one in doubt by a flush first. A write at an offset
     flushes the file's appends first.
 - Next, in order:
-  1. The queue's tests in `fs_filesystem_test.cpp`: the pieces of one write share a group; a lost answer is asked again
-     under the same id and lands once (`lose_next`); read and getattr with appends buffered, in doubt and being
-     committed; a write at an offset after an append; truncate and punch after an append; the bound; a stale file.
-     Update that file's header rules.
-  2. Check `ath/mount/mount.cpp` and `ath/adapters/fuse_session.cpp`, which call `write`.
-  3. Claim cores, build, run the suite once, mend.
-  4. The keyed merge's narrower reads: only the entries that differ, those after the first that does, and the last
+  1. That run's result, and mends. Release the mars claim when it ends. The queue's tests are written in
+     `fs_filesystem_test.cpp`; `Mount::write` and the FUSE session only pass the call on and need no change.
+  2. The keyed merge's narrower reads: only the entries that differ, those after the first that does, and the last
      piece for the size. A side that leaves out a common prefix of appends loses their offset base in
      `merge_ranges`, so `RangeSide` needs a rule for it.
-  5. Mutants (each new rule, and `keep_held` copying the record alone), format, `check`, `release`, LLMS.yaml (it still
+  3. Mutants (each new rule, and `keep_held` copying the record alone), format, `check`, `release`, LLMS.yaml (it still
      says two sides' appends conflict), COMPLETED.md, the commit.
 - Found by reading, 2026-12-23, a fault in K.9, mended with a test, neither run yet: `Engine::keep_held` copied
   a removed file's record alone, so a keyed file's extents (past 64 ranges) and every extended attribute (decision 65)
@@ -706,4 +702,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     engine and none is in doubt. So a read's plan and getattr wait for the one being committed, plan again if one was
     sent since they asked, and flush first when the last answer was lost. A write at an offset flushes the file's
     appends first. Reason: otherwise a session could see its appended bytes twice or not at all, and a positioned
-    write made after an append could be laid beneath it. The cost is a flush for each such mix of writes.
+    write made after an append could be laid beneath it. The cost is a flush for each such mix of writes. A
+    read lays only the bytes appended when it asked: one appended later may follow a range the read does not have.
+    Getattr counts the ranges buffered when it asked too, as one may be committed before the answer comes.
