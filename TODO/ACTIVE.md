@@ -33,23 +33,24 @@ against the old code. Red run on the old code done: 7 of the 8 fail on their mer
   `merge_ranges`), the types in `format.h` and the whole of `format.cpp` (144-byte extent records, bounds, joined
   stamps, the attribute stamp, `Conflict::yielded`, punched ranges naming no DATA). `RangesMerged` gives the latest
   yielded stamp of each side (decision 69). At the first compile check `format.cpp`'s helper order (`write_stamp`,
-  `read_stamp`, `record_object`) and `<span>`. `format.h`'s header comment is still to correct: extents carry stamps,
-  a keyed record holds its bounds too, 'e' entries follow the data and 'a' entries the attributes. Unit tests for
-  `Ranges` and `merge_ranges` are still to write.
+  `read_stamp`, `record_object`) and `<span>`.
 - `edit.{h,cpp}` written, uncompiled: stamps, the attribute stamp, punched ranges skipped by `extents`, `stored` in
   pieces. A keyed file's window is every entry over the range, plus the last piece (under the size's own key) when the
   size rests on it. `Ranges::punch` sets the size's stamp when the piece the size rested on goes: it had raised the
   size under the old stamp, so one stamp stood for two sizes and a merge would turn on which head was the primary.
-- Then `merge.cpp`, as designed (decision 70): `Version` holds `attrs_secondary`, `data_secondary` and, for a file both
+- `merge.cpp` written, uncompiled (decision 70): `Version` holds `attrs_secondary`, `data_secondary` and, for a file both
   hold, the merged 'e' changes against the primary's tree; one function gives a version's content changes, used by
   `changes()` and by the conflicts that keep a settled file (name, cycle), while a content conflict's alternative
-  reads its own side, under the number that side holds the file by; `alike_end` goes from `merge_ranges`.
+  reads its own side, under the number that side holds the file by; `merge_ranges` no longer takes `alike_end`.
   `settle_conflicts` and `move_conflicts` clear `_kept` and mark the key replaced whenever an alternative is replaced.
-- Then the fuzz target (`ath/fuzz/merged_format_fuzz.cpp`) and the tests that build records or conflicts by hand
-  (`merged_format_test`, `merged_edit_test`, `merged_merge_test`, `merged_convergence_test`), a test that each side's
-  yielded write is kept when both lost a range, one for the punch's size stamp, and one of the times rule.
-- Tests whose rule changed (attribute conflicts beside data) are rewritten under new names, never dropped. Then each
-  merge path red with its handling out, `check` and `release` on a claimed node.
+- The header comments of `format.h` and `merge.h` are current, the fuzz target written. The tests are written too, and
+  as uncompiled: `merged_ranges_test.cpp` (new: `Ranges` and `merge_ranges`), `merged_format_test` and `merged_edit_test`
+  on the new types, and in `merged_merge_test` the keyed conflict tests made to overlap (one renamed
+  `OverlappingWritesOnAKeyedFile...`) beside `WritesToDifferentRangesOfAKeyedFileBothStand`,
+  `EachSideThatLosesARangeIsKept`, `APunchOfThePageTheSizeRestsOnSetsTheSize` and
+  `ATimeSetBackStandsUnlessTheOtherSideWrote`. `merged_convergence_test` needed no change.
+- Next, on two claimed cores: compile, format on the node, run the suite once; each merge path red with its handling
+  out; `check` and `release`; then `docs/`, LLMS.yaml, the record with its counts and the commit.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -61,7 +62,8 @@ Next, in order: the range merge; then, at low priority, the dependency refresh (
 scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
 the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
 coordinator. Ath vendors nothing and fetches nothing: its dependencies come by `find_package` from the system
-(the build nodes' apt, which is hands off), so the only pin is CI's `actions/checkout@v5`; Dannan and Dagda stay
+(the build nodes' apt, which is hands off), so the only pin is CI's `actions/checkout@v5`
+(the latest is v7.0.1); Dannan and Dagda stay
 at their planned pins. Then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
