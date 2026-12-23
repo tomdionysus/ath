@@ -36,20 +36,18 @@ against the old code. Red run on the old code done: 7 of the 8 fail on their mer
   `read_stamp`, `record_object`) and `<span>`. `format.h`'s header comment is still to correct: extents carry stamps,
   a keyed record holds its bounds too, 'e' entries follow the data and 'a' entries the attributes. Unit tests for
   `Ranges` and `merge_ranges` are still to write.
-- `merge_ranges` may be given only the entries the heads differ on, so a large keyed file costs its changes alone:
-  an entry both hold alike covers the same bytes on both. Only an entry ending within both sizes may be left out (an
-  alike punched range past one side's size would meet a hole the merge lays); `alike_end` is the end of the last
-  piece left out.
+- `edit.{h,cpp}` written, uncompiled: stamps, the attribute stamp, punched ranges skipped by `extents`, `stored` in
+  pieces. A keyed file's window is every entry over the range, plus the last piece (under the size's own key) when the
+  size rests on it. `Ranges::punch` sets the size's stamp when the piece the size rested on goes: it had raised the
+  size under the old stamp, so one stamp stood for two sizes and a merge would turn on which head was the primary.
+- Then `merge.cpp`, as designed (decision 70): `Version` holds `attrs_secondary`, `data_secondary` and, for a file both
+  hold, the merged 'e' changes against the primary's tree; one function gives a version's content changes, used by
+  `changes()` and by the conflicts that keep a settled file (name, cycle), while a content conflict's alternative
+  reads its own side, under the number that side holds the file by; `alike_end` goes from `merge_ranges`.
+  `settle_conflicts` and `move_conflicts` clear `_kept` and mark the key replaced whenever an alternative is replaced.
 - Then the fuzz target (`ath/fuzz/merged_format_fuzz.cpp`) and the tests that build records or conflicts by hand
-  (`merged_format_test`, `merged_edit_test`, `merged_merge_test`, `merged_convergence_test`).
-- Then `edit`: stamps in `change_content`; the attribute stamp in setattr, setxattr, removexattr and a write that
-  clears set-id bits; `extents` skips punched ranges; `stored` counts pieces only. A keyed file's window: a write past
-  the end begins at the old size (its gap is a punched range); a shrink drops every entry past the new size; the
-  window's own size stands in for the file's during the change, and the true size stamp is kept unless the size moved.
-- Then `merge`: `settle` takes data range by range and attributes ('a' entries with them) each from its own side, so
-  `Version::content_secondary` splits in two; "seen" asks for every stamp, in `settle` and `settle_conflicts`; the
-  conflicts and joined stamps of decision 69; a keyed file's 'e' entries are written from the merged ranges in
-  `changes()`; `claim` skips punched ranges. A test shows each side's yielded write kept when both lost a range.
+  (`merged_format_test`, `merged_edit_test`, `merged_merge_test`, `merged_convergence_test`), a test that each side's
+  yielded write is kept when both lost a range, one for the punch's size stamp, and one of the times rule.
 - Tests whose rule changed (attribute conflicts beside data) are rewritten under new names, never dropped. Then each
   merge path red with its handling out, `check` and `release` on a claimed node.
 
@@ -623,3 +621,15 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - Joined stamps: of each side's content stamp and list, a stamp is kept if both hold it or the other side's
       clock has not seen it; with none left, `pick`'s winner. The latest is the content stamp, the rest the list,
       ascending. One an author bounds it in practice.
+70. How the range merge reads and writes a file (2026-12-23, within decisions 68 and 69):
+    - Two keyed sides are merged from the entries they differ on, with every entry ending past the smaller of the
+      two sizes last set, alike or not. Reason: an alike entry before that covers the same bytes on both and cannot
+      bear on the size; one past it can.
+    - The result is keyed when either side is or it passes 64 ranges. Reason: a keyed file's count is not known
+      without reading it whole; two heads that merged in different orders may differ in this form alone, and their
+      own merge gives keyed.
+    - mtime: the side that made both the standing data and the standing attributes gives it; where the data is one
+      side's and the attributes the other's, or the data is both's, the later. ctime is always the later, as no caller
+      sets it. Reason: a record does not say whether a caller set its mtime, and a time set back must not lose to the
+      other side's unchanged one.
+    - A conflict has been seen (M.12) when its `installed`, its `yielded` and every stamp of its alternative have.
