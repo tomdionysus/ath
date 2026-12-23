@@ -28,19 +28,26 @@ carries it.
 
 The range merge is done (decisions 63, 68 to 70): `release` 393 of 393 (`TODO/COMPLETED.md`). Next on the critical
 path is the append merge: both sides' appends kept, in M.7's order; on develop two appends conflict over the
-range they share. Its rule (M.7b) and form (decision 71) are written. Only the keyed
-merge's reads are left of it.
+range they share. Its rule (M.7b, `docs/operations.md`) and form (decisions 71 and 72) are written, and LLMS.yaml says
+so; what is left is below.
 - Written, uncommitted and unformatted: `ath/merged/{ranges,merge,format,edit,engine}`, `ath/meta/{ports.h,namespace}`,
   `ath/fs/filesystem.{h,cpp}`, the fakes, the format fuzz target and the tests. Built and run once on the mars node
   (`build/append-run.log`): 433 of 433, the buffered append's test, red before, among them. The `release` step does not
   build the fuzz target: check it with g++ `-fsyntax-only -Werror`.
 - With it, a fault in K.9: `Engine::keep_held` copied a removed file's record alone, so an open file lost its keyed
   extents and its extended attributes. The copy takes the content entries too, with a test.
+- The keyed merge's narrower reads (decision 72) are written, not built: `AppendRun`, `RangesMerged::appends_at` and
+  `merge_ranges`' `left_out` (`ath/merged/ranges.{h,cpp}`); `give_entries` in `ath/merged/merge.cpp`; tests
+  `AMergeOfALogReadsWhatWasAppendedAndNotTheLog` and `AppendsBothSidesHoldAlikeMoveWithTheEndOfTheRest` in
+  `merged_merge_test.cpp`. The mars tree does not have them yet.
 - Next, in order:
-  1. Mutants of the engine's append, the queue and `keep_held`, running on the mars node (`build/mutants/`, result in
-     `result.log` there): a rule whose mutant passes every test gets a forced test. Release the claim after.
-  2. The keyed merge's narrower reads (decision 72), red first by counting the entries read, and its mutants.
-  3. Format, `check`, `release`, LLMS.yaml (it still says two sides' appends conflict), COMPLETED.md, the commit.
+  1. The sixteen mutants of the engine's append, the queue and `keep_held`, running on the mars node (started 23:51Z,
+     about 27 minutes; patches in `build/mutants/`, result in `build/mutants/result.log` there). e1 and e2 are caught.
+     A mutant that passes every test gets a forced test. Do not rsync to that tree until the result ends in `done`.
+  2. Send the narrower reads, build, run the suite once. Then their mutants: `leave_run` false (the read count must
+     fail), no second merge when the run moved (the moved appends must fail), and the run left whole past the first
+     append that differs. Release the mars claim (it ends 00:38Z).
+  3. Format, `check`, `release`, the fuzz target's syntax check, COMPLETED.md, the commit.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
