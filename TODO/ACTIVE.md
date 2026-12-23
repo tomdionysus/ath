@@ -20,7 +20,8 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
 truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
-further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), and hard links (decision 66) (`TODO/COMPLETED.md`, 366 of 366). Dagda's H9 (an empty delta commits
+further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), hard links (decision 66) and
+the range merge (`TODO/COMPLETED.md`). Dagda's H9 (an empty delta commits
 the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
@@ -30,6 +31,11 @@ path is the append merge: both sides' appends kept, in M.7's order; today two ap
 share. Its rule (M.7b) and form (decision 71) are written. In order: the red tests (two sides' appends; an append
 buffered across a merge, which today covers the other node's bytes silently); `Ranges` and `merge_ranges`; the
 stored form; the engine's append and its group; the filesystem's append buffer; the keyed merge's reads.
+- Written, not yet run: `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing`
+  (`ath/test/fs_filesystem_test.cpp`), on today's public calls. It is to be shown red before any library code
+  changes. `Filesystem::write` is where the offset is fixed too early (its append branch, `ath/fs/filesystem.cpp`).
+- Next: the red test of two sides' appends in `merged_merge_test`, then the code in the order above. Waiting in the
+  board's queue for two cores for the red run.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -43,7 +49,7 @@ the CVEs fixed recorded, on a feature branch with `release` on a claimed node an
 coordinator. Ath vendors nothing and fetches nothing: its dependencies come by `find_package` from the system
 (the build nodes' apt, which is hands off), so the only pin is CI's `actions/checkout@v5`
 (the latest is v7.0.1); Dannan and Dagda stay
-at their planned pins. Then the append merge, fencing locks (M.16) and
+at their planned pins. After the append merge: fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
