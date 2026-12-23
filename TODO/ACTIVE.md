@@ -29,6 +29,9 @@ Next, in order: the range merge, then the append merge, fencing locks (M.16) and
 cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
+0. Dagda's DurableStore v2 is merged to Dagda develop (991539310, header `dagda/agree/durable_store.h`), not
+   yet released: it reaches Ath with Dagda 0.9.0 on Dannan 0.15.0, then 0.10.0 on Dannan 0.16.0 (coordinator,
+   2026-12-23). Decision 67 holds until 0.10.0.
 1. Dagda's G1 and staged hold: step 3 (the root, `tools/athd.cpp`, with the draw's wiring), the three-node gate
    (decision 44), then the squash of `feature/athd-node` to develop.
 2. Dagda 0.9.0 on Dannan 0.15.0: DurableStore first, as a release of its own (Tom's choices, the coordinator,
@@ -534,3 +537,13 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     `..` and the directory counts stay as they are; one number space keeps listing cookies unique per directory
     without reserving bits; unnamed rather than promoting a further name keeps a concurrent rename of that name
     from leaving the file an extra name.
+
+
+67. Dagda objects named from an agreement register (Dagda's interim rule, accepted by the coordinator,
+    2026-12-23, until Dagda 0.10.0; Dagda's `docs/guide/objects.md`): Dagda's collector cannot see a reference
+    held in a Dannan agreement register, so any Dagda object Ath names from one is also named from a Dagda
+    register or head space, or stays claimed while named, and the claim is released only after the agreement
+    change that stops naming it has committed. Today Ath's only agreement register is the prefix claim
+    (`PrefixClaim`), which names no Dagda object, so nothing changes now. The agreed engine, when it resumes, and
+    anything else that puts a piece or head reference in the agreement, follows this rule, with a forced test
+    that the object survives a collection while only the agreement names it.
