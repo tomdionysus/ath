@@ -35,9 +35,17 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
   committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
   other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
-- No library code is changed yet. No cores are held; claim when there is something to build.
-- Next: the append cases in `merged_ranges_test` and the red test of two sides' appends in `merged_merge_test`, then
-  the code in the order above.
+- Written, not built and not committed; no cores are held:
+  - `Range::group`, `Ranges::append`, the fixing and `merge_ranges`' union with its `SawStamp`
+    (`ath/merged/ranges.{h,cpp}`), with their cases in `merged_ranges_test`.
+  - `merge.cpp` passes the clocks and carries the group to and from `ExtentEntry::group`, which `format.h` does not
+    have yet. Its keyed read is unchanged: right for appends, and too wide on a long log.
+  - `AppendsOnBothSidesBothStand` and `ThreeNodesAppendsConvergeInAnyOrder` in `merged_merge_test`, which call
+    `Edit::append(ino, group, piece, piece_offset, length, caller)`, not written yet. It answers the attributes and
+    the group; an empty group means a flush's first piece, whose group is the edit's own stamp.
+- Next, in order: `ExtentEntry::group` as its last field and in the stored records (192 bytes for 144; the comment in
+  `format.h`, the faults, the fuzz target); `Edit::append` and the group in `entry_of`, `range_of` and the keyed
+  window; a first build; then the rest in the order above.
 - To settle before the engine's append is written: a retried append. A commit that times out may yet land
   (`ath/merged/engine.h`), and the filesystem then puts the bytes back and commits them again. A write at an offset
   lands on itself; an append would be laid twice. Decision 71 does not cover it. The leaning, not yet checked: the
@@ -636,6 +644,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - The merge takes the appends out of both sides, merges the rest as decision 68 does, then lays the union after
       it in order. An append only one side holds stands unless the other's clock has seen it, which means the other
       removed or fixed it. Reason: a set with a total order gives one file in whatever order heads merge (M.3).
+    - The appended part starts at the larger of the size last set and the end of the last other range, a hole
+      included. Reason: a merge can leave a punched hole past a shrunken size, whose stamp a later merge still needs,
+      and an append laid at the size would cover it. The gap reads as zeros; the start is a function of the set.
     - An append is never changed in place. A change at an offset first fixes the appends up to the last it touches:
       they lose their group, take the change's stamp, and the size is set to their end. Reason: the caller's offsets
       meant that layout. Keeping the old stamps would lose data silently: of two sides that fixed different layouts, a
