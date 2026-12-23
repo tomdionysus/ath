@@ -28,17 +28,24 @@ carries it.
 In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
 failing tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they
 compile against the old code for the red run. The code, in order:
-- `ath/merged/ranges.{h,cpp}` are written, not yet compiled: `Ranges` (stamped ranges, punched ones with no piece)
-  takes the place of `data::ExtentMap` in `FileRecord`, and `merge_ranges` merges two sides. They need `Stamp` moved
-  out of `format.h` into `ath/merged/stamp.h`, then `ath/CMakeLists.txt` and unit tests of their own.
+- Written, uncommitted, never compiled: `ath/merged/stamp.h` (`Stamp`, `Dot`, `NodeId`, out of `format.h`),
+  `ath/merged/ranges.{h,cpp}` (`Ranges`, `Bounds`, `merge_ranges`), the includes in `format.h` and the line in
+  `ath/CMakeLists.txt`. Unit tests for `Ranges` and `merge_ranges` are still to write.
 - The red run of the eight tests on the old code is `build/remote.sh`, step `release`, log `red-range`, on two claimed
   cores of the fourth build node; release the claim when it ends.
-- `merge_ranges` is given only the entries the heads differ on: an entry both hold alike covers the same bytes on
-  both, so nothing else overlaps it, and a large keyed file costs its changes alone.
-- Then `format` (a stamp and an optional piece on each entry and record, the bounds, the attribute stamp, the list
-  beside `content_stamp`, the fuzz target), `edit` (stamps in `change_content`; the attribute stamp in setattr,
-  setxattr, removexattr and a write that clears set-id bits), `merge` (`settle`, "seen" over every stamp, conflicts,
-  `changes()`).
+- `merge_ranges` may be given only the entries the heads differ on, so a large keyed file costs its changes alone:
+  an entry both hold alike covers the same bytes on both. Only an entry ending within both sizes may be left out (an
+  alike punched range past one side's size would meet a hole the merge lays); `alike_end` is the end of the last
+  piece left out.
+- Then `format`: `FileRecord::extents` becomes `Ranges`, with the bounds, the attribute stamp and the list beside
+  `content_stamp`; `ExtentEntry` gets a stamp and an optional piece. An extent record grows by its 48-byte stamp, 96
+  to 144; a punched one has its name, object, piece offset and piece size all zero, checked strictly, and names no
+  DATA. A keyed record also stores its size, its ranges not being in it. The fuzz target follows.
+- Then `edit`: stamps in `change_content`; the attribute stamp in setattr, setxattr, removexattr and a write that
+  clears set-id bits; `extents` skips punched ranges; `stored` counts pieces only.
+- Then `merge`: `settle` takes data range by range and attributes ('a' entries with them) each from its own side, so
+  `Version::content_secondary` splits in two; "seen" asks for every stamp, in `settle` and `settle_conflicts`; a
+  keyed file's 'e' entries are written from the merged ranges in `changes()`; `claim` skips punched ranges.
 - Tests whose rule changed (attribute conflicts beside data) are rewritten under new names, never dropped. Then each
   merge path red with its handling out, `check` and `release` on a claimed node.
 
