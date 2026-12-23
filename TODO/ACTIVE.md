@@ -27,49 +27,20 @@ Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks i
 carries it.
 
 The range merge is done (decisions 63, 68 to 70): `release` 393 of 393 (`TODO/COMPLETED.md`). Next on the critical
-path is the append merge: both sides' appends kept, in M.7's order; today two appends conflict over the range they
-share. Its rule (M.7b) and form (decision 71) are written. In order: the red tests (two sides' appends; an append
-buffered across a merge, which today covers the other node's bytes silently); `Ranges` and `merge_ranges`; the
-stored form; the engine's append and its group; the filesystem's append buffer; the keyed merge's reads.
-- Written and shown red (`release`, 394 tests: 393 passed, this one failed), not committed:
-  `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
-  committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
-  other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
-- Written, not committed or formatted. Built and run once (mars node, log `append-second`, `release` exit 1 as
-  intended): 412 tests, 411 passed, the buffered append's alone red. That run holds this first group only:
-  - The value layer: `Range::group`, `Ranges::append`, `Ranges::whole`, the fixing and `merge_ranges`' union with
-    its `SawStamp` (`ath/merged/ranges.{h,cpp}`).
-  - The stored form: `ExtentEntry::group`, 192-byte records, and `record_fault` refusing a held record whose appends
-    do not start at the file's end (`ath/merged/format.{h,cpp}`).
-  - `merge.cpp` passes the clocks and carries the group. Its keyed read is unchanged: right for appends, and too wide
-    on a long log.
-  - `Edit::append`, answering `Appended{attr, group}`; an empty group means a flush's first piece
-    (`ath/merged/edit.{h,cpp}`).
-  - Their tests in `merged_ranges_test`, `merged_merge_test`, `merged_edit_test` and `merged_format_test`, and the
-    fuzz target's samples (`release` does not build that target: check it with g++ `-fsyntax-only -Werror`).
-- The rising stamps of decision 71 are written: `Ranges::append_stamps`, used by `Edit::append`, with
-  `MergedEditAppendTest.AnAppendByAClockBehindGoesAtTheEnd` and `AppendsUnderOneStampAreEachLaid`; in that run.
-- Written since; its first build and suite run are on the mars node (`build/append-keep.log`, `build/append-run.log`):
-  - The port's `append` (`ath/meta/ports.h`), `Namespace::append`, the metadata fake's `append` (honours the id;
-    `lose_next`, `appends`), `group_bytes` and `group_of_bytes` (`ath/merged/format`).
-  - `Engine::append` with its retry record (`_attempts`), eight tests in `MergedEngineAppendTest`, and
-    `HeadsFake::before_commit`.
-  - The filesystem's append queue (`ath/fs/filesystem.{h,cpp}`): `Inode::appends` and `tail`, `settle`, `look_attr`,
-    `read_part`, `commit_range`, `commit_append`, `unstage`. A look at the file waits for an append with the
-    engine, asks again if one was sent meanwhile, and settles one in doubt by a flush first. A write at an offset
-    flushes the file's appends first.
+path is the append merge: both sides' appends kept, in M.7's order; on develop two appends conflict over the
+range they share. Its rule (M.7b) and form (decision 71) are written. Only the keyed
+merge's reads are left of it.
+- Written, uncommitted and unformatted: `ath/merged/{ranges,merge,format,edit,engine}`, `ath/meta/{ports.h,namespace}`,
+  `ath/fs/filesystem.{h,cpp}`, the fakes, the format fuzz target and the tests. Built and run once on the mars node
+  (`build/append-run.log`): 433 of 433, the buffered append's test, red before, among them. The `release` step does not
+  build the fuzz target: check it with g++ `-fsyntax-only -Werror`.
+- With it, a fault in K.9: `Engine::keep_held` copied a removed file's record alone, so an open file lost its keyed
+  extents and its extended attributes. The copy takes the content entries too, with a test.
 - Next, in order:
-  1. That run's result, and mends. Release the mars claim when it ends. The queue's tests are written in
-     `fs_filesystem_test.cpp`; `Mount::write` and the FUSE session only pass the call on and need no change.
-  2. The keyed merge's narrower reads: only the entries that differ, those after the first that does, and the last
-     piece for the size. A side that leaves out a common prefix of appends loses their offset base in
-     `merge_ranges`, so `RangeSide` needs a rule for it.
-  3. Mutants (each new rule, and `keep_held` copying the record alone), format, `check`, `release`, LLMS.yaml (it still
-     says two sides' appends conflict), COMPLETED.md, the commit.
-- Found by reading, 2026-12-23, a fault in K.9, mended with a test, neither run yet: `Engine::keep_held` copied
-  a removed file's record alone, so a keyed file's extents (past 64 ranges) and every extended attribute (decision 65)
-  were missing from the copy an open file goes on with. Now the copy takes the file's content entries
-  (`content_prefixes`) too.
+  1. Mutants of the engine's append, the queue and `keep_held`, running on the mars node (`build/mutants/`, result in
+     `result.log` there): a rule whose mutant passes every test gets a forced test. Release the claim after.
+  2. The keyed merge's narrower reads (decision 72), red first by counting the entries read, and its mutants.
+  3. Format, `check`, `release`, LLMS.yaml (it still says two sides' appends conflict), COMPLETED.md, the commit.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -705,3 +676,12 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     write made after an append could be laid beneath it. The cost is a flush for each such mix of writes. A
     read lays only the bytes appended when it asked: one appended later may follow a range the read does not have.
     Getattr counts the ranges buffered when it asked too, as one may be committed before the answer comes.
+72. What the keyed merge reads of appends (2026-12-23, within decisions 70 and 71). Decision 70 reads every entry past
+    the size last set, which is a whole append log, as an append leaves that size alone.
+    - A run of appends alike on both sides from the first is left out, told to `merge_ranges` by where it starts and
+      ends. Appends are contiguous, so the first append and the first that differs give both without reading the run.
+    - Everything from the first append that differs is read, since those after it may move.
+    - When the merged appends would start elsewhere than the run does, the merge is done again with every entry.
+    - The rest of decision 70 stands. A size kept in the record without its appends was considered and is not needed:
+      a write that grows a file sets the size.
+    - Reason: a log appended on two nodes is the common case, and each merge should cost the new appends.
