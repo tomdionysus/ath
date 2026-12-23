@@ -26,16 +26,16 @@ Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks i
 carries it.
 
 In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
-failing tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they
-compile against the old code for the red run. The code, in order:
+tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they compile
+against the old code. Red run on the old code done: 7 of the 8 fail on their merge asserts, the other 367 pass
+(`TwoRewritesAreNeverMixed` passes on both, a guard on what must not change). The code, in order:
 - Written, uncommitted, never compiled: `ath/merged/stamp.h`, `ath/merged/ranges.{h,cpp}` (`Ranges`, `Bounds`,
   `merge_ranges`), the types in `format.h` and the whole of `format.cpp` (144-byte extent records, bounds, joined
-  stamps, the attribute stamp, `Conflict::yielded`, punched ranges naming no DATA). `RangesMerged::overlap` is still
-  one bool: it becomes the latest yielded stamp of each side (decision 69). `format.cpp` includes no `<span>`; check
-  `format.h`'s header comment on content entries and the keyed record. Unit tests for `Ranges` and `merge_ranges`
-  are still to write.
-- The red run of the eight tests on the old code is `build/remote.sh`, step `release`, log `red-range`, on two claimed
-  cores of the fourth build node; release the claim when it ends.
+  stamps, the attribute stamp, `Conflict::yielded`, punched ranges naming no DATA). `RangesMerged` gives the latest
+  yielded stamp of each side (decision 69). At the first compile check `format.cpp`'s helper order (`write_stamp`,
+  `read_stamp`, `record_object`) and `<span>`. `format.h`'s header comment is still to correct: extents carry stamps,
+  a keyed record holds its bounds too, 'e' entries follow the data and 'a' entries the attributes. Unit tests for
+  `Ranges` and `merge_ranges` are still to write.
 - `merge_ranges` may be given only the entries the heads differ on, so a large keyed file costs its changes alone:
   an entry both hold alike covers the same bytes on both. Only an entry ending within both sizes may be left out (an
   alike punched range past one side's size would meet a hole the merge lays); `alike_end` is the end of the last
@@ -43,7 +43,9 @@ compile against the old code for the red run. The code, in order:
 - Then the fuzz target (`ath/fuzz/merged_format_fuzz.cpp`) and the tests that build records or conflicts by hand
   (`merged_format_test`, `merged_edit_test`, `merged_merge_test`, `merged_convergence_test`).
 - Then `edit`: stamps in `change_content`; the attribute stamp in setattr, setxattr, removexattr and a write that
-  clears set-id bits; `extents` skips punched ranges; `stored` counts pieces only.
+  clears set-id bits; `extents` skips punched ranges; `stored` counts pieces only. A keyed file's window: a write past
+  the end begins at the old size (its gap is a punched range); a shrink drops every entry past the new size; the
+  window's own size stands in for the file's during the change, and the true size stamp is kept unless the size moved.
 - Then `merge`: `settle` takes data range by range and attributes ('a' entries with them) each from its own side, so
   `Version::content_secondary` splits in two; "seen" asks for every stamp, in `settle` and `settle_conflicts`; the
   conflicts and joined stamps of decision 69; a keyed file's 'e' entries are written from the merged ranges in

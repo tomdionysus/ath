@@ -210,7 +210,8 @@ P.1 and P.5, and these additions.
   range it covers, a punch the range it punches, and a truncate that shrinks everything from the new size on. Each
   range comes from the side M.8 and M.7 give it. Where both changed one range, neither having seen the other, the
   later change stands there, every other range still merges, and the file as the other side left it is kept whole as
-  the conflict's alternative. A truncate that grows a file changes its size alone. The size is the
+  the conflict's alternative. Where each side has a range that lost, each side's file is kept, as a conflict of its
+  own. A truncate that grows a file changes its size alone. The size is the
   one set by the change to it that stands, the later of two unseen, and never less than the end of the data that
   stands. So two sides each rewriting a file from empty
   conflict over all of it, and their contents are never mixed.
