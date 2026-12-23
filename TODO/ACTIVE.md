@@ -25,8 +25,8 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-In progress: the range merge (decision 63). Its sources are read; no rule, test or code is written. What the
-reading settled, and what is still a proposal:
+In progress: the range merge (decision 63). The rules and the form are
+stated, and the failing tests are being written; no code yet:
 - Every change of a file's data goes through `Edit::change_content` (write, punch, setattr's size), so ranges are
   stamped in one place. `setattr`, `setxattr` and `removexattr` move the same `content_stamp`, so today a chmod on
   one side and a write on the other conflict as content.
@@ -567,7 +567,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - An extent holds its stamp. A punched range is an entry of the same form with no piece, so a hole someone made
       differs from one never written, which carries the file's birth. Neighbours join only under one stamp.
     - The record holds a tail stamp, the last shrink's, over everything from the size on; a write past the size
-      leaves the gap under it. It holds a size stamp, moved by whatever changes the size.
+      leaves the gap under it. It holds a size stamp, moved by whatever changes the size,
+      and beside it the size that change set. The file's size is the larger of that and the end of its last piece.
+      They are kept apart because a size already raised by one merge would outlive, in the next, the data that
+      raised it, and three heads would not converge. "The larger of two sizes" was wrong too: of two rewrites the
+      shorter, standing, would end in the longer's length of zeros.
     - The record holds an attribute stamp (mode, owner, set times, xattrs) apart from its data's. A write that
       clears set-id bits moves it too.
     - `content_stamp` becomes the latest of the data's changes, and the record lists beside it every other stamp a
