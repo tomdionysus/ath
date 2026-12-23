@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -399,7 +400,8 @@ TEST_F(MergedMergeTest, ConcurrentContentChangesKeepTheEarlierAsAConflict) {
   EXPECT_EQ(found[0].kind, Conflict::Kind::content);
   EXPECT_EQ(found[0].alternative.ino, f.ino);
   EXPECT_EQ(found[0].alternative.mode & 07777, 0600u);
-  EXPECT_EQ(found[0].installed, record(m, f.ino).content_stamp);
+  EXPECT_EQ(found[0].installed, record(m, f.ino).changed());
+  EXPECT_EQ(found[0].yielded, record(a, f.ino).attr_stamp);
   EXPECT_EQ(result.conflicts_created, 1u);
 
   // A head that has seen both changes and the conflict carries no second one.
@@ -458,6 +460,202 @@ TEST_F(MergedMergeTest, ASeenChangeYieldsWithoutAConflict) {
     EXPECT_TRUE(conflicts(m).empty());
     EXPECT_EQ(everything(m), everything(b));
   }
+}
+
+// The range merge (M.7a, decision 68). A page is 4096 bytes; each change lays a piece of its own.
+class MergedMergeRangeTest : public MergedMergeTest {
+ protected:
+  static constexpr uint64_t page = 4096;
+
+  MergedMergeRangeTest() { f = make(base, 1, root_ino, "f", regular()).ino; }
+
+  void write(Branch& branch, uint8_t author, uint8_t tag, uint64_t first, uint64_t pages) {
+    on(branch, author, [&](Edit& e) { return e.write(f, first * page, piece(tag, pages * page), 0, pages * page, owner).error; });
+  }
+  void punch(Branch& branch, uint8_t author, uint64_t first, uint64_t pages) {
+    on(branch, author, [&](Edit& e) { return e.punch(f, first * page, pages * page, owner).error; });
+  }
+  void resize(Branch& branch, uint8_t author, uint64_t pages) {
+    meta::SetAttr set;
+    set.size = pages * page;
+    on(branch, author, [&](Edit& e) { return e.setattr(f, set, owner).error; });
+  }
+
+  // The file page by page, up to its size: the tag of the piece each page is from, 0 for a hole.
+  std::vector<int> pages(const Branch& branch) {
+    const auto range = reader(branch).extents(f, 0, meta::extents_range_max);
+    EXPECT_TRUE(range.ok()) << meta::error_name(range.error);
+    std::vector<int> out;
+    for (uint64_t at = 0; at < range.value.size; at += page) {
+      const auto runs = range.value.read(at, page);
+      EXPECT_EQ(runs.size(), 1u);
+      out.push_back(runs.empty() || runs[0].hole() ? 0 : runs[0].piece->name[0]);
+    }
+    return out;
+  }
+
+  Ino f = 0;
+};
+
+TEST_F(MergedMergeRangeTest, WritesToDifferentRangesBothStand) {
+  write(base, 1, 1, 0, 4);
+  Branch a = base, b = base;
+  write(a, 2, 2, 0, 1);
+  write(b, 3, 3, 2, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{2, 1, 3, 1}));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+TEST_F(MergedMergeRangeTest, OnlyTheOverlapGoesToTheLaterAndTheOtherFileIsKeptWhole) {
+  Branch a = base, b = base;
+  write(a, 2, 2, 0, 2);
+  write(b, 3, 3, 1, 2);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{2, 3, 3}));
+    const auto found = conflicts(m);
+    ASSERT_EQ(found.size(), 1u);
+    const auto kept = found[0].alternative.extents.ranges();
+    ASSERT_EQ(kept.size(), 1u);
+    EXPECT_EQ(kept[0].piece, piece(2, 2 * page));
+    EXPECT_EQ(kept[0].length, 2 * page);
+  }
+}
+
+// A hole punched is a change, though it leaves nothing to compare but its stamp.
+TEST_F(MergedMergeRangeTest, APunchStandsBesideAWriteElsewhere) {
+  write(base, 1, 1, 0, 4);
+  Branch a = base, b = base;
+  punch(a, 2, 0, 1);
+  write(b, 3, 3, 2, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{0, 1, 3, 1}));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+TEST_F(MergedMergeRangeTest, AShrinkStandsBesideAWriteBeforeIt) {
+  write(base, 1, 1, 0, 4);
+  Branch a = base, b = base;
+  resize(a, 2, 2);
+  write(b, 3, 3, 0, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{3, 1}));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// Two rewrites from empty overlap everywhere: the later's bytes and its size, nothing of the other's.
+TEST_F(MergedMergeRangeTest, TwoRewritesAreNeverMixed) {
+  write(base, 1, 1, 0, 4);
+  Branch a = base, b = base;
+  resize(a, 2, 0);
+  write(a, 2, 2, 0, 3);
+  resize(b, 3, 0);
+  write(b, 3, 3, 0, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{3}));
+    EXPECT_EQ(conflicts(m).size(), 1u);
+  }
+}
+
+// M.24: attributes merge beside the data.
+TEST_F(MergedMergeRangeTest, AnAttributeChangeStandsBesideAWrite) {
+  Branch a = base, b = base;
+  write(a, 2, 2, 0, 1);
+  on(b, 3, [&](Edit& e) { return e.setattr(f, set_mode(0600), owner).error; });
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{2}));
+    EXPECT_EQ(attr(m, f).mode & 07777, 0600u);
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// M.8: a remover that saw only the later of two merged writes has not seen the file's changes.
+TEST_F(MergedMergeRangeTest, ARemovalThatSawOnlyTheLaterOfTwoMergedWritesYields) {
+  Branch a = base, b = base;
+  write(a, 2, 2, 0, 1);
+  write(b, 3, 3, 1, 1);
+  const Branch both = merged(merge(a, b));
+  Branch c = b;
+  on(c, 1, [&](Edit& e) { return e.unlink(root_ino, "f", owner).error; });
+  for (const auto& m : {merged(merge(both, c)), merged(merge(c, both))}) {
+    ASSERT_TRUE(find(m, root_ino, "f").has_value());
+    EXPECT_EQ(pages(m), (std::vector<int>{2, 3}));
+  }
+}
+
+// Decision 69: each side wins one page and loses the other, so each side's file is kept whole.
+TEST_F(MergedMergeRangeTest, EachSideThatLosesARangeIsKept) {
+  Branch a = base, b = base;
+  write(a, 2, 2, 0, 1);
+  write(b, 3, 3, 0, 1);
+  write(b, 3, 4, 1, 1);
+  write(a, 2, 5, 1, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{3, 5}));
+    std::set<std::vector<int>> kept;
+    for (const auto& conflict : conflicts(m)) {
+      EXPECT_EQ(conflict.kind, Conflict::Kind::content);
+      std::vector<int> tags;
+      for (const auto& range : conflict.alternative.extents.ranges()) tags.push_back(range.piece ? range.piece->name[0] : 0);
+      kept.insert(tags);
+    }
+    EXPECT_EQ(kept, (std::set<std::vector<int>>{{2, 5}, {3, 4}}));
+    EXPECT_EQ(conflicts(m).size(), 2u);
+  }
+}
+
+// A merge keeps b's size and a's page past it, so the size rests on the page. A punch of that page
+// leaves the size, and sets it: the merge with a head that still has the page gives one size either way.
+TEST_F(MergedMergeRangeTest, APunchOfThePageTheSizeRestsOnSetsTheSize) {
+  Branch a = base, b = base;
+  write(a, 2, 2, 5, 1);
+  resize(b, 3, 5);
+  const Branch m = merged(merge(a, b));
+  ASSERT_EQ(pages(m), (std::vector<int>{0, 0, 0, 0, 0, 2}));
+  Branch c = m, d = m;
+  punch(c, 2, 5, 1);
+  EXPECT_EQ(pages(c), (std::vector<int>{0, 0, 0, 0, 0, 0}));
+  write(d, 3, 3, 0, 1);
+  for (const auto& n : {merged(merge(c, d)), merged(merge(d, c))}) EXPECT_EQ(pages(n), (std::vector<int>{3, 0, 0, 0, 0, 0}));
+}
+
+// Decision 70: a time a caller set back stands over the other side's unchanged one, and yields to the
+// later time of a write it had not seen.
+TEST_F(MergedMergeRangeTest, ATimeSetBackStandsUnlessTheOtherSideWrote) {
+  write(base, 1, 1, 0, 1);
+  meta::SetAttr times;
+  times.mtime = meta::TimeSet{meta::TimeSet::Kind::given, 42};
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.setattr(f, times, owner).error; });
+  make(b, 3, root_ino, "other", regular());
+  ASSERT_GT(attr(base, f).mtime, 42);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f).mtime, 42);
+    EXPECT_EQ(attr(m, f).ctime, attr(a, f).ctime);
+  }
+  write(b, 3, 3, 0, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f).mtime, attr(b, f).mtime);
+    EXPECT_EQ(attr(m, f).ctime, attr(b, f).ctime);
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// M.3: the size a merge gives does not outlive the data that raised it. The shrink is later than one
+// extension and earlier than the other.
+TEST_F(MergedMergeRangeTest, ThreeSizesConvergeInAnyOrder) {
+  write(base, 1, 1, 0, 1);
+  Branch a = base, b = base, c = base;
+  write(b, 3, 3, 4, 1);
+  resize(c, 1, 0);
+  write(a, 2, 2, 1, 1);
+  const auto first = pages(merged(merge(merged(merge(a, b)), c)));
+  EXPECT_EQ(first, (std::vector<int>{0, 2}));
+  EXPECT_EQ(pages(merged(merge(merged(merge(b, c)), a))), first);
+  EXPECT_EQ(pages(merged(merge(merged(merge(a, c)), b))), first);
 }
 
 TEST_F(MergedMergeTest, ARenameAndAChangeBothStand) {
@@ -893,12 +1091,57 @@ TEST_F(MergedMergeKeyedTest, AKeyedWinnerReplacesAHeldMapAndAHeldWinnerClearsThe
   counts_agree(n);
 }
 
-TEST_F(MergedMergeKeyedTest, ConcurrentContentOnAKeyedFileKeepsTheLosersEntriesUnderItsConflict) {
+// M.7a over entries: writes to different ranges of a keyed file both stand, whichever head is primary.
+TEST_F(MergedMergeKeyedTest, WritesToDifferentRangesOfAKeyedFileBothStand) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, held_extents_max + 1);
+  Branch both = base;
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  on(both, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
+  on(both, 2, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  for (const bool flip : {false, true}) {
+    const auto pa = flip ? state(b) : state(a);
+    const auto result = merge_states(pa, flip ? state(a) : state(b));
+    const Branch m = merged(result);
+    EXPECT_EQ(extents(m, f.ino), extents(both, f.ino)) << flip;
+    EXPECT_EQ(entries(m, f.ino).size(), entries(both, f.ino).size()) << flip;
+    EXPECT_EQ(record(m, f.ino).stored, record(both, f.ino).stored) << flip;
+    EXPECT_TRUE(conflicts(m).empty()) << flip;
+    EXPECT_TRUE(claims(result, flip ? piece(7, 5) : piece(8, 5))) << flip;
+    EXPECT_EQ(Codec::head_of(codec.apply_delta(pa, result.delta, &store)), Codec::head_of(result.state)) << flip;
+  }
+}
+
+// Decision 70: a merge keeps b's size and a's data past it, so the size rests on an entry. A later
+// merge whose heads hold that entry alike still counts it.
+TEST_F(MergedMergeKeyedTest, AnEntryBothSidesHoldPastTheSizeLastSetStillGivesTheSize) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  scatter(base, 1, f.ino, held_extents_max + 1);
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.write(f.ino, 5000, piece(7, 5), 0, 5, owner).error; });
+  meta::SetAttr grown;
+  grown.size = 1000;
+  on(b, 3, [&](Edit& e) { return e.setattr(f.ino, grown, owner).error; });
+  const Branch m = merged(merge(a, b));
+  ASSERT_EQ(attr(m, f.ino).size, 5005u);
+  ASSERT_EQ(record(m, f.ino).extents.bounds().size_set, 1000u);
+  Branch c = m, d = m;
+  on(c, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(8, 5), 0, 5, owner).error; });
+  on(d, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(9, 5), 0, 5, owner).error; });
+  for (const auto& n : {merged(merge(c, d)), merged(merge(d, c))}) {
+    EXPECT_EQ(attr(n, f.ino).size, 5005u);
+    EXPECT_TRUE(conflicts(n).empty());
+  }
+}
+
+TEST_F(MergedMergeKeyedTest, OverlappingWritesOnAKeyedFileKeepTheLosersEntriesUnderItsConflict) {
   const Attr f = make(base, 1, root_ino, "f", regular());
   scatter(base, 1, f.ino, held_extents_max + 1);
   Branch a = base, b = base;
   on(a, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
-  on(b, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 0, piece(8, 5), 0, 5, owner).error; });
   std::optional<std::map<std::string, Item>> first;
   Branch m;
   for (const bool flip : {false, true}) {
@@ -952,7 +1195,7 @@ TEST_F(MergedMergeKeyedTest, AConflictResolvedTakesItsEntriesWhicheverHeadIsPrim
   scatter(base, 1, f.ino, held_extents_max + 1);
   Branch a = base, b = base;
   on(a, 2, [&](Edit& e) { return e.write(f.ino, 0, piece(7, 5), 0, 5, owner).error; });
-  on(b, 3, [&](Edit& e) { return e.write(f.ino, 20, piece(8, 5), 0, 5, owner).error; });
+  on(b, 3, [&](Edit& e) { return e.write(f.ino, 0, piece(8, 5), 0, 5, owner).error; });
   const Branch m = merged(merge(a, b));
   ASSERT_FALSE(conflict_entries(m, f.ino).empty());
   // The file removed by a head that saw the conflict takes the conflict and its entries with it.

@@ -25,32 +25,9 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
-tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they compile
-against the old code. Red run on the old code done: 7 of the 8 fail on their merge asserts, the other 367 pass
-(`TwoRewritesAreNeverMixed` passes on both, a guard on what must not change). The code, in order:
-- Written, uncommitted, never compiled: `ath/merged/stamp.h`, `ath/merged/ranges.{h,cpp}` (`Ranges`, `Bounds`,
-  `merge_ranges`), the types in `format.h` and the whole of `format.cpp` (144-byte extent records, bounds, joined
-  stamps, the attribute stamp, `Conflict::yielded`, punched ranges naming no DATA). `RangesMerged` gives the latest
-  yielded stamp of each side (decision 69). At the first compile check `format.cpp`'s helper order (`write_stamp`,
-  `read_stamp`, `record_object`) and `<span>`.
-- `edit.{h,cpp}` written, uncompiled: stamps, the attribute stamp, punched ranges skipped by `extents`, `stored` in
-  pieces. A keyed file's window is every entry over the range, plus the last piece (under the size's own key) when the
-  size rests on it. `Ranges::punch` sets the size's stamp when the piece the size rested on goes: it had raised the
-  size under the old stamp, so one stamp stood for two sizes and a merge would turn on which head was the primary.
-- `merge.cpp` written, uncompiled (decision 70): `Version` holds `attrs_secondary`, `data_secondary` and, for a file both
-  hold, the merged 'e' changes against the primary's tree; one function gives a version's content changes, used by
-  `changes()` and by the conflicts that keep a settled file (name, cycle), while a content conflict's alternative
-  reads its own side, under the number that side holds the file by; `merge_ranges` no longer takes `alike_end`.
-  `settle_conflicts` and `move_conflicts` clear `_kept` and mark the key replaced whenever an alternative is replaced.
-- The header comments of `format.h` and `merge.h` are current, the fuzz target written. The tests are written too, and
-  as uncompiled: `merged_ranges_test.cpp` (new: `Ranges` and `merge_ranges`), `merged_format_test` and `merged_edit_test`
-  on the new types, and in `merged_merge_test` the keyed conflict tests made to overlap (one renamed
-  `OverlappingWritesOnAKeyedFile...`) beside `WritesToDifferentRangesOfAKeyedFileBothStand`,
-  `EachSideThatLosesARangeIsKept`, `APunchOfThePageTheSizeRestsOnSetsTheSize` and
-  `ATimeSetBackStandsUnlessTheOtherSideWrote`. `merged_convergence_test` needed no change.
-- Next, on two claimed cores: compile, format on the node, run the suite once; each merge path red with its handling
-  out; `check` and `release`; then `docs/`, LLMS.yaml, the record with its counts and the commit.
+The range merge is done (decisions 63, 68 to 70): `release` 393 of 393 (`TODO/COMPLETED.md`). Next on the critical
+path is the append merge: both sides' appends kept, in M.7's order; today two appends conflict over the range they
+share. Its rule goes into `docs/operations.md` first, then its tests, red on the present code.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -58,7 +35,7 @@ is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter, which may st
 It merges to Ath's develop only after the upstream tag; nothing is packaged, released or deployed on an untagged
 pin; an integration fault goes to the upstream session and the coordinator at once.
 
-Next, in order: the range merge; then, at low priority, the dependency refresh (Tom's order, 2026-12-23,
+Next, in order: at low priority, in the gaps, the dependency refresh (Tom's order, 2026-12-23,
 scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
 the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
 coordinator. Ath vendors nothing and fetches nothing: its dependencies come by `find_package` from the system

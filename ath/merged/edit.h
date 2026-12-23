@@ -173,12 +173,13 @@ class Edit {
   // over [from, to) and the neighbour touching either end, the change set's over the tree's. One
   // forward scan from 'e' ino from. Nothing, having stopped, past `most`.
   std::optional<std::map<std::string, ExtentEntry>> keyed_extents(meta::Ino ino, uint64_t from, uint64_t to, size_t most) const;
-  // Applies `change`, which alters the file only within [from, to), to the file's extents: the held
-  // map itself, keying it when it passes held_extents_max; or for a keyed file, a window of the
-  // entries cut by the range's ends, the entries wholly inside it erased. The record's size and
-  // stored count follow. False, and nothing changed, when `change` refuses. A keyed range is one
-  // change however many entries it erases (decision 42): no operation is refused for its size.
-  bool change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(data::ExtentMap&)>& change);
+  // Applies `change`, which alters the file only within [from, to), to the file's ranges: the held
+  // ones themselves, keying the file when they pass held_extents_max; or for a keyed file, a window
+  // of the entries over the range and touching it, with the file's bounds and size. The entries that
+  // differ after are written, and the record's bounds, size and stored count follow; its stamps are
+  // the caller's. False, and nothing changed, when `change` refuses. A keyed range is one change
+  // however many entries it erases (decision 42): no operation is refused for its size.
+  bool change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(Ranges&)>& change);
 
   const Tree& _tree;
   const std::optional<ObjectId> _root;

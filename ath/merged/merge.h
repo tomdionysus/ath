@@ -15,10 +15,12 @@
 // covers has been seen there, and yields to whatever that side did since. So, file by file:
 //   - a file only one side holds was made there, unseen by the other, and stays; or the other side
 //     saw everything this side did to it and removed it, and it goes;
-//   - a file both sides hold takes its name from one side and its content from one side: the side
-//     that has seen the other's change, else the later stamp (decision 21). Two content changes
-//     that did not see each other keep the earlier as a content conflict (M.7). A file renamed on
-//     one side and changed on the other ends under its new name with its new content (M.9).
+//   - a file both sides hold takes its name from one side, its attributes from one side (M.24), and
+//     its data range by range (M.7a): each from the side that has seen the other's change, else the
+//     later stamp (decision 21). A side with a change that yielded to one it had not seen is kept
+//     whole as a content conflict, both sides when each lost something (M.7, decision 69). A file
+//     renamed on one side and changed on the other ends under its new name with its new content
+//     (M.9).
 // A file's further names (M.14, decision 66) settle as files do, name by name: one only one side
 // holds stays unless the other saw it and took it away; one both hold takes its place from the side
 // whose change stands. A name standing for a file the merge would remove brings the file back,

@@ -100,31 +100,48 @@ merged::FileRecord sample_file() {
   file.name = "a";
   file.name_stamp.time = 5;
   file.name_stamp.dot.sequence = 1;
+  file.born = file.attr_stamp = file.name_stamp;
+  // A second change a merge joined with the first, and a range it punched.
+  file.joined_stamps.push_back(file.name_stamp);
   file.content_stamp = file.name_stamp;
-  file.born = file.name_stamp;
+  file.content_stamp.time = 6;
+  file.content_stamp.dot.sequence = 2;
   data::PieceRef piece;
   piece.name = Bytes(data::piece_name_size, 3);
   piece.object = Bytes(merged::object_id_size, 4);
   piece.size = 100;
-  file.extents.write(0, piece, 0, 100);
+  file.extents.write(0, piece, 0, 100, file.name_stamp);
+  file.extents.punch(20, 10, file.content_stamp);
   return file;
 }
 
-// One extent of a keyed file (decision 40), and the keyed record that holds its size alone.
+// One extent of a keyed file (decision 40), a punched one, and the keyed record that holds its size
+// and bounds alone.
 merged::ExtentEntry sample_entry() {
   merged::ExtentEntry entry;
-  entry.piece.name = Bytes(data::piece_name_size, 5);
-  entry.piece.object = Bytes(merged::object_id_size, 6);
-  entry.piece.size = 1 << 20;
+  auto& piece = entry.piece.emplace();
+  piece.name = Bytes(data::piece_name_size, 5);
+  piece.object = Bytes(merged::object_id_size, 6);
+  piece.size = 1 << 20;
   entry.piece_offset = 4096;
   entry.length = 8192;
+  entry.stamp.time = 5;
+  entry.stamp.dot.sequence = 1;
+  return entry;
+}
+
+merged::ExtentEntry sample_hole() {
+  auto entry = sample_entry();
+  entry.piece.reset();
+  entry.piece_offset = 0;
   return entry;
 }
 
 merged::FileRecord sample_keyed() {
   auto file = sample_file();
-  file.extents = data::ExtentMap{};
-  file.extents.truncate(uint64_t{1} << 40);
+  file.extents = merged::Ranges{};
+  file.extents.truncate(uint64_t{1} << 40, file.content_stamp);
+  file.apart_size = uint64_t{1} << 40;
   file.keyed = true;
   return file;
 }
@@ -154,9 +171,9 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;
-  merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file});
+  merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file.name_stamp, file});
   out.push_back(with_pick(pick_flat, flat.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
+  for (const Item& item : {Item(sample_entry()), Item(sample_hole()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
     Writer more;
     merged::write_flat_item(more, item);
     out.push_back(with_pick(pick_flat, more.take()));
@@ -168,7 +185,7 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   Writer tree;
   values.encode(tree, file, writer);
   out.push_back(with_pick(pick_tree, tree.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
+  for (const Item& item : {Item(sample_entry()), Item(sample_hole()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
     Writer more;
     values.encode(more, item, writer);
     out.push_back(with_pick(pick_tree, more.take()));

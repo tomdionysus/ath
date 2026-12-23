@@ -60,11 +60,14 @@ constexpr uint8_t extents_child = 2;
 // Decision 40: the size alone; the extents are 'e' entries.
 constexpr uint8_t extents_keyed = 3;
 
-// One extent as a child sequence or a record holds it: offset, piece name, object id, length,
-// piece offset, piece size. The boundary is the offset and piece name; the DATA, the object id.
-constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8;
+// One range as a child sequence or a record holds it: offset, piece name, object id, length, piece
+// offset, piece size, stamp. The boundary is the offset and piece name; the DATA, the object id. A
+// punched range has no piece: its piece fields are all zero, which no piece's size is.
+constexpr size_t stamp_bytes = 8 + 16 + 16 + 8;
+constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8 + stamp_bytes;
 constexpr size_t boundary_bytes = 8 + data::piece_name_size;
 constexpr size_t object_at = boundary_bytes;
+constexpr size_t piece_size_at = object_at + object_id_size + 8 + 8;
 
 constexpr char key_file = 'f';
 constexpr char key_name = 'n';
@@ -114,14 +117,43 @@ Stamp read_stamp(Reader& in) {
   return stamp;
 }
 
-// Why an extent entry cannot be stored whatever its offset, or nothing when it can.
-std::optional<std::string> entry_fault(const ExtentEntry& entry) {
-  if (entry.piece.name.size() != data::piece_name_size) return "a piece name that is not a digest";
-  if (entry.piece.object.size() != object_id_size) return "a piece's object id that is not Dagda's";
-  if (entry.length == 0) return "an empty extent";
-  if (entry.piece_offset > entry.piece.size || entry.length > entry.piece.size - entry.piece_offset) return "an extent past its piece";
-  if (entry.length > data::max_file_size) return "an extent past the largest file";
+// Why a range's length, piece and place in it cannot be stored, or nothing when they can.
+std::optional<std::string> piece_fault(uint64_t length, const std::optional<data::PieceRef>& piece, uint64_t piece_offset) {
+  if (length == 0) return "an empty extent";
+  if (length > data::max_file_size) return "an extent past the largest file";
+  if (!piece) return piece_offset == 0 ? std::nullopt : std::optional<std::string>("a punched range with a place in a piece");
+  if (piece->name.size() != data::piece_name_size) return "a piece name that is not a digest";
+  if (piece->object.size() != object_id_size) return "a piece's object id that is not Dagda's";
+  if (piece_offset > piece->size || length > piece->size - piece_offset) return "an extent past its piece";
   return std::nullopt;
+}
+
+// Why an extent entry cannot be stored whatever its offset, or nothing when it can.
+std::optional<std::string> entry_fault(const ExtentEntry& entry) { return piece_fault(entry.length, entry.piece, entry.piece_offset); }
+
+// A piece as its name, object id and size, each zero for none; its reader refuses a part of one.
+constexpr std::array<uint8_t, data::piece_name_size> no_name{};
+constexpr std::array<uint8_t, object_id_size> no_object{};
+
+std::span<const uint8_t> name_bytes(const std::optional<data::PieceRef>& piece) { return piece ? std::span<const uint8_t>(piece->name) : no_name; }
+std::span<const uint8_t> object_bytes(const std::optional<data::PieceRef>& piece) { return piece ? std::span<const uint8_t>(piece->object) : no_object; }
+
+std::optional<data::PieceRef> piece_of(std::span<const uint8_t> name, std::span<const uint8_t> object, uint64_t size) {
+  if (size == 0) {
+    if (!std::ranges::equal(name, no_name) || !std::ranges::equal(object, no_object)) throw DecodeError("merged format: a piece of no size");
+    return std::nullopt;
+  }
+  data::PieceRef piece;
+  piece.name.assign(name.begin(), name.end());
+  piece.object.assign(object.begin(), object.end());
+  piece.size = size;
+  return piece;
+}
+
+ObjectId object_of(std::span<const uint8_t> object) {
+  ObjectId id;
+  std::copy(object.begin(), object.end(), id.bytes.begin());
+  return id;
 }
 
 void write_volume(Writer& out, const Volume& volume) {
@@ -150,20 +182,21 @@ void write_entry(Writer& out, const ExtentEntry& entry) {
   if (const auto fault = entry_fault(entry)) throw std::invalid_argument("merged format: " + *fault);
   out.u64(entry.length);
   out.u64(entry.piece_offset);
-  out.u64(entry.piece.size);
-  out.raw(entry.piece.name);
-  out.raw(entry.piece.object);
+  out.u64(entry.piece ? entry.piece->size : 0);
+  out.raw(name_bytes(entry.piece));
+  out.raw(object_bytes(entry.piece));
+  write_stamp(out, entry.stamp);
 }
 
 ExtentEntry read_entry(Reader& in) {
   ExtentEntry entry;
   entry.length = in.u64();
   entry.piece_offset = in.u64();
-  entry.piece.size = in.u64();
+  const uint64_t piece_size = in.u64();
   const auto name = in.view(data::piece_name_size);
-  entry.piece.name.assign(name.begin(), name.end());
   const auto object = in.view(object_id_size);
-  entry.piece.object.assign(object.begin(), object.end());
+  entry.piece = piece_of(name, object, piece_size);
+  entry.stamp = read_stamp(in);
   if (const auto fault = entry_fault(entry)) throw DecodeError("merged format: " + *fault);
   return entry;
 }
@@ -218,54 +251,58 @@ bool valid_xattr_name(std::string_view name) { return !name.empty() && name.size
 
 bool known_conflict_kind(uint8_t kind) { return kind >= static_cast<uint8_t>(Conflict::Kind::content) && kind <= static_cast<uint8_t>(Conflict::Kind::cycle); }
 
-// The extents as fixed records. Throws std::invalid_argument for an object id that is not Dagda's.
-Bytes extent_records(const data::ExtentMap& map) {
+// The ranges as fixed records. Throws std::invalid_argument for one that cannot be stored.
+Bytes extent_records(const Ranges& ranges) {
   Writer out;
-  for (const auto& extent : map.extents()) {
-    if (extent.piece.name.size() != data::piece_name_size) throw std::invalid_argument("merged format: a piece name is not a digest");
-    if (extent.piece.object.size() != object_id_size) throw std::invalid_argument("merged format: a piece's object id is not Dagda's");
-    out.u64(extent.offset);
-    out.raw(extent.piece.name);
-    out.raw(extent.piece.object);
-    out.u64(extent.length);
-    out.u64(extent.piece_offset);
-    out.u64(extent.piece.size);
+  for (const auto& range : ranges.ranges()) {
+    if (const auto fault = piece_fault(range.length, range.piece, range.piece_offset)) throw std::invalid_argument("merged format: " + *fault);
+    out.u64(range.offset);
+    out.raw(name_bytes(range.piece));
+    out.raw(object_bytes(range.piece));
+    out.u64(range.length);
+    out.u64(range.piece_offset);
+    out.u64(range.piece ? range.piece->size : 0);
+    write_stamp(out, range.stamp);
   }
   return out.take();
 }
 
-// The map `count` records over `size` make, checked as ExtentMap's own stored form is.
-data::ExtentMap rebuild(uint64_t size, std::span<const uint8_t> records, uint64_t count) {
+// The ranges `count` records make under `bounds`, in the one form an edit or a merge gives them.
+Ranges rebuild(const Bounds& bounds, std::span<const uint8_t> records, uint64_t count) {
   if (records.size() != count * extent_record_bytes) throw DecodeError("merged format: extent records are not their count");
-  Writer stored;
-  stored.u16(data::extent_map_version);
-  stored.u64(size);
-  stored.u32(static_cast<uint32_t>(count));
+  std::vector<Range> ranges;
+  ranges.reserve(count);
   Reader in(records);
   for (uint64_t i = 0; i < count; ++i) {
-    const uint64_t offset = in.u64();
+    Range range;
+    range.offset = in.u64();
     const auto name = in.view(data::piece_name_size);
     const auto object = in.view(object_id_size);
-    const uint64_t length = in.u64();
-    const uint64_t piece_offset = in.u64();
-    const uint64_t piece_size = in.u64();
-    stored.u64(offset);
-    stored.u64(length);
-    stored.u64(piece_offset);
-    stored.raw(name);
-    stored.bytes(object);
-    stored.u64(piece_size);
+    range.length = in.u64();
+    range.piece_offset = in.u64();
+    range.piece = piece_of(name, object, in.u64());
+    range.stamp = read_stamp(in);
+    ranges.push_back(std::move(range));
   }
-  auto decoded = data::ExtentMap::decode(stored.data());
-  if (!decoded.ok()) throw DecodeError("merged format: " + decoded.message);
-  return std::move(decoded.value);
+  auto built = Ranges::of(bounds, ranges);
+  if (!built) throw DecodeError("merged format: extents out of order or out of their bounds");
+  if (built->count() != count) throw DecodeError("merged format: one extent held as two");
+  return std::move(*built);
 }
 
-// A map holding a size and no extents: a hole, or a record read without its children.
-data::ExtentMap size_only(uint64_t size) {
-  data::ExtentMap map;
-  if (!map.truncate(size)) throw DecodeError("merged format: a size past the largest file");
-  return map;
+void write_bounds(Writer& out, const Bounds& bounds) {
+  out.u64(bounds.size_set);
+  write_stamp(out, bounds.size_stamp);
+  write_stamp(out, bounds.tail_stamp);
+}
+
+Bounds read_bounds(Reader& in) {
+  Bounds bounds;
+  bounds.size_set = in.u64();
+  if (bounds.size_set > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
+  bounds.size_stamp = read_stamp(in);
+  bounds.tail_stamp = read_stamp(in);
+  return bounds;
 }
 
 // Everything of a record but its extents.
@@ -288,6 +325,9 @@ void write_fields(Writer& out, const FileRecord& record) {
   out.string(record.name);
   write_stamp(out, record.name_stamp);
   write_stamp(out, record.content_stamp);
+  out.u32(static_cast<uint32_t>(record.joined_stamps.size()));
+  for (const auto& stamp : record.joined_stamps) write_stamp(out, stamp);
+  write_stamp(out, record.attr_stamp);
   out.string(record.target);
 }
 
@@ -309,12 +349,17 @@ FileRecord read_fields(Reader& in) {
   record.name = in.string(meta::name_max);
   record.name_stamp = read_stamp(in);
   record.content_stamp = read_stamp(in);
+  // One a node at most in what an honest merge writes; the bytes there are bound it here.
+  const uint32_t joined = in.u32();
+  for (uint32_t i = 0; i < joined; ++i) record.joined_stamps.push_back(read_stamp(in));
+  record.attr_stamp = read_stamp(in);
   record.target = in.string(meta::symlink_max);
   return record;
 }
 
 // A record's extents as a reader finds them, before any child is fetched.
 struct ExtentsSection {
+  Bounds bounds;
   uint64_t size = 0;
   uint64_t count = 0;
   std::span<const uint8_t> records;
@@ -325,6 +370,7 @@ struct ExtentsSection {
 
 ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
   ExtentsSection section;
+  section.bounds = read_bounds(in);
   section.size = in.u64();
   if (section.size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
   switch (in.u8()) {
@@ -352,8 +398,9 @@ ExtentsSection read_tree_extents(Reader& in, size_t inline_max) {
 
 void write_tree_extents(Writer& out, const FileRecord& record, TreeChildWriter& children) {
   const auto records = extent_records(record.extents);
-  const size_t count = record.extents.extent_count();
-  out.u64(record.extents.size());
+  const size_t count = record.extents.count();
+  write_bounds(out, record.extents.bounds());
+  out.u64(record.size());
   if (record.keyed) {
     out.u8(extents_keyed);
     out.u64(record.stored);
@@ -370,39 +417,47 @@ void write_tree_extents(Writer& out, const FileRecord& record, TreeChildWriter& 
   }
 }
 
+// The size a record gives beside its ranges: its own where they are not in it, else theirs.
+void take_size(FileRecord& record, uint64_t size) {
+  if (record.keyed || record.partial) {
+    record.apart_size = size;
+  } else if (record.extents.size() != size) {
+    throw DecodeError("merged format: a size that is not the extents'");
+  }
+}
+
 // A record's whole value in the tree: fields, then extents.
 FileRecord read_tree_record(Reader& in, const TreeChildReader& children, bool with_children, size_t inline_max) {
   auto record = read_fields(in);
   const auto section = read_tree_extents(in, inline_max);
-  if (section.root) {
-    if (with_children) {
-      Bytes records;
-      children.read(*section.root, records, section.count);
-      record.extents = rebuild(section.size, records, section.count);
-    } else {
-      record.extents = size_only(section.size);
-      record.partial = true;
-    }
+  if (section.root && with_children) {
+    Bytes records;
+    children.read(*section.root, records, section.count);
+    record.extents = rebuild(section.bounds, records, section.count);
   } else {
-    record.extents = section.count == 0 ? size_only(section.size) : rebuild(section.size, section.records, section.count);
+    record.partial = section.root.has_value();
+    record.extents = rebuild(section.bounds, section.records, record.partial ? 0 : section.count);
   }
   record.keyed = section.keyed;
   record.stored = section.stored;
+  take_size(record, section.size);
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
 
 void write_flat_record(Writer& out, const FileRecord& record) {
   write_fields(out, record);
-  out.u64(record.extents.size());
+  write_bounds(out, record.extents.bounds());
+  out.u64(record.size());
   out.u8(record.keyed ? 1 : 0);
   if (record.keyed) out.u64(record.stored);
-  out.u32(static_cast<uint32_t>(record.extents.extent_count()));
+  out.u32(static_cast<uint32_t>(record.extents.count()));
   out.raw(extent_records(record.extents));
 }
 
 FileRecord read_flat_record(Reader& in) {
   auto record = read_fields(in);
+  const auto bounds = read_bounds(in);
   const uint64_t size = in.u64();
   if (size > data::max_file_size) throw DecodeError("merged format: a size past the largest file");
   const uint8_t keyed = in.u8();
@@ -411,9 +466,10 @@ FileRecord read_flat_record(Reader& in) {
   const uint32_t count = in.u32();
   if (count > data::max_extents) throw DecodeError("merged format: more extents than a map holds");
   const auto records = in.view(count * extent_record_bytes);
-  record.extents = count == 0 ? size_only(size) : rebuild(size, records, count);
+  record.extents = rebuild(bounds, records, count);
   record.keyed = keyed == 1;
   record.stored = stored;
+  take_size(record, size);
   if (const auto fault = record_fault(record)) throw DecodeError("merged format: " + *fault);
   return record;
 }
@@ -436,14 +492,18 @@ TreeReferences record_references(const FileRecord& record, TreeChildWriter& chil
   if (record.partial) throw std::logic_error("merged format: a record read without its extents is counted");
   TreeReferences out;
   const auto records = extent_records(record.extents);
-  out.items = record.extents.extent_count();
-  for (const auto& extent : record.extents.extents()) {
-    ObjectId id;
-    std::copy(extent.piece.object.begin(), extent.piece.object.end(), id.bytes.begin());
-    out.data.push_back(id);
+  out.items = record.extents.count();
+  for (const auto& range : record.extents.ranges()) {
+    if (range.piece) out.data.push_back(object_of(range.piece->object));
   }
   if (out.items > children.inline_max()) (void)children.build(records);
   return out;
+}
+
+// The DATA a fixed extent record names, none for a punched range.
+std::optional<ObjectId> record_object(std::span<const uint8_t> record) {
+  if (std::ranges::all_of(record.subspan(piece_size_at, 8), [](uint8_t byte) { return byte == 0; })) return std::nullopt;
+  return object_of(record.subspan(object_at, object_id_size));
 }
 
 void shape_record(Reader& in, TreeRecordShape& out, size_t inline_max) {
@@ -452,10 +512,7 @@ void shape_record(Reader& in, TreeRecordShape& out, size_t inline_max) {
   out.items = section.count;
   out.child_root = section.root;
   for (uint64_t i = 0; i < section.count && !section.root; ++i) {
-    ObjectId id;
-    const auto object = section.records.subspan(i * extent_record_bytes + object_at, object_id_size);
-    std::copy(object.begin(), object.end(), id.bytes.begin());
-    out.data.push_back(id);
+    if (const auto id = record_object(section.records.subspan(i * extent_record_bytes, extent_record_bytes))) out.data.push_back(*id);
   }
 }
 
@@ -559,7 +616,7 @@ std::string conflict_prefix(Ino ino) {
 }
 
 std::string conflict_key(const Conflict& conflict) {
-  const auto& stamp = conflict.kind == Conflict::Kind::content ? conflict.alternative.content_stamp : conflict.alternative.name_stamp;
+  const auto& stamp = conflict.yielded;
   auto key = conflict_prefix(conflict.alternative.ino);
   key.push_back(static_cast<char>(conflict.kind));
   key.append(reinterpret_cast<const char*>(stamp.dot.author.bytes.data()), stamp.dot.author.bytes.size());
@@ -777,7 +834,8 @@ bool valid_entry(std::string_view key, const Item& item) {
       return std::holds_alternative<Listed>(item);
     case key_conflict: {
       const auto* conflict = std::get_if<Conflict>(&item);
-      return conflict != nullptr && conflict_key(*conflict) == key;
+      if (conflict == nullptr || conflict_key(*conflict) != key) return false;
+      return conflict->kind == Conflict::Kind::content || conflict->yielded == conflict->alternative.name_stamp;
     }
     case key_extent: {
       const auto* entry = std::get_if<ExtentEntry>(&item);
@@ -828,10 +886,20 @@ std::optional<std::string> record_fault(const FileRecord& record) {
   } else if (record.subdirs != 0 || record.entries != 0) {
     return "entry counts on a file that is not a directory";
   }
-  if (record.type != meta::Type::regular && (record.extents.size() != 0 || record.extents.extent_count() != 0)) return "contents on a file that is not regular";
+  if (record.type != meta::Type::regular && (record.size() != 0 || record.extents != Ranges{})) return "contents on a file that is not regular";
   if (record.keyed && record.type != meta::Type::regular) return "keyed extents on a file that is not regular";
-  if (record.keyed && record.extents.extent_count() != 0) return "a keyed record holding extents of its own";
-  if (record.keyed && record.stored > record.extents.size()) return "a keyed record storing more than its size";
+  if (record.keyed && record.extents.count() != 0) return "a keyed record holding extents of its own";
+  if (record.keyed || record.partial) {
+    if (record.apart_size < record.extents.bounds().size_set) return "a size below the one its bounds set";
+    if (record.apart_size > data::max_file_size) return "a size past the largest file";
+  } else if (record.apart_size != 0) {
+    return "a size beside the extents it is of";
+  }
+  if (record.keyed && record.stored > record.apart_size) return "a keyed record storing more than its size";
+  for (size_t i = 0; i < record.joined_stamps.size(); ++i) {
+    const Stamp& after = i + 1 < record.joined_stamps.size() ? record.joined_stamps[i + 1] : record.content_stamp;
+    if (!(record.joined_stamps[i] < after)) return "joined changes out of order";
+  }
   if (!record.keyed && record.stored != 0) return "a stored count on a record holding its extents";
   return std::nullopt;
 }
@@ -865,6 +933,7 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
     out.u8(tag_conflict);
     out.u8(static_cast<uint8_t>(conflict.kind));
     write_stamp(out, conflict.installed);
+    write_stamp(out, conflict.yielded);
     write_fields(out, conflict.alternative);
     write_tree_extents(out, conflict.alternative, children);
   }
@@ -882,6 +951,7 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       Conflict conflict;
       conflict.kind = read_conflict_kind(in);
       conflict.installed = read_stamp(in);
+      conflict.yielded = read_stamp(in);
       conflict.alternative = read_tree_record(in, children, with_children, _inline_max);
       return conflict;
     }
@@ -903,9 +973,7 @@ TreeReferences Values::references(const Item& item, TreeChildWriter& children) c
   if (const auto* entry = std::get_if<ExtentEntry>(&item)) {
     if (const auto fault = entry_fault(*entry)) throw std::invalid_argument("merged format: " + *fault);
     TreeReferences out;
-    ObjectId id;
-    std::copy(entry->piece.object.begin(), entry->piece.object.end(), id.bytes.begin());
-    out.data.push_back(id);
+    if (entry->piece) out.data.push_back(object_of(entry->piece->object));
     return out;
   }
   return {};
@@ -930,13 +998,12 @@ TreeRecordShape Values::shape(Reader& in) const {
     case tag_conflict:
       (void)read_conflict_kind(in);
       (void)read_stamp(in);
+      (void)read_stamp(in);
       shape_record(in, out, _inline_max);
       break;
     case tag_extent: {
       const auto entry = read_entry(in);
-      ObjectId id;
-      std::copy(entry.piece.object.begin(), entry.piece.object.end(), id.bytes.begin());
-      out.data.push_back(id);
+      if (entry.piece) out.data.push_back(object_of(entry.piece->object));
       break;
     }
     case tag_volume:
@@ -958,10 +1025,7 @@ std::span<const uint8_t> Values::child_boundary(std::span<const uint8_t> record)
 
 std::optional<ObjectId> Values::child_data(std::span<const uint8_t> record) const {
   if (record.size() != extent_record_bytes) throw DecodeError("merged format: an extent record of the wrong length");
-  ObjectId id;
-  const auto object = record.subspan(object_at, object_id_size);
-  std::copy(object.begin(), object.end(), id.bytes.begin());
-  return id;
+  return record_object(record);
 }
 
 void write_flat_item(Writer& out, const Item& item) {
@@ -990,6 +1054,7 @@ void write_flat_item(Writer& out, const Item& item) {
     out.u8(tag_conflict);
     out.u8(static_cast<uint8_t>(conflict.kind));
     write_stamp(out, conflict.installed);
+    write_stamp(out, conflict.yielded);
     write_flat_record(out, conflict.alternative);
   }
 }
@@ -1008,6 +1073,7 @@ Item read_flat_item(Reader& in) {
       Conflict conflict;
       conflict.kind = read_conflict_kind(in);
       conflict.installed = read_stamp(in);
+      conflict.yielded = read_stamp(in);
       conflict.alternative = read_flat_record(in);
       return conflict;
     }

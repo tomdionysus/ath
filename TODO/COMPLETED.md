@@ -2,6 +2,23 @@
 
 The record, newest first, with the gate counts.
 
+## The range merge on the merged engine (M.7a, M.24, 2026-12-23)
+
+Decisions 63 and 68 to 70. Red first: on the old code 7 of the first 8 range tests failed on their merge asserts and
+367 passed (`TwoRewritesAreNeverMixed` is a guard, green on both). Then each of eight handlings was taken out in turn,
+each caught by at least one test: the punch that sets the size, each losing side kept, the times rule, an entry past
+the size last set, joined stamps, the attribute conflict, the stored count, the gap a write leaves. The fourth passed
+unseen at first, and `AnEntryBothSidesHoldPastTheSizeLastSetStillGivesTheSize` was written for it. Green on saturn,
+Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 393 of 393 (27 more than the last gate).
+
+- `Ranges`, `Bounds` and `merge_ranges` (`ath/merged/ranges.h`) hold a file's ranges, each with the stamp of the change
+  that made it, and merge two sides' ranges. A punched range is a record that names no DATA.
+- A file's attributes carry a stamp of their own and merge beside its data. mtime and ctime are the later of the two
+  sides' unless a caller set them.
+- Where one range lost, the losing side's file is kept whole as a conflict; where each side lost one, both are kept.
+- A keyed file's merge reads and writes only the entries that differ; an entry both heads hold alike still counts
+  towards the size.
+
 ## Hard links on the merged engine (M.14, 2026-12-22)
 
 Decisions 62 and 66. Red first: on HEAD's edit, the 5 new edit tests failed and the rest passed (350). Each of

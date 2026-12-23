@@ -273,13 +273,14 @@ TEST_F(MergedEditTest, MakeStampsTheFilesBirthAndNothingMovesIt) {
   const FileRecord made = record(f.ino);
   EXPECT_EQ(made.born, made.name_stamp);
   EXPECT_EQ(made.born, made.content_stamp);
+  EXPECT_EQ(made.born, made.attr_stamp);
   const Attr d = make(root_ino, "d", directory());
   EXPECT_GT(record(d.ino).born, made.born);
   EXPECT_TRUE(run([&](Edit& e) { return e.rename(root_ino, "f", d.ino, "g", RenameFlag::none, owner); }).ok());
   EXPECT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); }).ok());
   const FileRecord after = record(f.ino);
   EXPECT_GT(after.name_stamp, made.name_stamp);
-  EXPECT_GT(after.content_stamp, made.content_stamp);
+  EXPECT_GT(after.attr_stamp, made.attr_stamp);
   EXPECT_EQ(after.born, made.born);
   // The root's birth is founding's.
   EXPECT_EQ(record(root_ino).born, record(root_ino).name_stamp);
@@ -409,6 +410,7 @@ TEST_F(MergedEditTest, LinkGivesAFurtherNameUnderANumberOfItsOwn) {  // K.7, M.1
   EXPECT_EQ(after.name, "f");
   EXPECT_EQ(after.name_stamp, before.name_stamp);
   EXPECT_EQ(after.content_stamp, before.content_stamp);
+  EXPECT_EQ(after.attr_stamp, before.attr_stamp);
   EXPECT_GT(after.ctime, before.ctime);
   EXPECT_EQ(attr(d.ino).size, 1u);
   EXPECT_EQ(attr(d.ino).nlink, 2u);
@@ -547,7 +549,7 @@ TEST_F(MergedEditTest, UnlinkTakesEverythingOfTheFile) {
   conflict.kind = Conflict::Kind::content;
   conflict.installed = stamp(5, 2, 1);
   conflict.alternative = record(f.ino);
-  conflict.alternative.content_stamp = stamp(4, 2, 9);
+  conflict.yielded = conflict.alternative.content_stamp = stamp(4, 2, 9);
   root = tree.update(*root, store, Tree::Changes{{conflict_key(conflict), Item{conflict}}});
   ASSERT_TRUE(has(conflict_key(conflict)));
 
@@ -602,6 +604,7 @@ TEST_F(MergedEditTest, RenameWithinADirectory) {
   EXPECT_EQ(moved.name, "g");
   // Decision 21: a rename moves the name stamp, not the content's.
   EXPECT_EQ(moved.content_stamp, made);
+  EXPECT_EQ(moved.attr_stamp, made);
   EXPECT_GT(moved.name_stamp, made);
   // L.1: the listing entry, and so the cookie, stays.
   EXPECT_TRUE(has(listing_key(root_ino, f.ino)));
@@ -734,8 +737,9 @@ TEST_F(MergedEditTest, SetattrDecidesByT2ToT5) {
   EXPECT_EQ(edit().setattr(f.ino, set_uid(9), owner).error, Error::not_permitted);
   const auto chmod = run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); });
   EXPECT_EQ(chmod.value.mode, 0600u);
-  // The file's own change moves its content stamp, not its name stamp.
-  EXPECT_GT(record(f.ino).content_stamp, name);
+  // A change to the attributes moves their stamp, and neither the data's nor the name's (M.24).
+  EXPECT_GT(record(f.ino).attr_stamp, name);
+  EXPECT_EQ(record(f.ino).content_stamp, name);
   EXPECT_EQ(record(f.ino).name_stamp, name);
   meta::SetAttr times;
   times.mtime = meta::TimeSet{meta::TimeSet::Kind::given, 42};
@@ -973,8 +977,11 @@ class MergedEditKeyedTest : public MergedEditTest {
     const FileRecord r = record(ino);
     if (r.keyed) {
       EXPECT_EQ(r.stored, stored);
-      EXPECT_EQ(r.extents.extent_count(), 0u);
-      EXPECT_EQ(entries(ino).size(), model.extent_count());
+      EXPECT_EQ(r.extents.count(), 0u);
+      // A punched range is an entry too, which the model does not hold (decision 68).
+      size_t pieces = 0;
+      for (const auto& [key, entry] : entries(ino)) pieces += entry.piece ? 1 : 0;
+      EXPECT_EQ(pieces, model.extent_count());
     }
   }
 };

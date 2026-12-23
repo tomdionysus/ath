@@ -11,8 +11,9 @@
 // one tree under a Dagda head, and the head that names it.
 //
 // The tree is keyed by identity (decision 30). Each file is one record under its inode number,
-// holding its attributes, its parent and name with the stamp of the change that gave it them, and
-// its content with the stamp of the change that set it. Beside the records, two indexes a record
+// holding its attributes with the stamp of the change that set them, its parent and name with the
+// stamp of the change that gave it them, and its content with the stamps of the changes that made
+// it, each of its ranges with its own (decision 68). Beside the records, two indexes a record
 // implies: a name entry under (parent, name) naming the file, for lookup, and a listing entry under
 // (parent, inode), for a directory listing whose cookies survive any change to the directory (L.1 to
 // L.3). A conflict (M.7, M.11, M.11a) is a record of its own under the subject's inode, holding the
@@ -28,17 +29,17 @@
 //   'n' parent name          the inode named
 //   'l' parent ino           nothing: the file, or the further name of that number, is listed
 //   'h' number               a further name of a file (decision 66)
-//   'x' ino kind dot         a conflict: the alternative and the stamp it lost to
-//   'e' ino end              one extent of a keyed file (decision 40), by its end offset
+//   'x' ino kind dot         a conflict: the alternative, by the change that yielded (decision 69)
+//   'e' ino end              one range of a keyed file (decision 40), by its end offset
 //   'y' ino kind dot end     one extent of a conflict's keyed alternative (decision 43)
 //   'a' ino name             one extended attribute of a file (decision 65)
 //   'b' ino kind dot name    one extended attribute of a conflict's alternative (decision 65)
 //   'v'                      the volume's record (decision 45)
 //
-// A regular file holds its extents in its record while they are few (the tree form's
-// child_inline_max). Past that the record is keyed: it holds its size alone, and each extent is an
-// entry of its own under the file's inode and offset, so a read or a write touches only its range
-// and a delta carries only the extents it changed. An extent is keyed by its end, one past its last
+// A regular file holds its extents, the ranges a change punched among them, in its record while they
+// are few (held_extents_max). Past that the record is keyed: it holds its size and its bounds
+// (ranges.h) alone, and each extent is an entry of its own under the file's inode and offset, so a
+// read or a write touches only its range and a delta carries only the extents it changed. An extent is keyed by its end, one past its last
 // byte: the first entry at or after 'e' ino (offset + 1) is the first extent reaching past
 // `offset`, so a range is one forward scan. A conflict whose alternative is keyed holds that
 // alternative's extents the same way under its own key, 'y' for 'x', since the file's 'e' entries
@@ -46,8 +47,8 @@
 //
 // A file's extended attributes are entries of their own, 'a' under its inode and the name, however
 // many (M.27); a conflict's alternative keeps its own as 'b' entries under the conflict's key. A
-// file's 'e' and 'a' entries are its content entries, which a merge carries with its content (M.24)
-// and an unlink leaves for collection (M.25).
+// file's 'e' and 'a' entries are its content entries. A merge takes the 'e' range by range, and the
+// 'a' as one whole with the mode and owner (M.24); an unlink leaves both for collection (M.25).
 //
 // The volume's record holds what every node of the volume must agree on, fixed at founding: the
 // cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
@@ -77,6 +78,8 @@
 #include <vector>
 
 #include "ath/data/extent_map.h"
+#include "ath/merged/ranges.h"
+#include "ath/merged/stamp.h"
 #include "ath/meta/ports.h"
 #include "dagda/heads/codec.h"
 #include "dagda/heads/record.h"
@@ -114,18 +117,6 @@ constexpr Prefix ino_prefix(Ino ino) noexcept { return static_cast<Prefix>(ino >
 // Whether a file may take `counter` (decision 50): not 0, and below the highest, kept clear so a
 // listing cookie, the number and 2, cannot wrap.
 constexpr bool counter_usable(uint64_t counter) noexcept { return counter != 0 && counter < ino_counter_max - 2; }
-
-// Who gave a record its name or content, and when: the commit time on the committing node's
-// bounded clock, the node, and the change's dot. Ordered as decision 21 orders changes: by time, the
-// node's id breaking ties, the dot last (two changes of one node at one time). A file's own times
-// play no part.
-struct Stamp {
-  int64_t time = 0;
-  NodeId node{};
-  Dot dot{};
-
-  auto operator<=>(const Stamp&) const = default;
-};
 
 // A fixed 64-bit mixer (splitmix64's finaliser), alike on every node: what a moved file's number
 // (decision 51) and a file's generation (decision 52) are derived from.
@@ -174,20 +165,34 @@ struct FileRecord {
   std::string name;
   Stamp name_stamp;
 
+  // The latest of the changes to the file's data, and every other a merge joined with it that no
+  // later edit has covered, in order (decision 68): whoever has seen the file's data has seen them
+  // all. An edit collapses them to its own.
   Stamp content_stamp;
+  std::vector<Stamp> joined_stamps;
+  // The change that set the mode, the owner, a caller's times and the extended attributes (M.24).
+  Stamp attr_stamp;
   // A symbolic link's.
   std::string target;
-  // A regular file's; its size is the file's.
-  data::ExtentMap extents;
-  // Set when the extents are 'e' entries of their own (decision 40): `extents` then holds the size
-  // and no extent.
+  // A regular file's, each range with its stamp (M.7a).
+  Ranges extents;
+  // The size of a record whose ranges are not in it, keyed or partial: the larger of the size its
+  // bounds set and the end of its last piece. 0 for any other, whose size `extents` gives.
+  uint64_t apart_size = 0;
+  // Set when the extents are 'e' entries of their own (decision 40): `extents` then holds the bounds
+  // and no range.
   bool keyed = false;
   // A keyed record's bytes in extents (st_blocks, statfs), kept by each change to its range: its
   // extents are not in it to count. 0 for a record holding its extents.
   uint64_t stored = 0;
-  // Set when the record was read without its extents (a tree read without children): its extent
-  // map is empty and must not be written back.
+  // Set when the record was read without its extents (a tree read without children): it holds no
+  // range and must not be written back.
   bool partial = false;
+
+  // The file's size in bytes, whichever way its extents are held.
+  uint64_t size() const noexcept { return keyed || partial ? apart_size : extents.size(); }
+  // The latest change to the file's data or its attributes.
+  const Stamp& changed() const noexcept { return attr_stamp > content_stamp ? attr_stamp : content_stamp; }
 
   bool operator==(const FileRecord&) const = default;
 };
@@ -225,7 +230,8 @@ struct Listed {
 // (M.12).
 struct Conflict {
   enum class Kind : uint8_t {
-    // M.7: two changes to one file's content; the alternative is the file as the other left it.
+    // M.7a, M.24: two changes to one range of a file, or to its attributes; the alternative is the
+    // file as the side whose change yielded left it. Where each side's yielded somewhere, two.
     content = 1,
     // M.7, M.11: two files for one name; the alternative is the file that gave way, whole.
     name = 2,
@@ -233,20 +239,25 @@ struct Conflict {
     cycle = 3,
   };
   Kind kind = Kind::content;
-  // The stamp standing over the alternative, as the last merge left it (M.3): the file's content
-  // stamp, the name holder's name stamp, or the latest move of the cycle that made it.
+  // The stamp standing over the alternative, as the last merge left it (M.3): the latest change to
+  // the file's data or attributes, the name holder's name stamp, or the latest move of the cycle that
+  // made it.
   Stamp installed;
+  // The latest of the alternative's changes that yielded (M.7a). The file it is whole in may hold
+  // later changes that stand, so a content conflict is keyed by this one.
+  Stamp yielded;
   FileRecord alternative;
 
   bool operator==(const Conflict&) const = default;
 };
 
 // One extent of a keyed file, under 'e' ino end: the `length` bytes of the file before `end`, from
-// `piece_offset` in the piece.
+// `piece_offset` in the piece, or a punched range when it has none; and the change that laid it.
 struct ExtentEntry {
   uint64_t length = 0;
   uint64_t piece_offset = 0;
-  data::PieceRef piece;
+  std::optional<data::PieceRef> piece;
+  Stamp stamp;
 
   bool operator==(const ExtentEntry&) const = default;
 };
@@ -292,9 +303,8 @@ std::string listing_prefix(Ino parent);
 std::string link_key(Ino number);
 std::optional<Ino> link_of_key(std::string_view key);
 std::string links_prefix();
-// A conflict's key: under the alternative's inode, by kind and the alternative's dot for that kind
-// (the content stamp's for content, the name stamp's otherwise), so one pair is one conflict
-// however many heads carry it (M.7).
+// A conflict's key: under the alternative's inode, by kind and the dot of the change that yielded, so
+// one pair is one conflict however many heads carry it (M.7).
 std::string conflict_key(const Conflict& conflict);
 std::string conflict_prefix(Ino ino);
 // The prefix every conflict's key starts with.
@@ -355,9 +365,10 @@ bool valid_entry(std::string_view key, const Item& item);
 std::optional<std::string> record_fault(const FileRecord& record);
 
 // The tree's value codec. Extents go in the record while there are few (the tree form's
-// child_inline_max), else in a child sequence of fixed 96-byte records: offset, piece name, object
-// id, length, piece offset, piece size. A record's extent map is read back through
-// data::ExtentMap::decode, so a tree can hold only a map write() could have made.
+// child_inline_max), else in a child sequence of fixed 144-byte records: offset, piece name, object
+// id, length, piece offset, piece size, stamp. A punched range's piece fields are all zero, and it
+// names no piece. A record's ranges are read back through Ranges::of, so a tree can hold only ranges
+// an edit could have made.
 class Values final : public dagda::heads::TreeValues<Item> {
  public:
   // `inline_max` is the tree form's child_inline_max: a record holds its extents itself at or below

@@ -81,6 +81,13 @@ project:
         or punch of any size is one commit, and a libath read reads to its end, up to 2 GiB less a page,
         each 1 MiB part from one snapshot. TODO/2026-12-13-posix-audit.md.
       - >-
+        When a split heals, the merged engine merges a file range by range.
+        Changes to different ranges both stand, and so do a change to a file's
+        data on one side and to its attributes on the other. Where both sides
+        changed one range, the later change stands and the losing side's file
+        is kept whole as a conflict. Two sides appending to one file still
+        conflict over the range they share. docs/operations.md, M.7a and M.24.
+      - >-
         While both sides of a split stay writable, the merged engine cannot
         give cross-node linearizability, a name unique across the cluster, or
         exact quota. That is the price of that mode, not a limit; the agreed

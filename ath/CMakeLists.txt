@@ -23,6 +23,7 @@ add_library(ath STATIC
   merged/joining.cpp
   merged/merge.cpp
   merged/mutation.cpp
+  merged/ranges.cpp
   merged/space_heads.cpp
   meta/namespace.cpp
   meta/rules.cpp

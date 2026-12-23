@@ -41,10 +41,30 @@ struct Version {
   std::optional<FileRecord> primary;
   std::optional<FileRecord> secondary;
   std::optional<FileRecord> settled;
-  // Set when the settled content is the secondary's: the file then takes the secondary's content
-  // entries ('e' and 'a', M.27), the primary's tree holding its own.
-  bool content_secondary = false;
+  // Set when the settled attributes are the secondary's: the file then takes its 'a' entries (M.27),
+  // the primary's tree holding its own.
+  bool attrs_secondary = false;
+  // Set when the settled data is the secondary's whole, and with it its 'e' entries.
+  bool data_secondary = false;
+  // For a file both sides hold, its data merged range by range (M.7a): the changes to the 'e' entries
+  // the primary's tree holds under the file's number.
+  std::optional<Tree::Changes> data = std::nullopt;
 };
+
+// Whether the clock covers every change the record's data, attributes and first name stand on.
+bool has_seen(const HeadClock& clock, const FileRecord& record) {
+  const auto covers = [&](const Stamp& stamp) { return clock_covers(clock, stamp.dot); };
+  return covers(record.name_stamp) && covers(record.content_stamp) && covers(record.attr_stamp) &&
+         std::all_of(record.joined_stamps.begin(), record.joined_stamps.end(), covers);
+}
+
+uint64_t stored_in(const std::vector<Range>& ranges) {
+  uint64_t stored = 0;
+  for (const auto& range : ranges) {
+    if (range.piece) stored += range.length;
+  }
+  return stored;
+}
 
 // One further name the heads differ on (decision 66), under its number: as each side holds it, and
 // as the merge settles it.
@@ -111,7 +131,7 @@ class Merging {
     }
     if (auto why = renumber()) return why;
     for (auto& [ino, version] : _files) {
-      if (auto why = settle(version)) return why;
+      if (auto why = settle(ino, version)) return why;
     }
     if (auto why = settle_names()) return why;
     if (auto why = restore_parents()) return why;
@@ -140,6 +160,13 @@ class Merging {
     Stamp born;
   };
 
+  // A conflict this merge made, and the side whose file its alternative is; none when it is the file
+  // as the merge settled it, its content perhaps from both.
+  struct Made {
+    Conflict conflict;
+    std::optional<Side> side;
+  };
+
   // The walk's stop, when Dagda gave one.
   void pause() const {
     if (_pause) _pause();
@@ -166,38 +193,70 @@ class Merging {
   }
 
   // A file one side holds was made there unseen, and stays; or the other side saw all this side did
-  // to it and removed it (M.8). A file both hold takes its name and its content each from one side
-  // (M.9), the content's loser kept as a conflict when neither saw the other (M.7).
-  std::optional<std::string> settle(Version& version) {
+  // to it and removed it (M.8). A file both hold takes its name and its attributes each from one side
+  // (M.9, M.24) and its data range by range (M.7a); each side with a change that yielded to one it had
+  // not seen is kept whole, as a conflict (M.7, decision 69).
+  std::optional<std::string> settle(Ino ino, Version& version) {
     if (version.primary && !version.secondary) {
-      const auto& record = *version.primary;
-      const bool seen = clock_covers(_s.clock, record.name_stamp.dot) && clock_covers(_s.clock, record.content_stamp.dot);
-      if (!seen) version.settled = record;
+      if (!has_seen(_s.clock, *version.primary)) version.settled = version.primary;
       return std::nullopt;
     }
     if (version.secondary && !version.primary) {
-      const auto& record = *version.secondary;
-      const bool seen = clock_covers(_p.clock, record.name_stamp.dot) && clock_covers(_p.clock, record.content_stamp.dot);
-      if (!seen) {
-        version.settled = record;
-        version.content_secondary = true;
+      if (!has_seen(_p.clock, *version.secondary)) {
+        version.settled = version.secondary;
+        version.attrs_secondary = version.data_secondary = true;
       }
       return std::nullopt;
     }
     const auto& primary = *version.primary;
     const auto& secondary = *version.secondary;
     if (primary.type != secondary.type) return "one inode is two types";
+    std::optional<Stamp> primary_yielded, secondary_yielded;
     bool concurrent = false;
-    const Side content = pick(primary.content_stamp, secondary.content_stamp, concurrent);
-    FileRecord settled = content == Side::primary ? primary : secondary;
-    version.content_secondary = content == Side::secondary;
-    if (concurrent) {
-      // A keyed loser's extents go with it, from the side that holds them (decision 43).
+    const Side attrs = pick(primary.attr_stamp, secondary.attr_stamp, concurrent);
+    if (concurrent) (attrs == Side::primary ? secondary_yielded : primary_yielded) = attrs == Side::primary ? secondary.attr_stamp : primary.attr_stamp;
+    FileRecord settled = attrs == Side::primary ? primary : secondary;
+    version.attrs_secondary = attrs == Side::secondary;
+
+    const auto primary_stamps = data_stamps(primary);
+    const auto secondary_stamps = data_stamps(secondary);
+    auto stamps = join_stamps(primary_stamps, secondary_stamps);
+    if (settled.type == Type::regular) {
+      const auto merged = merge_data(ino, version, settled);
+      if (!merged) return "a file's ranges that do not fit together";
+      const auto later = [](std::optional<Stamp>& yielded, const std::optional<Stamp>& other) {
+        if (other && (!yielded || *yielded < *other)) yielded = other;
+      };
+      later(primary_yielded, merged->primary_yielded);
+      later(secondary_yielded, merged->secondary_yielded);
+    }
+    // A time set back must not lose to the other side's unchanged one, so where one side made both
+    // the data and the attributes that stand, the time is its own; else the later (decision 70).
+    settled.mtime = std::max(primary.mtime, secondary.mtime);
+    if (settled.type != Type::directory) {
+      const bool attrs_alike = primary.attr_stamp == secondary.attr_stamp;
+      const bool data_alike = primary_stamps == secondary_stamps;
+      const auto made_by = [&](Side side, const std::vector<Stamp>& held) {
+        return !(attrs_alike && data_alike) && (attrs_alike || attrs == side) && (data_alike || stamps == held);
+      };
+      if (made_by(Side::primary, primary_stamps)) {
+        settled.mtime = primary.mtime;
+      } else if (made_by(Side::secondary, secondary_stamps)) {
+        settled.mtime = secondary.mtime;
+      }
+    }
+    settled.content_stamp = stamps.back();
+    stamps.pop_back();
+    settled.joined_stamps = std::move(stamps);
+    for (const Side side : {Side::primary, Side::secondary}) {
+      const auto& yielded = side == Side::primary ? primary_yielded : secondary_yielded;
+      if (!yielded) continue;
       Conflict conflict;
       conflict.kind = Conflict::Kind::content;
-      conflict.installed = settled.content_stamp;
-      conflict.alternative = content == Side::primary ? secondary : primary;
-      _made.emplace_back(std::move(conflict), content == Side::primary ? Side::secondary : Side::primary);
+      conflict.installed = settled.changed();
+      conflict.yielded = *yielded;
+      conflict.alternative = side == Side::primary ? primary : secondary;
+      _made.push_back(Made{std::move(conflict), side});
     }
     bool renamed_on_both = false;
     Side name_side = pick(primary.name_stamp, secondary.name_stamp, renamed_on_both);
@@ -211,9 +270,191 @@ class Merging {
     // A file's ctime moves with its further names, and a directory's times with its entries, which
     // leave their stamps alone: the later stand.
     settled.ctime = std::max(primary.ctime, secondary.ctime);
-    if (settled.type == Type::directory) settled.mtime = std::max(primary.mtime, secondary.mtime);
     version.settled = std::move(settled);
     return std::nullopt;
+  }
+
+  // The changes a record's data stands on, in order, the latest last.
+  static std::vector<Stamp> data_stamps(const FileRecord& record) {
+    auto stamps = record.joined_stamps;
+    stamps.push_back(record.content_stamp);
+    return stamps;
+  }
+
+  // The changes the merged data stands on (decision 69): each both sides hold, or the other side has
+  // not seen; one it has seen and does not hold, a later edit there covered. With none left, the side
+  // whose latest change stands gives its own.
+  std::vector<Stamp> join_stamps(const std::vector<Stamp>& primary, const std::vector<Stamp>& secondary) const {
+    std::set<Stamp> joined;
+    const auto keep = [&](const std::vector<Stamp>& mine, const std::vector<Stamp>& theirs, const HeadClock& other) {
+      for (const auto& stamp : mine) {
+        if (!clock_covers(other, stamp.dot) || std::find(theirs.begin(), theirs.end(), stamp) != theirs.end()) joined.insert(stamp);
+      }
+    };
+    keep(primary, secondary, _s.clock);
+    keep(secondary, primary, _p.clock);
+    if (joined.empty()) {
+      bool concurrent = false;
+      return pick(primary.back(), secondary.back(), concurrent) == Side::primary ? primary : secondary;
+    }
+    return {joined.begin(), joined.end()};
+  }
+
+  // The number a side's own tree holds a file under: the one it left, where the merge moved it there.
+  Ino number_on(Ino ino, Side side) const {
+    const auto move = _moved.find(ino);
+    return move != _moved.end() && move->second.side == side ? move->second.from : ino;
+  }
+
+  // A side's ranges of a file, whole.
+  std::vector<Range> ranges_on(Ino ino, const FileRecord& record, Side side) {
+    if (!record.keyed) return record.extents.ranges();
+    std::vector<Range> ranges;
+    pause();
+    _tree.for_each_with_prefix(*(side == Side::primary ? _p : _s).root, _reader, extent_prefix(number_on(ino, side)),
+                               [&](const std::string& key, const Item& item) { ranges.push_back(range_of(key, item)); });
+    return ranges;
+  }
+
+  static Range range_of(const std::string& key, const Item& item) {
+    const auto& entry = std::get<ExtentEntry>(item);
+    const uint64_t end = extent_of_key(key)->second;
+    return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp};
+  }
+
+  // M.7a: the data of a file both sides hold, merged into `settled`, and into the version the changes
+  // that makes to its 'e' entries. Nothing when the ranges do not make a file.
+  std::optional<RangesMerged> merge_data(Ino ino, Version& version, FileRecord& settled) {
+    const auto& primary = *version.primary;
+    const auto& secondary = *version.secondary;
+    RangeSide mine{{}, primary.extents.bounds(), primary.size()};
+    RangeSide theirs{{}, secondary.extents.bounds(), secondary.size()};
+    // What the primary stores in entries the merge is not given.
+    uint64_t aside = 0;
+    if (primary.keyed && secondary.keyed && _moved.count(ino) == 0) {
+      // The entries the heads differ on, and any past the smaller size last set, alike or not
+      // (decision 70): a large file costs its changes alone.
+      std::map<uint64_t, Range> p, s;
+      std::set<std::string> differing;
+      if (const auto entries = _entries.find(ino); entries != _entries.end()) {
+        for (const auto& [key, difference] : entries->second) {
+          const auto at = extent_of_key(key);
+          if (!at) continue;
+          differing.insert(key);
+          if (difference.before) p.emplace(at->second, range_of(key, *difference.before));
+          if (difference.after) s.emplace(at->second, range_of(key, *difference.after));
+        }
+      }
+      const uint64_t set = std::min(mine.bounds.size_set, theirs.bounds.size_set);
+      const std::string prefix = extent_prefix(ino);
+      pause();
+      _tree.walk_from(*_p.root, _reader, extent_key(ino, set + 1), [&](Tree::Item&& item) {
+        if (item.first.compare(0, prefix.size(), prefix) != 0) return false;
+        if (differing.count(item.first) != 0) return true;
+        const Range range = range_of(item.first, item.second);
+        p.emplace(range.end(), range);
+        s.emplace(range.end(), range);
+        return true;
+      });
+      for (auto& [end, range] : p) mine.ranges.push_back(std::move(range));
+      for (auto& [end, range] : s) theirs.ranges.push_back(std::move(range));
+      const uint64_t given = stored_in(mine.ranges);
+      if (given > primary.stored) return std::nullopt;
+      aside = primary.stored - given;
+    } else {
+      mine.ranges = ranges_on(ino, primary, Side::primary);
+      theirs.ranges = ranges_on(ino, secondary, Side::secondary);
+    }
+    auto merged = merge_ranges(mine, theirs, primary.born, [&](const Stamp& a, const Stamp& b) {
+      Picked picked;
+      picked.secondary = pick(a, b, picked.concurrent) == Side::secondary;
+      return picked;
+    });
+
+    settled.keyed = primary.keyed || secondary.keyed || merged.ranges.size() > held_extents_max;
+    auto held = Ranges::of(merged.bounds, settled.keyed ? std::vector<Range>{} : merged.ranges);
+    if (!held) return std::nullopt;
+    settled.extents = std::move(*held);
+    settled.apart_size = settled.keyed ? merged.size : 0;
+    settled.stored = settled.keyed ? aside + stored_in(merged.ranges) : 0;
+    auto& changes = version.data.emplace();
+    if (!settled.keyed) return merged;
+    // The entries the primary's tree holds under this number that the merge was given: all go, and
+    // those that stand are put back over them.
+    if (primary.keyed && number_on(ino, Side::primary) == ino) {
+      for (const auto& range : mine.ranges) changes[extent_key(ino, range.end())] = std::nullopt;
+    }
+    for (const auto& range : merged.ranges) {
+      const std::string key = extent_key(ino, range.end());
+      Item entry = ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp};
+      const auto was = changes.find(key);
+      const bool alike = was != changes.end() && std::find(mine.ranges.begin(), mine.ranges.end(), range) != mine.ranges.end();
+      if (alike) {
+        changes.erase(was);
+      } else {
+        changes[key] = std::move(entry);
+      }
+    }
+    return merged;
+  }
+
+  // The changes to the primary's tree that give a file its settled content entries: its merged data or
+  // one side's, and one side's attributes. Where they are the primary's, its tree holds them already;
+  // entries of a file gone are left for collection (decision 41).
+  Tree::Changes content_changes(Ino ino, const Version& version) {
+    Tree::Changes changes;
+    const auto own = content_prefixes(ino);
+    for (size_t kind = 0; kind < own.size(); ++kind) {
+      const bool extents = kind == 0;
+      if (extents && version.data) {
+        for (const auto& [key, item] : *version.data) changes[key] = item;
+        continue;
+      }
+      const Side side = (extents ? version.data_secondary : version.attrs_secondary) ? Side::secondary : Side::primary;
+      const Ino from = number_on(ino, side);
+      if (from != ino) {
+        // From the side the file moved on: its entries, from under the number it left, replace any
+        // the primary holds under its new one.
+        pause();
+        _tree.for_each_with_prefix(*_p.root, _reader, own[kind], [&](const std::string& at, const Item&) { changes[at] = std::nullopt; });
+        _tree.for_each_with_prefix(*(side == Side::primary ? _p : _s).root, _reader, content_prefixes(from)[kind],
+                                   [&](const std::string& at, const Item& item) { changes[content_key_for(at, ino)] = item; });
+      } else if (side == Side::secondary) {
+        const auto entries = _entries.find(ino);
+        if (entries == _entries.end()) continue;
+        for (const auto& [key, difference] : entries->second) {
+          if (key.compare(0, own[kind].size(), own[kind]) == 0) changes[key] = difference.after;
+        }
+      }
+    }
+    return changes;
+  }
+
+  // The content entries a conflict's alternative keeps, under the file's keys: as its side holds them,
+  // or as the merge settled the file.
+  std::map<std::string, Item> alternative_entries(const FileRecord& alternative, const std::optional<Side>& side) {
+    const Ino ino = alternative.ino;
+    const Head& from = side == Side::secondary ? _s : _p;
+    const auto prefixes = content_prefixes(side ? number_on(ino, *side) : ino);
+    std::map<std::string, Item> entries;
+    for (const auto& prefix : prefixes) {
+      pause();
+      _tree.for_each_with_prefix(*from.root, _reader, prefix, [&](const std::string& at, const Item& item) { entries[content_key_for(at, ino)] = item; });
+    }
+    if (!side) {
+      if (const auto found = _files.find(ino); found != _files.end()) {
+        for (auto& [key, item] : content_changes(ino, found->second)) {
+          if (item) {
+            entries[key] = std::move(*item);
+          } else {
+            entries.erase(key);
+          }
+        }
+      }
+    }
+    // A record holding its extents has no entries of its own; any there are left from collection.
+    if (!alternative.keyed) std::erase_if(entries, [&](const auto& entry) { return extent_of_key(entry.first).has_value(); });
+    return entries;
   }
 
   // Decision 66: a further name one side alone holds was given there unseen, and stays; or the other
@@ -251,7 +492,7 @@ class Merging {
           file.settled = file.primary;
         } else {
           file.settled = file.secondary;
-          file.content_secondary = true;
+          file.attrs_secondary = file.data_secondary = true;
         }
         if (!file.settled) return "a name of a file neither head holds";
         // The side that removed the file saw its first name (else the file would have stayed), so
@@ -489,6 +730,7 @@ class Merging {
       auto& above = found->second;
       if (above.settled) return std::nullopt;
       above.settled = above.primary ? above.primary : above.secondary;
+      above.attrs_secondary = above.data_secondary = !above.primary;
       if (above.settled->type != Type::directory) return "a file beneath a file";
       work.push_back(parent);
       return std::nullopt;
@@ -542,8 +784,9 @@ class Merging {
       Conflict conflict;
       conflict.kind = Conflict::Kind::cycle;
       conflict.installed = latest;
+      conflict.yielded = undone.settled->name_stamp;
       conflict.alternative = *undone.settled;
-      _made.emplace_back(std::move(conflict), undone.content_secondary ? Side::secondary : Side::primary);
+      _made.push_back(Made{std::move(conflict), std::nullopt});
       undone.settled->parent = other.parent;
       undone.settled->name = other.name;
       undone.settled->name_stamp = other.name_stamp;
@@ -765,8 +1008,9 @@ class Merging {
         Conflict conflict;
         conflict.kind = Conflict::Kind::name;
         conflict.installed = installed;
+        conflict.yielded = loser.name_stamp;
         conflict.alternative = loser;
-        _made.emplace_back(std::move(conflict), version->content_secondary ? Side::secondary : Side::primary);
+        _made.push_back(Made{std::move(conflict), std::nullopt});
         const FileRecord& file = *version->settled;
         const uint64_t names = (file.parent != 0 ? 1u : 0u) + file.links;
         if (claimant.link != 0) {
@@ -792,10 +1036,14 @@ class Merging {
 
   // Whether `b` stands over `a`, two alternatives under one conflict key: the one holding the later
   // change to the file. A name conflict's key is its file's name stamp, so a file that came back
-  // with a change the conflict had not seen, and gave way again, keys alike; its change stands.
+  // with a change the conflict had not seen, and gave way again, keys alike; its change stands. So
+  // does a side's file that changed on after the change it yielded (decision 69).
   static bool supersedes(const Conflict& b, const Conflict& a) {
-    return std::tie(a.alternative.content_stamp, a.alternative.name_stamp, a.installed) <
-           std::tie(b.alternative.content_stamp, b.alternative.name_stamp, b.installed);
+    const auto order = [](const Conflict& c) {
+      const FileRecord& file = c.alternative;
+      return std::tie(file.changed(), file.content_stamp, file.joined_stamps, file.attr_stamp, file.name_stamp, c.installed);
+    };
+    return order(a) < order(b);
   }
 
   // Conflicts: the union, but one side alone carries a conflict the other has seen both halves of
@@ -803,12 +1051,10 @@ class Merging {
   // sides holding one key differently keep the later alternative. The ones this merge made are
   // added, each replacing an earlier alternative under its key.
   void settle_conflicts(const std::map<std::string, Tree::Difference>& differences) {
-    // A name conflict keeps its file whole (M.11): a change to that file the other side has not
-    // seen is a half it has not seen.
+    // A conflict keeps its file whole (M.7a, M.11): a change to that file the other side has not seen
+    // is a half it has not seen.
     const auto seen = [](const HeadClock& clock, const Conflict& conflict) {
-      const Stamp& alternative = conflict.kind == Conflict::Kind::content ? conflict.alternative.content_stamp : conflict.alternative.name_stamp;
-      if (conflict.kind == Conflict::Kind::name && !clock_covers(clock, conflict.alternative.content_stamp.dot)) return false;
-      return clock_covers(clock, conflict.installed.dot) && clock_covers(clock, alternative.dot);
+      return clock_covers(clock, conflict.installed.dot) && clock_covers(clock, conflict.yielded.dot) && has_seen(clock, conflict.alternative);
     };
     for (const auto& [key, difference] : differences) {
       if (difference.before && difference.after) {
@@ -846,19 +1092,13 @@ class Merging {
         if (!found->second || !supersedes(conflict, *found->second)) continue;
       } else if (auto item = _tree.lookup(*_p.root, key, _reader, true)) {
         if (!supersedes(conflict, std::get<Conflict>(*item))) continue;
-        _replaced.insert(key);
       }
-      // The alternative keeps the content entries of the side its content came from: its attributes
-      // (M.27), and its extents when keyed (decision 43).
+      // The alternative keeps its content entries: its attributes (M.27), and its extents when keyed
+      // (decision 43). Those of one it replaces go, whichever side brought it.
+      _replaced.insert(key);
       auto& kept = _kept[key];
-      const Head& from = side == Side::primary ? _p : _s;
-      const auto prefixes = content_prefixes(conflict.alternative.ino);
-      for (size_t i = 0; i < prefixes.size(); ++i) {
-        if (i == 0 && !conflict.alternative.keyed) continue;
-        pause();
-        _tree.for_each_with_prefix(*from.root, _reader, prefixes[i],
-                                   [&](const std::string& at, const Item& item) { kept[conflict_content_key(key, at)] = item; });
-      }
+      kept.clear();
+      for (auto& [at, item] : alternative_entries(conflict.alternative, side)) kept[conflict_content_key(key, at)] = std::move(item);
       _conflicts[key] = std::move(conflict);
       ++_created;
     }
@@ -882,7 +1122,7 @@ class Merging {
 
   // M.3: a conflict's `installed` is the stamp standing over its alternative once the merge is done,
   // so the same heads give the same conflicts in whatever order they were merged: a content
-  // conflict's is its file's content stamp, a name conflict's the name stamp of the file holding the
+  // conflict's is the latest change to its file's data or attributes, a name conflict's the name stamp of the file holding the
   // name. A cycle's stays the latest move of the cycle that made it.
   void stand_over() {
     // Each name the merge settles, by its place, with the stamp of the change that put it there: a
@@ -898,7 +1138,7 @@ class Merging {
       if (conflict.kind == Conflict::Kind::content) {
         const auto file = settled(conflict.alternative.ino);
         if (!file) return std::nullopt;
-        return file->content_stamp;
+        return file->changed();
       }
       if (conflict.kind != Conflict::Kind::name) return std::nullopt;
       if (const auto found = holders.find({conflict.alternative.parent, conflict.alternative.name}); found != holders.end()) return found->second;
@@ -960,8 +1200,8 @@ class Merging {
           if (there->second && !supersedes(conflict, *there->second)) continue;
         } else if (auto item = _tree.lookup(*_p.root, key, _reader, true)) {
           if (!supersedes(conflict, std::get<Conflict>(*item))) continue;
-          _replaced.insert(key);
         }
+        _replaced.insert(key);
         auto& kept = _kept[key];
         kept.clear();
         for (const auto& prefix : conflict_content_prefixes(old)) {
@@ -982,12 +1222,15 @@ class Merging {
   }
 
   void claim(const FileRecord& record) {
-    for (const auto& piece : record.extents.pieces()) claim(piece);
+    for (const auto& range : record.extents.ranges()) {
+      if (range.piece) claim(*range.piece);
+    }
   }
 
-  // A content entry's piece, when it is an extent; an attribute names none.
+  // A content entry's piece, when it is an extent holding one; an attribute or a punched range names
+  // none.
   void claim(const Item& entry) {
-    if (const auto* extent = std::get_if<ExtentEntry>(&entry)) claim(extent->piece);
+    if (const auto* extent = std::get_if<ExtentEntry>(&entry); extent != nullptr && extent->piece) claim(*extent->piece);
   }
 
   // The settled files and conflicts as changes to the primary's tree: erasures first, so a name
@@ -1010,37 +1253,13 @@ class Merging {
         put[file_key(ino)] = *now;
         claim(*now);
       }
-      // Content is whole-file (M.7): a file whose content is the secondary's takes the secondary's
-      // content entries, extents and attributes (M.27), where the heads differ; where they agree,
-      // the primary's tree holds them already. Entries of a file gone, or whose record the heads
-      // agree on, are left for collection (decision 41).
-      const auto move = _moved.find(ino);
-      if (move != _moved.end() && (move->second.side == Side::secondary) == version.content_secondary) {
-        // A moved file's content from the side it moved on: its entries, from under the number it
-        // left, replace any the primary holds under its new one.
-        const Head& from = move->second.side == Side::primary ? _p : _s;
-        for (const auto& prefix : content_prefixes(ino)) {
-          pause();
-          _tree.for_each_with_prefix(*_p.root, _reader, prefix, [&](const std::string& at, const Item&) { erase[at] = std::nullopt; });
+      for (auto& [key, item] : content_changes(ino, version)) {
+        if (!item) {
+          erase[key] = std::nullopt;
+          continue;
         }
-        for (const auto& prefix : content_prefixes(move->second.from)) {
-          pause();
-          _tree.for_each_with_prefix(*from.root, _reader, prefix, [&](const std::string& at, const Item& item) {
-            claim(item);
-            put[content_key_for(at, ino)] = item;
-          });
-        }
-      } else if (version.content_secondary) {
-        if (const auto entries = _entries.find(ino); entries != _entries.end()) {
-          for (const auto& [key, difference] : entries->second) {
-            if (!difference.after) {
-              erase[key] = std::nullopt;
-              continue;
-            }
-            claim(*difference.after);
-            put[key] = *difference.after;
-          }
-        }
+        claim(*item);
+        put[key] = std::move(*item);
       }
       if (now->parent != 0 && (!was || now->parent != was->parent || now->name != was->name)) {
         put[name_key(now->parent, now->name)] = NameLink{ino};
@@ -1121,8 +1340,7 @@ class Merging {
   std::map<Ino, std::optional<FileRecord>> _agreed;
   // The content entries of a conflict's alternative the heads differ on, by conflict key.
   std::map<std::string, std::vector<std::pair<std::string, Tree::Difference>>> _held;
-  // Conflicts this merge made, each with the side its alternative's content came from.
-  std::vector<std::pair<Conflict, Side>> _made;
+  std::vector<Made> _made;
   std::map<std::string, std::optional<Conflict>> _conflicts;
   // The content entries a conflict written by this merge brings, by conflict key (decision 43, M.27).
   std::map<std::string, Tree::Changes> _kept;

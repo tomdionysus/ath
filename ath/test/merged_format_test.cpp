@@ -94,7 +94,8 @@ FileRecord file(Ino ino, const std::string& name, size_t extents) {
   out.born = stamp(9, 1, 1);
   out.name_stamp = stamp(10, 1, 1);
   out.content_stamp = stamp(11, 1, 2);
-  for (size_t i = 0; i < extents; ++i) EXPECT_TRUE(out.extents.write(i * 10, piece(static_cast<uint8_t>(i + 1), 10), 0, 10));
+  out.attr_stamp = stamp(12, 1, 3);
+  for (size_t i = 0; i < extents; ++i) EXPECT_TRUE(out.extents.write(i * 10, piece(static_cast<uint8_t>(i + 1), 10), 0, 10, out.content_stamp));
   return out;
 }
 
@@ -149,8 +150,8 @@ TEST(MergedFormatKeyTest, ListingOrdersByInode) {
   EXPECT_LT(listing_key(1, make_ino(9, 1)), listing_key(2, 1));
 }
 
-TEST(MergedFormatKeyTest, ConflictKeyIsTheAlternativesDotForItsKind) {
-  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(make_ino(1, 5), "a", 0)};
+TEST(MergedFormatKeyTest, ConflictKeyIsTheYieldedChangesDotForItsKind) {
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), stamp(11, 1, 2), file(make_ino(1, 5), "a", 0)};
   Conflict name = content;
   name.kind = Conflict::Kind::name;
   EXPECT_NE(conflict_key(content), conflict_key(name));
@@ -159,8 +160,11 @@ TEST(MergedFormatKeyTest, ConflictKeyIsTheAlternativesDotForItsKind) {
   Conflict again = content;
   again.installed = stamp(99, 3, 7);
   EXPECT_EQ(conflict_key(content), conflict_key(again));
+  // Nor is a later change to the alternative that yielded to nothing (decision 69).
+  again.alternative.content_stamp = stamp(12, 1, 3);
+  EXPECT_EQ(conflict_key(content), conflict_key(again));
   Conflict other = content;
-  other.alternative.content_stamp = stamp(11, 1, 3);
+  other.yielded = stamp(11, 1, 3);
   EXPECT_NE(conflict_key(content), conflict_key(other));
   EXPECT_TRUE(valid_entry(conflict_key(content), content));
   EXPECT_FALSE(valid_entry(conflict_key(content), name));
@@ -222,23 +226,43 @@ TEST_F(MergedFormatTest, ItemsRoundTrip) {
     const auto f = file(make_ino(1, extents + 2), "f", extents);
     EXPECT_EQ(round_trip(f), Item(f)) << extents << " extents";
   }
-  const Conflict conflict{Conflict::Kind::cycle, stamp(30, 4, 2), file(make_ino(2, 1), "d", 20)};
+  const Conflict conflict{Conflict::Kind::cycle, stamp(30, 4, 2), stamp(10, 1, 1), file(make_ino(2, 1), "d", 20)};
   EXPECT_EQ(round_trip(conflict), Item(conflict));
 }
 
 TEST_F(MergedFormatTest, ASparseFileKeepsItsSize) {
   auto f = file(make_ino(1, 1), "s", 0);
-  ASSERT_TRUE(f.extents.truncate(1 << 20));
-  ASSERT_TRUE(f.extents.write(4096, piece(1, 10), 0, 10));
+  ASSERT_TRUE(f.extents.truncate(1 << 20, f.content_stamp));
+  ASSERT_TRUE(f.extents.write(4096, piece(1, 10), 0, 10, f.content_stamp));
   EXPECT_EQ(round_trip(f), Item(f));
+}
+
+// Decision 68: a punched range, the bounds and the changes a merge joined are all stored, in the
+// record and past its inline bound alike.
+TEST_F(MergedFormatTest, PunchedRangesBoundsAndJoinedStampsRoundTrip) {
+  for (size_t extents : {size_t{3}, size_t{40}}) {
+    auto f = file(make_ino(1, 1), "p", extents);
+    f.joined_stamps = {stamp(8, 2, 1), stamp(9, 3, 1)};
+    f.extents.punch(5, 10, stamp(12, 2, 2));
+    ASSERT_TRUE(f.extents.truncate(10 * extents - 5, stamp(13, 3, 2)));
+    ASSERT_TRUE(f.extents.truncate(10 * extents + 50, stamp(14, 2, 3)));
+    f.content_stamp = stamp(14, 2, 3);
+    ASSERT_EQ(f.extents.bounds(), (Bounds{10 * extents + 50, stamp(14, 2, 3), stamp(13, 3, 2)}));
+    EXPECT_EQ(round_trip(f), Item(f)) << extents;
+    // A punched range names no DATA.
+    size_t pieces = 0;
+    for (const auto& range : f.extents.ranges()) pieces += range.piece ? 1 : 0;
+    EXPECT_LT(pieces, f.extents.count());
+    EXPECT_EQ(references(f).data.size(), pieces) << extents;
+  }
 }
 
 TEST_F(MergedFormatTest, AReadWithoutChildrenKeepsTheSizeAndIsPartial) {
   const auto f = file(make_ino(1, 1), "big", 20);
   const auto back = std::get<FileRecord>(round_trip(f, false));
   EXPECT_TRUE(back.partial);
-  EXPECT_EQ(back.extents.size(), f.extents.size());
-  EXPECT_EQ(back.extents.extent_count(), 0u);
+  EXPECT_EQ(back.size(), f.size());
+  EXPECT_EQ(back.extents.count(), 0u);
   EXPECT_EQ(back.name, f.name);
   EXPECT_EQ(back.content_stamp, f.content_stamp);
   // Few extents live in the record: nothing is left out.
@@ -255,7 +279,7 @@ TEST_F(MergedFormatTest, AnObjectIdThatIsNotDagdasIsRefused) {
   auto f = file(make_ino(1, 1), "a", 0);
   auto p = piece(1, 10);
   p.object = Bytes{1, 2};
-  ASSERT_TRUE(f.extents.write(0, p, 0, 10));
+  ASSERT_TRUE(f.extents.write(0, p, 0, 10, f.content_stamp));
   TreeChildWriter writer(store, form, values);
   Writer out;
   EXPECT_THROW(values.encode(out, f, writer), std::invalid_argument);
@@ -286,19 +310,23 @@ TEST_F(MergedFormatTest, ReferencesNameEveryExtentsObject) {
     EXPECT_EQ(skipped.remaining(), 0u);
   }
   // M.13: a conflict keeps its alternative's pieces alive.
-  const Conflict conflict{Conflict::Kind::content, stamp(1, 1, 1), file(make_ino(1, 1), "a", 3)};
+  const Conflict conflict{Conflict::Kind::content, stamp(1, 1, 1), stamp(11, 1, 2), file(make_ino(1, 1), "a", 3)};
   EXPECT_EQ(references(conflict).items, 3u);
   EXPECT_EQ(references(NameLink{4}).items, 0u);
   EXPECT_EQ(references(Listed{}).items, 0u);
 }
 
 TEST_F(MergedFormatTest, ChildRecordsAreBoundedByTheirOffsetAndName) {
-  const Bytes record(96, 7);
+  Bytes record(144, 7);
   EXPECT_EQ(values.child_boundary(record).size(), 40u);
   const auto data = values.child_data(record);
   ASSERT_TRUE(data.has_value());
   EXPECT_EQ(data->bytes[0], 7);
-  EXPECT_THROW(values.child_boundary(Bytes(95)), DecodeError);
+  EXPECT_THROW(values.child_boundary(Bytes(143)), DecodeError);
+  // A punched range's: no name, no object, and past its length, a piece of no offset and no size.
+  std::fill(record.begin() + 8, record.begin() + 72, uint8_t{0});
+  std::fill(record.begin() + 80, record.begin() + 96, uint8_t{0});
+  EXPECT_FALSE(values.child_data(record).has_value());
 }
 
 TEST_F(MergedFormatTest, ATreeHoldsTheEntries) {
@@ -608,8 +636,10 @@ TEST_F(MergedFormatDeltaTest, ForeignAndCutDeltasAreRefused) {
 // ---- Extents as keys (decision 40) ---------------------------------------------
 
 ExtentEntry entry(uint8_t tag, uint64_t length, uint64_t piece_offset = 0, uint64_t piece_size = 0) {
-  return ExtentEntry{length, piece_offset, piece(tag, piece_size == 0 ? piece_offset + length : piece_size)};
+  return ExtentEntry{length, piece_offset, piece(tag, piece_size == 0 ? piece_offset + length : piece_size), stamp(11, 1, 2)};
 }
+
+ExtentEntry hole(uint64_t length) { return ExtentEntry{length, 0, std::nullopt, stamp(12, 2, 1)}; }
 
 TEST(MergedFormatExtentTest, KeysOrderByEndWithinTheFile) {
   const Ino ino = make_ino(1, 7);
@@ -655,10 +685,17 @@ TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndStartAtOrAfterZero) {
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), entry(1, 5, 6, 10)));
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), entry(1, 10, std::numeric_limits<uint64_t>::max() - 4, 10)));
   auto bad = entry(1, 10);
-  bad.piece.object = Bytes{1, 2};
+  bad.piece->object = Bytes{1, 2};
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), bad));
   bad = entry(1, 10);
-  bad.piece.name.pop_back();
+  bad.piece->name.pop_back();
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), bad));
+  // A punched range is an entry too, with a length and nothing of a piece (decision 68).
+  EXPECT_TRUE(valid_entry(extent_key(ino, 10), hole(10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 9), hole(10)));
+  EXPECT_FALSE(valid_entry(extent_key(ino, 10), hole(0)));
+  bad = hole(10);
+  bad.piece_offset = 1;
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), bad));
   // Each form holds only its own value.
   EXPECT_FALSE(valid_entry(extent_key(ino, 10), NameLink{ino}));
@@ -668,7 +705,7 @@ TEST(MergedFormatExtentTest, AnEntryMustFitItsPieceAndStartAtOrAfterZero) {
 TEST(MergedFormatExtentTest, AConflictsExtentsAreEntriesUnderItsKey) {
   // Decision 43: a keyed alternative's extents are 'y' entries, the 'e' form under the conflict's key.
   const Ino ino = make_ino(1, 7);
-  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(ino, "a", 0)};
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), stamp(11, 1, 2), file(ino, "a", 0)};
   content.alternative.keyed = true;
   const std::string key = conflict_key(content);
   const std::string prefix = conflict_extent_prefix(key);
@@ -740,7 +777,7 @@ TEST(MergedFormatExtentTest, AnAttributeIsAnEntryUnderItsFileAndName) {
   EXPECT_EQ(prefixes[0], extent_prefix(ino));
   EXPECT_EQ(prefixes[1], xattr_prefix(ino));
 
-  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), file(ino, "a", 0)};
+  Conflict content{Conflict::Kind::content, stamp(20, 2, 1), stamp(11, 1, 2), file(ino, "a", 0)};
   const std::string ckey = conflict_key(content);
   const auto kept = conflict_content_key(ckey, key);
   EXPECT_EQ(kept, conflict_xattr_key(ckey, "user.k"));
@@ -780,16 +817,26 @@ TEST_F(MergedFormatTest, AnAttributeEntryRoundTripsInEveryForm) {
   EXPECT_TRUE(references(value).data.empty());
 }
 
-TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {
+TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAndBoundsAlone) {
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
-  ASSERT_TRUE(f.extents.truncate(data::max_file_size));
+  ASSERT_TRUE(f.extents.truncate(data::max_file_size, f.content_stamp));
+  f.apart_size = data::max_file_size;
   f.stored = data::max_file_size;
   EXPECT_FALSE(record_fault(f).has_value());
   // Its extents lie below its size, so it stores no more than its size.
-  f.extents = data::ExtentMap{};
-  ASSERT_TRUE(f.extents.truncate(100));
+  f.extents = Ranges{};
+  ASSERT_TRUE(f.extents.truncate(100, f.content_stamp));
+  f.apart_size = 100;
+  f.stored = 100;
+  EXPECT_FALSE(record_fault(f).has_value());
   f.stored = 101;
+  EXPECT_TRUE(record_fault(f).has_value());
+  // Its size may pass the one its bounds set, where a merge kept data past it, and is never less.
+  f.stored = 0;
+  f.apart_size = 101;
+  EXPECT_FALSE(record_fault(f).has_value());
+  f.apart_size = 99;
   EXPECT_TRUE(record_fault(f).has_value());
   // A record holding its extents counts them itself.
   auto held = file(make_ino(1, 1), "h", 2);
@@ -806,9 +853,11 @@ TEST(MergedFormatExtentTest, AKeyedRecordHoldsItsSizeAlone) {
 TEST_F(MergedFormatTest, ExtentEntriesAndKeyedRecordsRoundTrip) {
   const auto e = entry(3, 1 << 20, 0, 1 << 20);
   EXPECT_EQ(round_trip(e), Item(e));
+  EXPECT_EQ(round_trip(hole(1 << 20)), Item(hole(1 << 20)));
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
-  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 50));
+  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 50, f.content_stamp));
+  f.apart_size = (uint64_t{1} << 50) + 1;
   f.stored = (uint64_t{1} << 40) + 3;
   EXPECT_EQ(round_trip(f), Item(f));
   // Read without children it is whole: it has none.
@@ -824,11 +873,13 @@ TEST_F(MergedFormatTest, AnExtentEntryNamesItsPieceAndAKeyedRecordNone) {
   const auto e = entry(3, 10);
   const auto refs = references(e);
   ASSERT_EQ(refs.data.size(), 1u);
-  EXPECT_TRUE(std::equal(e.piece.object.begin(), e.piece.object.end(), refs.data[0].bytes.begin()));
+  EXPECT_TRUE(std::equal(e.piece->object.begin(), e.piece->object.end(), refs.data[0].bytes.begin()));
   EXPECT_EQ(refs.items, 0u);
+  EXPECT_TRUE(references(hole(10)).data.empty());
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
-  ASSERT_TRUE(f.extents.truncate(1000));
+  ASSERT_TRUE(f.extents.truncate(1000, f.content_stamp));
+  f.apart_size = 1000;
   const auto keyed = references(f);
   EXPECT_TRUE(keyed.data.empty());
   EXPECT_EQ(keyed.items, 0u);
@@ -847,9 +898,10 @@ TEST_F(MergedFormatTest, AnExtentEntryNamesItsPieceAndAKeyedRecordNone) {
 TEST(MergedFormatExtentTest, FlatItemsCarryEntriesAndKeyedRecords) {
   auto f = file(make_ino(1, 1), "k", 0);
   f.keyed = true;
-  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 45));
+  ASSERT_TRUE(f.extents.truncate(uint64_t{1} << 45, f.content_stamp));
+  f.apart_size = uint64_t{1} << 45;
   f.stored = 12345;
-  for (const Item& item : {Item(entry(2, 77, 3, 100)), Item(f), Item(file(make_ino(1, 2), "i", 3))}) {
+  for (const Item& item : {Item(entry(2, 77, 3, 100)), Item(hole(77)), Item(f), Item(file(make_ino(1, 2), "i", 3))}) {
     Writer out;
     write_flat_item(out, item);
     const Bytes bytes = out.take();
