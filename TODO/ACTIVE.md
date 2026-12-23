@@ -28,9 +28,11 @@ carries it.
 In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
 failing tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they
 compile against the old code for the red run. The code, in order:
-- `ath/merged/ranges.h` is written, not yet compiled: `Ranges` (stamped ranges, punched ones with no piece) takes
-  the place of `data::ExtentMap` in `FileRecord`, and `merge_ranges` merges two sides. It needs `Stamp` moved out of
-  `format.h` into `ath/merged/stamp.h`, then `ranges.cpp`, `ath/CMakeLists.txt` and unit tests of its own.
+- `ath/merged/ranges.{h,cpp}` are written, not yet compiled: `Ranges` (stamped ranges, punched ones with no piece)
+  takes the place of `data::ExtentMap` in `FileRecord`, and `merge_ranges` merges two sides. They need `Stamp` moved
+  out of `format.h` into `ath/merged/stamp.h`, then `ath/CMakeLists.txt` and unit tests of their own.
+- The red run of the eight tests on the old code is `build/remote.sh`, step `release`, log `red-range`, on two claimed
+  cores of the fourth build node; release the claim when it ends.
 - `merge_ranges` is given only the entries the heads differ on: an entry both hold alike covers the same bytes on
   both, so nothing else overlaps it, and a large keyed file costs its changes alone.
 - Then `format` (a stamp and an optional piece on each entry and record, the bounds, the attribute stamp, the list
