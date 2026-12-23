@@ -35,7 +35,8 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
   committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
   other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
-- Written, its first build and tests running on the mars node (log `append-first`), not committed or formatted:
+- Written, its build and tests running on the mars node (log `append-second`; `append-first` stopped at a private
+  member of a test's fixture, mended), not committed or formatted:
   - The value layer: `Range::group`, `Ranges::append`, `Ranges::whole`, the fixing and `merge_ranges`' union with
     its `SawStamp` (`ath/merged/ranges.{h,cpp}`).
   - The stored form: `ExtentEntry::group`, 192-byte records, and `record_fault` refusing a held record whose appends
@@ -50,9 +51,14 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   the port's append, with its fake over a new `Namespace::append`; the engine's, with the retry record of decision 71
   and its forced test; the filesystem's append queue; the keyed merge's reads; then mutants, `check`, `release`,
   LLMS.yaml (it still says two sides' appends conflict) and the commit.
-- Still to write in `Edit::append`, with its tests: the rising stamps of decision 71 (checked: Dagda's `now_ns` is the
-  node's wall clock and is not said to pass stamps already seen). `append_content`'s "between" test must then
-  use the raised stamp. To check: whether `keep_held` brings a keyed file's entries into the kept copy.
+- The rising stamps of decision 71 are written: `Ranges::append_stamps`, used by `Edit::append`, with
+  `MergedEditAppendTest.AnAppendByAClockBehindGoesAtTheEnd` and `AppendsUnderOneStampAreEachLaid`; in that run.
+- Begun after that run's copy of the tree was taken, so not in it: the port's `append` with `AppendId` and `Appended`
+  (`ath/meta/ports.h`) and `Namespace::append`. Neither the fake nor the engine has it yet, so the tree does not build.
+- Found by reading, 2026-12-23, a fault in K.9 to show red and mend with the engine's append: `Engine::keep_held` copies
+  a removed file's record alone, so a keyed file's extents (past 64 ranges) and every extended attribute (decision 65)
+  are missing from the copy an open file goes on with. The mend: the copy takes the file's content entries
+  (`content_prefixes`) too.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
