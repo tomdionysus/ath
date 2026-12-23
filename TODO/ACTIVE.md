@@ -28,24 +28,26 @@ carries it.
 In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
 failing tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they
 compile against the old code for the red run. The code, in order:
-- Written, uncommitted, never compiled: `ath/merged/stamp.h` (`Stamp`, `Dot`, `NodeId`, out of `format.h`),
-  `ath/merged/ranges.{h,cpp}` (`Ranges`, `Bounds`, `merge_ranges`), the includes in `format.h` and the line in
-  `ath/CMakeLists.txt`. Unit tests for `Ranges` and `merge_ranges` are still to write.
+- Written, uncommitted, never compiled: `ath/merged/stamp.h`, `ath/merged/ranges.{h,cpp}` (`Ranges`, `Bounds`,
+  `merge_ranges`), the types in `format.h` and the whole of `format.cpp` (144-byte extent records, bounds, joined
+  stamps, the attribute stamp, `Conflict::yielded`, punched ranges naming no DATA). `RangesMerged::overlap` is still
+  one bool: it becomes the latest yielded stamp of each side (decision 69). `format.cpp` includes no `<span>`; check
+  `format.h`'s header comment on content entries and the keyed record. Unit tests for `Ranges` and `merge_ranges`
+  are still to write.
 - The red run of the eight tests on the old code is `build/remote.sh`, step `release`, log `red-range`, on two claimed
   cores of the fourth build node; release the claim when it ends.
 - `merge_ranges` may be given only the entries the heads differ on, so a large keyed file costs its changes alone:
   an entry both hold alike covers the same bytes on both. Only an entry ending within both sizes may be left out (an
   alike punched range past one side's size would meet a hole the merge lays); `alike_end` is the end of the last
   piece left out.
-- Then `format`: `FileRecord::extents` becomes `Ranges`, with the bounds, the attribute stamp and the list beside
-  `content_stamp`; `ExtentEntry` gets a stamp and an optional piece. An extent record grows by its 48-byte stamp, 96
-  to 144; a punched one has its name, object, piece offset and piece size all zero, checked strictly, and names no
-  DATA. A keyed record also stores its size, its ranges not being in it. The fuzz target follows.
+- Then the fuzz target (`ath/fuzz/merged_format_fuzz.cpp`) and the tests that build records or conflicts by hand
+  (`merged_format_test`, `merged_edit_test`, `merged_merge_test`, `merged_convergence_test`).
 - Then `edit`: stamps in `change_content`; the attribute stamp in setattr, setxattr, removexattr and a write that
   clears set-id bits; `extents` skips punched ranges; `stored` counts pieces only.
 - Then `merge`: `settle` takes data range by range and attributes ('a' entries with them) each from its own side, so
-  `Version::content_secondary` splits in two; "seen" asks for every stamp, in `settle` and `settle_conflicts`; a
-  keyed file's 'e' entries are written from the merged ranges in `changes()`; `claim` skips punched ranges.
+  `Version::content_secondary` splits in two; "seen" asks for every stamp, in `settle` and `settle_conflicts`; the
+  conflicts and joined stamps of decision 69; a keyed file's 'e' entries are written from the merged ranges in
+  `changes()`; `claim` skips punched ranges. A test shows each side's yielded write kept when both lost a range.
 - Tests whose rule changed (attribute conflicts beside data) are rewritten under new names, never dropped. Then each
   merge path red with its handling out, `check` and `release` on a claimed node.
 
@@ -602,3 +604,20 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       entries. The stored form stays version 1 (never deployed).
     Reason: the common base `merge()` is handed would break M.3, two nodes being able to merge the same heads from
     different bases; stamps are in the heads.
+69. The range merge's conflicts and joined stamps (2026-12-23, within decisions 63 and 68):
+    - A conflict carries `yielded`, the latest of its alternative's changes that lost, and its key is that change's
+      dot, for every kind (for a name or a cycle, the alternative's name stamp). Reason: the alternative is a whole
+      file that may hold later changes that stand, so its content stamp does not name what lost; two alternatives
+      sharing one later change would meet under one key and one would vanish; and a yielded change has the same key
+      in whatever order the heads merge.
+    - Each side that lost an overlapped range has its whole file kept, so one merge may leave two content conflicts
+      on a file. Reason: a's later write may win one range and b's another; keeping one side alone would lose an
+      acknowledged write without trace. Two concurrent shrinks count likewise; a concurrent size alone does not.
+    - Concurrent attribute changes make a content conflict too (M.24): `yielded` is the losing attribute stamp, or
+      the later of it and the data's when one side lost both. `installed` is the file's latest data or attribute
+      stamp.
+    - Merge order can give different alternatives under one key: `supersedes` orders them totally, by the latest
+      change, content stamp, joined stamps, attribute stamp, name stamp, then `installed`.
+    - Joined stamps: of each side's content stamp and list, a stamp is kept if both hold it or the other side's
+      clock has not seen it; with none left, `pick`'s winner. The latest is the content stamp, the rest the list,
+      ascending. One an author bounds it in practice.
