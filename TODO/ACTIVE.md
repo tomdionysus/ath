@@ -25,15 +25,20 @@ the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.An
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-In progress: the range merge (decision 63). The rules and the form are
-stated, and the failing tests are being written; no code yet:
-- Every change of a file's data goes through `Edit::change_content` (write, punch, setattr's size), so ranges are
-  stamped in one place. `setattr`, `setxattr` and `removexattr` move the same `content_stamp`, so today a chmod on
-  one side and a write on the other conflict as content.
-- The form is decision 68, and its rules are stated (M.7a, M.24, M.27). Still to choose, in the code: how
-  `data::ExtentMap` carries a stamp without `ath/data` naming the merged engine's type.
-- Next, in order: the failing tests, the code, each merge path
-  red with its handling out, `check` and `release` on a claimed node.
+In progress: the range merge (decision 63). Its rules (M.7a, M.24, M.27) and form (decision 68) are stated. Eight
+failing tests, `MergedMergeRangeTest` in `ath/test/merged_merge_test.cpp`, use the public `Edit` calls only, so they
+compile against the old code for the red run. The code, in order:
+- `ath/merged/ranges.h` is written, not yet compiled: `Ranges` (stamped ranges, punched ones with no piece) takes
+  the place of `data::ExtentMap` in `FileRecord`, and `merge_ranges` merges two sides. It needs `Stamp` moved out of
+  `format.h` into `ath/merged/stamp.h`, then `ranges.cpp`, `ath/CMakeLists.txt` and unit tests of its own.
+- `merge_ranges` is given only the entries the heads differ on: an entry both hold alike covers the same bytes on
+  both, so nothing else overlaps it, and a large keyed file costs its changes alone.
+- Then `format` (a stamp and an optional piece on each entry and record, the bounds, the attribute stamp, the list
+  beside `content_stamp`, the fuzz target), `edit` (stamps in `change_content`; the attribute stamp in setattr,
+  setxattr, removexattr and a write that clears set-id bits), `merge` (`settle`, "seen" over every stamp, conflicts,
+  `changes()`).
+- Tests whose rule changed (attribute conflicts beside data) are rewritten under new names, never dropped. Then each
+  merge path red with its handling out, `check` and `release` on a claimed node.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
