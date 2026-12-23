@@ -35,25 +35,23 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   `FilesystemTest.AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing` (`ath/test/fs_filesystem_test.cpp`). The
   committed size is 6 where 10 is due and the content "miners" where "theirsmine" is: the later flush covers the
   other's bytes with no conflict. `Filesystem::write` fixes the offset too early (its append branch).
-- Written, not built and not committed; no cores are held, and a wait for two is in the board's queue:
+- Written, its first build and tests running on the mars node (log `append-first`), not committed or formatted:
   - The value layer: `Range::group`, `Ranges::append`, `Ranges::whole`, the fixing and `merge_ranges`' union with
     its `SawStamp` (`ath/merged/ranges.{h,cpp}`).
   - The stored form: `ExtentEntry::group`, 192-byte records, and `record_fault` refusing a held record whose appends
     do not start at the file's end (`ath/merged/format.{h,cpp}`).
   - `merge.cpp` passes the clocks and carries the group. Its keyed read is unchanged: right for appends, and too wide
     on a long log.
-  - `Edit::append`, answering `Appended{attr, group}`; an empty group means a flush's first piece. A keyed append
-    reads the last entry alone; a keyed change that reaches into the appends reads from the size last set to the last
-    append it touches (`ath/merged/edit.{h,cpp}`).
-  - Their tests in `merged_ranges_test`, `merged_merge_test` and `merged_edit_test`.
-- Next, in order: the first build and those tests; the fuzz target's samples; then the rest in the order above.
-- To settle before the engine's append is written: a retried append. A commit that times out may yet land
-  (`ath/merged/engine.h`), and the filesystem then puts the bytes back and commits them again. A write at an offset
-  lands on itself; an append would be laid twice. Decision 71 does not cover it. The leaning, not yet checked: the
-  filesystem names each append piece once (its session and a sequence) and keeps the name across retries, and the
-  engine remembers in memory the last one each session committed on a file and answers a repeat with that result,
-  a repeat waiting for an attempt still running. Memory is enough because the buffer dies with the process too. It
-  needs a forced test: an answer lost after its commit, then the flush again, and the bytes once.
+  - `Edit::append`, answering `Appended{attr, group}`; an empty group means a flush's first piece
+    (`ath/merged/edit.{h,cpp}`).
+  - Their tests in `merged_ranges_test`, `merged_merge_test`, `merged_edit_test` and `merged_format_test`, and the
+    fuzz target's samples (`release` does not build that target: check it with g++ `-fsyntax-only -Werror`).
+- Next, in order: that run's result (the buffered append's test stays red until the filesystem's queue is written);
+  the port's append, with its fake over a new `Namespace::append`; the engine's, with the retry record of decision 71
+  and its forced test; the filesystem's append queue; the keyed merge's reads; then mutants, `check`, `release`,
+  LLMS.yaml (it still says two sides' appends conflict) and the commit.
+- To check on the way: that the committing node's bounded clock always passes the stamps it has seen. If not, a new
+  append may sort before one already seen; `Ranges::append` and the keyed append place it right either way.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -660,3 +658,15 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - A keyed merge reads the entries that differ, those after the first that does, and the last piece for the size,
       in place of every entry past the size last set (decision 70). Reason: that size stays put under appends, so
       each merge of a long log would read the whole log.
+    Added 2026-12-23, the keyed windows: a keyed change's window runs from the size last set through the first append
+    past the change, and only when the file's last piece is an append; the appends past it stay as they are. `fix`
+    needs the appended part from its start, and a window of appends that stand apart is refused. A keyed append reads
+    the last entry alone unless its (group, stamp) sorts before that one's, since otherwise each append to a long log
+    would cost the log's length.
+    Added 2026-12-23, the retried append: a commit that timed out may yet land, and an append committed again would
+    be laid twice, where a write at an offset lands on itself. So the filesystem cuts an append into pieces once,
+    names each (its session and a sequence) and keeps piece and name until it is committed. The engine keeps, in
+    memory, the attempt that runs or is in doubt for each file and session: a repeat joins one still running and is
+    answered by one that ended; an answer delivered, a new sequence or the session's end forgets it. Memory is enough
+    because the buffer dies with the process too. Tying the record to the session's holds was rejected: a flush that
+    fails at release lets the hold go while the bytes stay buffered.
