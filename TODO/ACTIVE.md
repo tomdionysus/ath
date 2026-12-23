@@ -50,8 +50,9 @@ stored form; the engine's append and its group; the filesystem's append buffer; 
   the port's append, with its fake over a new `Namespace::append`; the engine's, with the retry record of decision 71
   and its forced test; the filesystem's append queue; the keyed merge's reads; then mutants, `check`, `release`,
   LLMS.yaml (it still says two sides' appends conflict) and the commit.
-- To check on the way: that the committing node's bounded clock always passes the stamps it has seen. If not, a new
-  append may sort before one already seen; `Ranges::append` and the keyed append place it right either way.
+- Still to write in `Edit::append`, with its tests: the rising stamps of decision 71 (checked: Dagda's `now_ns` is the
+  node's wall clock and is not said to pass stamps already seen). `append_content`'s "between" test must then
+  use the raised stamp. To check: whether `keep_held` brings a keyed file's entries into the kept copy.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -670,3 +671,13 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     answered by one that ended; an answer delivered, a new sequence or the session's end forgets it. Memory is enough
     because the buffer dies with the process too. Tying the record to the session's holds was rejected: a flush that
     fails at release lets the hold go while the bytes stay buffered.
+    Added 2026-12-23, telling delivery: the engine wraps the caller's answer before starting its `Completion`, and the
+    wrapper, on the caller's executor, sees the answer really carried. Any answer but `timed_out` forgets the
+    attempt, if the map still holds that one; `timed_out` keeps it. An attempt that ended in a fault changed nothing
+    and is forgotten, so a repeat runs again. One whose waiters were all answered before its work starts is erased
+    and not run. Reason: asking the `Completion` whether it was answered races with its answer.
+    Added 2026-12-23, rising stamps: a new append's group is raised to sort after the last append the file holds, and
+    a later piece's stamp to sort after its group's last piece. Reason: M.7b puts an append at the end the file has
+    when it is committed, and the node's wall clock may be behind a stamp already seen, or step back within one
+    flush. It also covers an unlinked file still held, whose changes carry a time alone: two appends in one
+    clock reading would otherwise be the same append, and the second refused.
