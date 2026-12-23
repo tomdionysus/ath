@@ -27,7 +27,9 @@ carries it.
 
 The range merge is done (decisions 63, 68 to 70): `release` 393 of 393 (`TODO/COMPLETED.md`). Next on the critical
 path is the append merge: both sides' appends kept, in M.7's order; today two appends conflict over the range they
-share. Its rule goes into `docs/operations.md` first, then its tests, red on the present code.
+share. Its rule (M.7b) and form (decision 71) are written. In order: the red tests (two sides' appends; an append
+buffered across a merge, which today covers the other node's bytes silently); `Ranges` and `merge_ranges`; the
+stored form; the engine's append and its group; the filesystem's append buffer; the keyed merge's reads.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -612,3 +614,22 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       sets it. Reason: a record does not say whether a caller set its mtime, and a time set back must not lose to the
       other side's unchanged one.
     - A conflict has been seen (M.12) when its `installed`, its `yielded` and every stamp of its alternative have.
+71. The append merge's form (M.7b, 2026-12-23, within decision 63):
+    - An append is a range that also holds its group, the stamp of the first piece its flush committed. Ranges with a
+      group are the appended part; they follow the rest and are ordered by (group, stamp). An append leaves the size
+      last set and its stamp alone, so that size is where the appended part starts, or the end of the data past it.
+    - The merge takes the appends out of both sides, merges the rest as decision 68 does, then lays the union after
+      it in order. An append only one side holds stands unless the other's clock has seen it, which means the other
+      removed or fixed it. Reason: a set with a total order gives one file in whatever order heads merge (M.3).
+    - An append is never changed in place. A change at an offset first fixes the appends up to the last it touches:
+      they lose their group, take the change's stamp, and the size is set to their end. Reason: the caller's offsets
+      meant that layout. Keeping the old stamps would lose data silently: of two sides that fixed different layouts, a
+      seen append moved by one could be covered by the other's write with no conflict. The cost is that two sides
+      each fixing one appended part unseen conflict, both kept.
+    - The group keeps one `write` together: a flush cuts it into pieces, each a commit, and another node's append could
+      sort between two. The filesystem hands the group back for the flush's next piece, across a retry too.
+    - The filesystem buffers appends apart from writes at an offset, and the engine places them at commit. Reason: it
+      fixed the offset at `write()`, so a merge before the flush had it cover the other node's appends silently.
+    - A keyed merge reads the entries that differ, those after the first that does, and the last piece for the size,
+      in place of every entry past the size last set (decision 70). Reason: that size stays put under appends, so
+      each merge of a long log would read the whole log.

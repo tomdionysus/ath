@@ -215,6 +215,14 @@ P.1 and P.5, and these additions.
   one set by the change to it that stands, the later of two unseen, and never less than the end of the data that
   stands. So two sides each rewriting a file from empty
   conflict over all of it, and their contents are never mixed.
+- **M.7b** Appends (`O_APPEND`, D.2) made on two sides of one file all stand, and there is no conflict. An append has no
+  offset of its own: it goes after the file's other content, in M.7's order of the appends, so a merge may move an
+  append, never drop it. The bytes of one `write` stay together. An append goes at the end the file has when it is
+  committed, so one written before a merge and committed after it overwrites nothing. A side that shrank the file
+  removes the appends it had seen, and those it had not stand at the end of what it left. A write, punch or shrink at
+  an offset inside the appended part fixes that part in place as its caller saw it, from its start to the end of the
+  last append touched, and is a change to all of it under M.7a; a write past the end, or a truncate that grows the
+  file, fixes the whole.
 - **M.8** A change on one side yields to a change on the other that has already seen it; only changes that have not
   seen each other conflict.
 - **M.9** A rename is followed by the file's identity, so a file renamed on one side and changed on the other ends
