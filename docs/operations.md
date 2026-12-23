@@ -206,6 +206,13 @@ P.1 and P.5, and these additions.
   alternatives is one conflict, however many heads carry it. A conflict names the change that stands over its alternative as the merge
   leaves it (the file's content, or the holder of the name), not the one it first lost to, so the order of the
   merges plays no part (M.3).
+- **M.7a** Two sides changing different ranges of one file: both stand, and there is no conflict. A write changes the
+  range it covers, a punch the range it punches, and a truncate that shrinks everything from the new size on. Each
+  range comes from the side M.8 and M.7 give it. Where both changed one range, neither having seen the other, the
+  later change stands there, every other range still merges, and the file as the other side left it is kept whole as
+  the conflict's alternative. A truncate that grows a file changes its size alone. The size is that of the side that
+  changed it; of two sizes set unseen by each other, the larger. So two sides each rewriting a file from empty
+  conflict over all of it, and their contents are never mixed.
 - **M.8** A change on one side yields to a change on the other that has already seen it; only changes that have not
   seen each other conflict.
 - **M.9** A rename is followed by the file's identity, so a file renamed on one side and changed on the other ends
@@ -282,8 +289,10 @@ P.1 and P.5, and these additions.
   more reads part by part to its end or the end of the file, up to 2 GiB less a page (Linux's largest), configurable;
   a part that fails after others have read answers the bytes read, as a short count. The kernel never asks a mount for
   more than one part.
-- **M.24** A merge carries a file's content whole (M.7), its extended attributes with its data: the side whose
-  content stands brings its extent and attribute entries where the heads differ. A conflict's alternative keeps its
+- **M.24** A merge takes a file's data range by range (M.7a), and its attributes (mode, owner, times set by a caller
+  and extended attributes) as one whole beside its data, from the side whose change to them stands: a change to the
+  attributes on one side and to the data on the other both stand. Two unseen changes to the attributes conflict as
+  M.7 says. The mtime and ctime are the later of the two sides' unless a caller set them. A conflict's alternative keeps its
   extents and attributes, however many, as entries under the conflict, and they go with it when it is resolved or
   dropped.
 - **M.25** An unlinked file's extent and attribute entries are left for collection rather than removed in the commit
@@ -293,4 +302,5 @@ P.1 and P.5, and these additions.
   Every node judges an operation by the record's limits. A node whose configured extent size differs
   from the record refuses to start, and two heads holding different records are of two volumes and never merge.
 - **M.27** A file holds any number of extended attributes, each an entry of its own keyed by the file and the name,
-  so a change rewrites only the attribute it names. They are part of the file's content (M.7).
+  so a change rewrites only the attribute it names. They merge with the file's
+  other attributes (M.24).

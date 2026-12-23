@@ -30,13 +30,9 @@ reading settled, and what is still a proposal:
 - Every change of a file's data goes through `Edit::change_content` (write, punch, setattr's size), so ranges are
   stamped in one place. `setattr`, `setxattr` and `removexattr` move the same `content_stamp`, so today a chmod on
   one side and a write on the other conflict as content.
-- Proposed form (to be decision 68 once worked through): each range carries the stamp of the change that laid it,
-  punched ranges included, and the size carries its own. Not the common base `merge()` is handed: M.3 has the merge
-  read only the two heads, and two nodes merging the same heads could be handed different bases.
-- Still open: how a truncate's dropped range and the size merge; what a conflict holds when only some ranges
-  overlap; what `content_stamp` becomes when both sides stand (M.8, M.12); attributes and xattrs beside data; held
-  against keyed, and a merged file passing 64 extents; `ExtentMap` joins neighbours, which must not join two stamps.
-- Then, in order: `docs/operations.md` (M.3, M.7, M.8, M.9, M.12, M.24), the failing tests, the code, each merge path
+- The form is decision 68, and its rules are stated (M.7a, M.24, M.27). Still to choose, in the code: how
+  `data::ExtentMap` carries a stamp without `ath/data` naming the merged engine's type.
+- Next, in order: the failing tests, the code, each merge path
   red with its handling out, `check` and `release` on a claimed node.
 
 Next, in order: the range merge; then, at low priority, the dependency refresh (Tom's order, 2026-12-23,
@@ -566,3 +562,19 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     (`PrefixClaim`), which names no Dagda object, so nothing changes now. The agreed engine, when it resumes, and
     anything else that puts a piece or head reference in the agreement, follows this rule, with a forced test
     that the object survives a collection while only the agreement names it.
+68. The range merge's form (M.7a, 2026-12-23, within decision 63; amends 40's "content stays one unit"): each range
+    of a regular file carries the stamp of the change that laid it, and the merge asks `pick` range by range.
+    - An extent holds its stamp. A punched range is an entry of the same form with no piece, so a hole someone made
+      differs from one never written, which carries the file's birth. Neighbours join only under one stamp.
+    - The record holds a tail stamp, the last shrink's, over everything from the size on; a write past the size
+      leaves the gap under it. It holds a size stamp, moved by whatever changes the size.
+    - The record holds an attribute stamp (mode, owner, set times, xattrs) apart from its data's. A write that
+      clears set-id bits moves it too.
+    - `content_stamp` becomes the latest of the data's changes, and the record lists beside it every other stamp a
+      merge joined that no later edit has covered; an edit collapses the list to its own. "Seen" (M.8, M.12) asks
+      for all of them: a remover that saw only the later of two merged writes must not lose the earlier.
+    - Overlap: the later stands on the overlapping ranges, the alternative is the other side's file whole, as now.
+    - Held and keyed merge alike, through one ordered walk of both sides' ranges; the result is keyed past 64
+      entries. The stored form stays version 1 (never deployed).
+    Reason: the common base `merge()` is handed would break M.3, two nodes being able to merge the same heads from
+    different bases; stamps are in the heads.
