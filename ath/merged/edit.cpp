@@ -644,6 +644,7 @@ Reply<> Edit::found_volume(const Volume& volume) {
   if (item(volume_key(), false)) return refuse(Error::exists);
   if (volume_fault(volume)) return refuse(Error::invalid);
   put(volume_key(), volume);
+  put(placement_key(), Placement{});
   _limits.reset();
   return Reply<>::success();
 }

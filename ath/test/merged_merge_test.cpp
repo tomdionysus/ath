@@ -29,7 +29,10 @@
 //   derived from its number and birth, the same whichever head is primary and in a later merge,
 //   with its children, its extents and its conflicts;
 // - decision 45: heads of one volume merge, their one record left alone; heads holding two volume
-//   records are of two volumes, and refuse the merge.
+//   records are of two volumes, and refuse the merge;
+// - decision 82 (M.28): a volume's placement is the side's whose clock covers the other's changes,
+//   whatever their times; where neither has seen the other, or both, what holds more, on the changes
+//   of both; the same whichever head is primary.
 
 #include "ath/merged/merge.h"
 
@@ -37,11 +40,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ath/merged/edit.h"
@@ -1373,6 +1378,117 @@ TEST_F(MergedMergeTest, HeadsOfTwoVolumesRefuseTheMerge) {
     const auto result = flip ? merge(two, one) : merge(one, two);
     EXPECT_FALSE(result.state) << flip;
     EXPECT_FALSE(result.why.empty()) << flip;
+  }
+}
+
+// ---- The volume's placement (decision 82, M.28) ---------------------------------
+
+using Where = Placement::State;
+
+Stamp change(int64_t time, uint8_t author) { return Stamp{time, node(author), Dot{node(author), 1}}; }
+
+// A clock that has seen the one change of each author named.
+HeadClock seen(std::initializer_list<uint8_t> authors) {
+  HeadClock out;
+  for (const uint8_t author : authors) out[node(author)] = 1;
+  return out;
+}
+
+// The merge of two placements, which must be the same whichever is primary.
+Placement joined(const Placement& a, const HeadClock& a_clock, const Placement& b, const HeadClock& b_clock) {
+  const Placement out = merge_placement(a, a_clock, b, b_clock);
+  EXPECT_EQ(merge_placement(b, b_clock, a, a_clock), out);
+  return out;
+}
+
+TEST(MergePlacementTest, TheSideThatSawTheOthersChangeStandsWhateverTheTimes) {
+  for (const Where before : {Where::whole, Where::filling, Where::spread}) {
+    for (const Where after : {Where::whole, Where::filling, Where::spread}) {
+      // Node 2's change saw node 1's, and carries the earlier time and the fewer copies.
+      const Placement first{before, 5, {change(900, 1)}};
+      const Placement second{after, 2, {change(100, 2)}};
+      EXPECT_EQ(joined(first, seen({1}), second, seen({1, 2})), second);
+      // Any change has seen the placement as founded.
+      EXPECT_EQ(joined(Placement{before, 5, {}}, seen({}), second, seen({2})), second);
+    }
+  }
+}
+
+TEST(MergePlacementTest, ChangesNeitherSawJoinToWhatHoldsMore) {
+  const Stamp one = change(100, 1), two = change(200, 2);
+  for (const Where a : {Where::whole, Where::filling, Where::spread}) {
+    for (const Where b : {Where::whole, Where::filling, Where::spread}) {
+      const Where expected = a == b ? a : Where::filling;
+      EXPECT_EQ(joined(Placement{a, 2, {one}}, seen({1}), Placement{b, 4, {two}}, seen({2})), (Placement{expected, 4, {one, two}}));
+      EXPECT_EQ(joined(Placement{a, 4, {one}}, seen({1}), Placement{b, 2, {two}}, seen({2})), (Placement{expected, 4, {one, two}}));
+    }
+  }
+}
+
+TEST(MergePlacementTest, WhoeverSawOneOfTwoJoinedChangesDoesNotOverrideBoth) {
+  const Stamp one = change(100, 1), two = change(200, 2), three = change(300, 3);
+  const Placement both{Where::filling, 4, {one, two}};
+  // Node 3 saw node 1's change alone: node 2's still counts, and node 1's was left behind.
+  EXPECT_EQ(joined(both, seen({1, 2}), Placement{Where::spread, 2, {three}}, seen({1, 3})), (Placement{Where::filling, 4, {two, three}}));
+  // Having seen both, it stands.
+  const Placement last{Where::spread, 2, {three}};
+  EXPECT_EQ(joined(both, seen({1, 2}), last, seen({1, 2, 3})), last);
+}
+
+TEST(MergePlacementTest, SidesThatBothSawTheOtherJoinAndKeepTheirChanges) {
+  const Stamp one = change(100, 1), two = change(200, 2);
+  // The same changes merged by two routes to two states: joined, on the same changes.
+  EXPECT_EQ(joined(Placement{Where::whole, 3, {one, two}}, seen({1, 2}), Placement{Where::filling, 4, {one, two}}, seen({1, 2})),
+            (Placement{Where::filling, 4, {one, two}}));
+  // Each left the other's behind: never as founded, which any change would override.
+  EXPECT_EQ(joined(Placement{Where::whole, 3, {one}}, seen({1, 2}), Placement{Where::spread, 3, {two}}, seen({1, 2})),
+            (Placement{Where::filling, 3, {one, two}}));
+}
+
+TEST_F(MergedMergeTest, AVolumesPlacementIsMergedInItsTree) {
+  on(base, 1, [](Edit& e) { return e.found_volume(Volume{1 << 20}).error; });
+  base.root = tree.update(*base.root, store, {{placement_key(), Item(Placement{})}});
+  // A change to the placement by `author`, on what `branch` has seen.
+  const auto place = [&](Branch& branch, uint8_t author, int64_t time, uint32_t copies) {
+    const Stamp stamp{time, node(author), Dot{node(static_cast<uint8_t>(author + 200)), 1}};
+    branch.root = tree.update(*branch.root, store, {{placement_key(), Item(Placement{Where::whole, copies, {stamp}})}});
+    branch.clock[stamp.dot.author] = 1;
+    return stamp;
+  };
+  const auto placed = [&](const Branch& branch) { return std::get<Placement>(everything(branch).at(placement_key())); };
+
+  Branch a = base, b = base;
+  const Stamp one = place(a, 1, 5000, 5);
+  make(b, 2, root_ino, "b", regular());
+  // Changed on one side: it stands, beside the other side's file.
+  for (const bool flip : {false, true}) {
+    const Branch m = merged(flip ? merge(b, a) : merge(a, b));
+    EXPECT_EQ(placed(m), (Placement{Where::whole, 5, {one}})) << flip;
+    EXPECT_TRUE(find(m, root_ino, "b").has_value()) << flip;
+  }
+  // Changed on both, neither seen by the other: the larger number, on both changes.
+  const Stamp two = place(b, 2, 4000, 4);
+  for (const bool flip : {false, true}) {
+    EXPECT_EQ(placed(merged(flip ? merge(b, a) : merge(a, b))), (Placement{Where::whole, 5, {two, one}})) << flip;
+  }
+  // A change that saw both stands, though its time is the earliest and its number the smallest.
+  Branch c = merged(merge(a, b));
+  const Stamp three = place(c, 3, 3000, 1);
+  for (const bool flip : {false, true}) {
+    EXPECT_EQ(placed(merged(flip ? merge(a, c) : merge(c, a))), (Placement{Where::whole, 1, {three}})) << flip;
+  }
+}
+
+TEST_F(MergedMergeTest, PlacementsOfTwoVolumesRefuseTheMerge) {
+  Branch with = base, without = base, other = base;
+  with.root = tree.update(*base.root, store, {{placement_key(), Item(Placement{})}});
+  make(without, 2, root_ino, "b", regular());
+  // Founded apart: two that no change made, and differ.
+  other.root = tree.update(*base.root, store, {{placement_key(), Item(Placement{Where::whole, 4, {}})}});
+  for (const auto& [p, s] : {std::pair(with, without), std::pair(without, with), std::pair(with, other), std::pair(other, with)}) {
+    const auto result = merge(p, s);
+    EXPECT_FALSE(result.state);
+    EXPECT_FALSE(result.why.empty());
   }
 }
 

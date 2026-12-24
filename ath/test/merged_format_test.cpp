@@ -20,6 +20,8 @@
 //   the conflict's key, ordered by end;
 // - decision 45: the volume's record is one entry under 'v', holding the extent size, a power of two
 //   within its bounds, in a layout of its own version, and names no piece;
+// - decision 82 (M.28): the volume's placement is one entry under 'p', in a layout of its own version;
+//   only `whole` is taken, and `filling` and `spread` are refused by name;
 // - decision 66 (M.14): a file's further name is an entry under a number of its own, naming the file
 //   and holding its place and stamps; a name entry names the file and the further name's number; a
 //   record holds its count of further names, and is unnamed (parent 0) only while some stand, a
@@ -1135,6 +1137,90 @@ TEST_F(MergedFormatTest, TheRecordsReaderRefusesWhatItDoesNotKnow) {
   EXPECT_THROW((void)values.decode(short_in, children, true), DecodeError);
   Reader short_limits_in(std::span<const uint8_t>(good).first(good.size() - 1));
   EXPECT_THROW((void)values.decode(short_limits_in, children, true), DecodeError);
+}
+
+// ---- The volume's placement (decision 82) ---------------------------------------
+
+// Whether the reason names the state it refuses.
+bool names(const std::optional<std::string>& fault, const std::string& state) { return fault && fault->find(state) != std::string::npos; }
+
+TEST(MergedFormatPlacementTest, OnlyWholeIsTakenAndTheOthersAreRefusedByName) {
+  EXPECT_EQ(placement_key(), "p");
+  EXPECT_TRUE(valid_key(placement_key()));
+  EXPECT_FALSE(valid_key("pp"));
+  EXPECT_FALSE(placement_fault(Placement{}).has_value());
+  EXPECT_TRUE(valid_entry(placement_key(), Placement{}));
+  EXPECT_FALSE(placement_fault(Placement{Placement::State::whole, 1, {stamp(1, 1, 1), stamp(2, 1, 1)}}).has_value());
+
+  EXPECT_TRUE(names(placement_fault(Placement{Placement::State::filling, 3, {}}), "filling"));
+  EXPECT_TRUE(names(placement_fault(Placement{Placement::State::spread, 3, {}}), "spread"));
+  EXPECT_FALSE(valid_entry(placement_key(), Placement{Placement::State::spread, 3, {}}));
+  EXPECT_TRUE(placement_fault(Placement{static_cast<Placement::State>(0), 3, {}}).has_value());
+  EXPECT_TRUE(placement_fault(Placement{static_cast<Placement::State>(4), 3, {}}).has_value());
+  // No copies; its changes out of order, or one twice.
+  EXPECT_TRUE(placement_fault(Placement{Placement::State::whole, 0, {}}).has_value());
+  EXPECT_TRUE(placement_fault(Placement{Placement::State::whole, 3, {stamp(2, 1, 1), stamp(1, 1, 1)}}).has_value());
+  EXPECT_TRUE(placement_fault(Placement{Placement::State::whole, 3, {stamp(1, 1, 1), stamp(1, 1, 1)}}).has_value());
+  // Each form holds only its own value.
+  EXPECT_FALSE(valid_entry(placement_key(), Volume{1 << 20}));
+  EXPECT_FALSE(valid_entry(volume_key(), Placement{}));
+}
+
+TEST_F(MergedFormatTest, ThePlacementRoundTripsAndNamesNoPiece) {
+  for (const Placement& placement : {Placement{}, Placement{Placement::State::whole, 5, {stamp(1, 1, 7), stamp(2, 3, 4)}}}) {
+    EXPECT_EQ(round_trip(placement), Item(placement));
+    EXPECT_EQ(round_trip(placement, false), Item(placement));
+    EXPECT_TRUE(references(placement).data.empty());
+    Writer flat;
+    write_flat_item(flat, placement);
+    const Bytes bytes = flat.take();
+    Reader in(bytes);
+    EXPECT_EQ(read_flat_item(in), Item(placement));
+    in.finish();
+    HeadDelta delta;
+    delta.upsert[placement_key()] = placement;
+    EXPECT_EQ(decode_delta(encode_delta(delta)).upsert, delta.upsert);
+  }
+  // Nothing a reader would refuse is written.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, Placement{Placement::State::spread, 3, {}}, writer), std::invalid_argument);
+}
+
+TEST_F(MergedFormatTest, ThePlacementsReaderRefusesWhatItDoesNotKnow) {
+  TreeChildWriter writer(store, form, values);
+  const TreeChildReader children(store, form);
+  Writer out;
+  values.encode(out, Placement{Placement::State::whole, 3, {stamp(1, 1, 7)}}, writer);
+  const Bytes good = out.take();
+  // The item's tag, the entry's own version, the state, the copies, then the count of its changes.
+  ASSERT_EQ(good.size(), 1u + 1u + 1u + 4u + 4u + 48u);
+  const auto refused = [&](const Bytes& bytes) {
+    std::string why;
+    Reader in(bytes);
+    try {
+      (void)values.decode(in, children, true);
+    } catch (const DecodeError& error) {
+      why = error.what();
+    }
+    Reader shaped(bytes);
+    EXPECT_THROW((void)values.shape(shaped), DecodeError);
+    return why;
+  };
+  Bytes later = good;
+  later[1] = 2;
+  EXPECT_NE(refused(later), "");
+  Bytes filling = good;
+  filling[2] = 2;
+  EXPECT_NE(refused(filling).find("filling"), std::string::npos);
+  Bytes spread = good;
+  spread[2] = 3;
+  EXPECT_NE(refused(spread).find("spread"), std::string::npos);
+  Bytes unknown = good;
+  unknown[2] = 4;
+  EXPECT_NE(refused(unknown), "");
+  // Every cut, a count past the bytes there are among them.
+  for (size_t cut = 0; cut < good.size(); ++cut) EXPECT_NE(refused(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(cut))), "") << cut;
 }
 
 }  // namespace

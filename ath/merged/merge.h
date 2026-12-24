@@ -44,6 +44,9 @@
 // A merge that would lose a directory rather than keep it is refused (M.11b): the result carries the
 // reason, and Dagda sets the head aside.
 //
+// The volume's placement (decision 82) is the side's that has seen the other's changes, by its clock
+// and never by a time; where neither has, the one that holds more (merge_placement).
+//
 // Conflicts both sides carry are the union (one pair is one conflict however many heads carry it,
 // M.7). A content or cycle conflict goes with its file; a name conflict stays until resolved (M.12).
 //
@@ -56,6 +59,13 @@
 #include "dagda/heads/space.h"
 
 namespace ath::merged {
+
+// The placement of a volume two heads hold differently (decision 82), the same whichever is primary.
+// The side whose clock covers every change the other's stands on has seen it, and its own stands.
+// Where neither has, or both, they are joined to what holds more: one state both name stays and any
+// two are `filling`, since one side may have dropped copies the other counts on; the larger number of
+// copies; and the changes either stands on, but one the other has seen and left behind.
+Placement merge_placement(const Placement& primary, const HeadClock& primary_clock, const Placement& secondary, const HeadClock& secondary_clock);
 
 class Merge final : public dagda::heads::Merge {
  public:

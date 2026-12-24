@@ -172,12 +172,15 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   link.name = "further";
   delta.upsert[merged::link_key(merged::make_ino(1, 9))] = link;
   delta.upsert[merged::name_key(link.parent, link.name)] = merged::NameLink{file.ino, merged::make_ino(1, 9)};
+  const merged::Placement placement{merged::Placement::State::whole, 3, {file.name_stamp}};
+  delta.upsert[merged::placement_key()] = placement;
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;
   merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file.name_stamp, file});
   out.push_back(with_pick(pick_flat, flat.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_hole()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
+  const std::vector<Item> items{sample_entry(), sample_hole(), sample_keyed(), merged::XattrEntry{Bytes{1, 2}}, link, placement};
+  for (const Item& item : items) {
     Writer more;
     merged::write_flat_item(more, item);
     out.push_back(with_pick(pick_flat, more.take()));
@@ -189,7 +192,7 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   Writer tree;
   values.encode(tree, file, writer);
   out.push_back(with_pick(pick_tree, tree.take()));
-  for (const Item& item : {Item(sample_entry()), Item(sample_hole()), Item(sample_keyed()), Item(merged::XattrEntry{Bytes{1, 2}}), Item(link)}) {
+  for (const Item& item : items) {
     Writer more;
     values.encode(more, item, writer);
     out.push_back(with_pick(pick_tree, more.take()));

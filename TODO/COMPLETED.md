@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## The placement entry is reserved (decision 82, M.28, 2026-12-24)
+
+E's paper, step 1. On `feature/dagda-0.9`. A volume's tree holds where its metadata lives; founding writes `whole`, and the
+reader refuses `filling` and `spread` by name. A merge takes the side that saw the other's change, by the clock and never
+a time, and otherwise what holds more; both orders are forced. On neptune, Dannan 0.15.0 and Dagda bbad838c9: the ten new
+tests red on stubs, then `release` 594 of 594, once (10 more than the last gate), and `check` clean. Never fuzzed: the
+seeds are written, and the fuzz step runs at the minor release.
+
 ## A node joins without being told the founders (decision 81, 2026-12-24)
 
 Audit gap C. On `feature/dagda-0.9`. A node given neither `founders` nor the founding time founds nothing and adopts the

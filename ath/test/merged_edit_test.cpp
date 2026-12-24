@@ -31,6 +31,7 @@
 // - M.7b: an append goes at the end and answers its group; a keyed one changes one entry, and a change
 //   inside a keyed file's appends answers as the same to its ranges whole;
 // - decision 45: the volume's record is written once, never over another, and read back;
+// - decision 82 (M.28): the volume's placement is written with it, whole, as no change's;
 // - M.26: every operation is judged by the limits in the volume's record, the defaults before it;
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
 //   the pieces its writes lay.
@@ -215,6 +216,17 @@ TEST_F(MergedEditTest, TheVolumeRecordIsWrittenOnceAndReadBack) {
   const auto volume = edit().volume();
   ASSERT_TRUE(volume.ok());
   EXPECT_EQ(volume.value.extent_size, uint64_t{1} << 20);
+}
+
+TEST_F(MergedEditTest, FoundingAVolumePlacesItsMetadataWhole) {  // Decision 82, M.28
+  EXPECT_EQ(run([](Edit& e) { return e.found_volume(Volume{3}); }).error, Error::invalid);
+  EXPECT_FALSE(has(placement_key()));
+  Edit founding = edit();
+  ASSERT_TRUE(founding.found_volume(Volume{1 << 20}).ok());
+  // Whole on every node, three copies were it spread, and no change stood on.
+  const auto written = founding.changes().find(placement_key());
+  ASSERT_NE(written, founding.changes().end());
+  EXPECT_EQ(written->second, std::optional<Item>(Placement{Placement::State::whole, 3, {}}));
 }
 
 TEST_F(MergedEditTest, TheVolumesLimitsJudgeEveryOperation) {  // M.26, C.1, K.6, X.3, T.1, F.1

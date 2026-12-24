@@ -348,3 +348,10 @@ P.1 and P.5, and these additions.
 - **M.27** A file holds any number of extended attributes, each an entry of its own keyed by the file and the name,
   so a change rewrites only the attribute it names. They merge with the file's
   other attributes (M.24).
+- **M.28** A volume's metadata placement is an entry of its own, written at founding: its state, the copies kept of
+  each part of the metadata where it is spread, and the changes it stands on. `whole`, every store node holding all the
+  metadata, is the only state served; `filling` and `spread` are refused by name. Of two placements, the one whose side
+  had seen the other's change stands, whatever their times. Where neither side had, or both had, the merge takes
+  what holds more: equal states stay, differing ones become `filling`, and the copies are the larger number. Heads of
+  which one holds no placement, or whose placements differ with no change made to either, are of two volumes and never
+  merge.

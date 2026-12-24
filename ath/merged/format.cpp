@@ -52,6 +52,9 @@ constexpr uint8_t tag_xattr = 7;
 constexpr uint8_t tag_link = 8;
 // The volume record's own layout (decision 45): a later one is refused.
 constexpr uint8_t volume_version = 1;
+constexpr uint8_t tag_placement = 9;
+// The placement's own layout (decision 82): a later one is refused.
+constexpr uint8_t placement_version = 1;
 
 // How a record holds its extents in the tree.
 constexpr uint8_t extents_none = 0;
@@ -80,6 +83,7 @@ constexpr char key_volume = 'v';
 constexpr char key_xattr = 'a';
 constexpr char key_conflict_xattr = 'b';
 constexpr char key_link = 'h';
+constexpr char key_placement = 'p';
 constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
 constexpr size_t conflict_extent_key_bytes = conflict_key_bytes + 8;
@@ -180,6 +184,27 @@ Volume read_volume(Reader& in) {
   volume.limits.link_max = in.u32();
   if (const auto fault = volume_fault(volume)) throw DecodeError("merged format: " + *fault);
   return volume;
+}
+
+void write_placement(Writer& out, const Placement& placement) {
+  if (const auto fault = placement_fault(placement)) throw std::invalid_argument("merged format: " + *fault);
+  out.u8(placement_version);
+  out.u8(static_cast<uint8_t>(placement.state));
+  out.u32(placement.copies);
+  out.u32(static_cast<uint32_t>(placement.stamps.size()));
+  for (const auto& stamp : placement.stamps) write_stamp(out, stamp);
+}
+
+Placement read_placement(Reader& in) {
+  if (in.u8() != placement_version) throw DecodeError("merged format: a placement of a version not known");
+  Placement placement;
+  placement.state = static_cast<Placement::State>(in.u8());
+  placement.copies = in.u32();
+  // One a node at most in what an honest merge writes; the bytes there are bound it here.
+  const uint32_t stamps = in.u32();
+  for (uint32_t i = 0; i < stamps; ++i) placement.stamps.push_back(read_stamp(in));
+  if (const auto fault = placement_fault(placement)) throw DecodeError("merged format: " + *fault);
+  return placement;
 }
 
 void write_entry(Writer& out, const ExtentEntry& entry) {
@@ -760,6 +785,27 @@ std::optional<std::string> volume_fault(const Volume& volume) {
 
 std::string volume_key() { return std::string(1, key_volume); }
 
+std::optional<std::string> placement_fault(const Placement& placement) {
+  switch (placement.state) {
+    case Placement::State::whole:
+      break;
+    case Placement::State::filling:
+      return "a placement of filling, which this version does not serve";
+    case Placement::State::spread:
+      return "a placement of spread, which this version does not serve";
+    default:
+      return "a placement of a state not known";
+  }
+  if (placement.copies == 0) return "a placement of no copies";
+  const auto descends = [](const Stamp& a, const Stamp& b) { return !(a < b); };
+  if (std::adjacent_find(placement.stamps.begin(), placement.stamps.end(), descends) != placement.stamps.end()) {
+    return "a placement's changes out of order";
+  }
+  return std::nullopt;
+}
+
+std::string placement_key() { return std::string(1, key_placement); }
+
 std::string link_key(Ino number) {
   std::string key(1, key_link);
   put_be64(key, number);
@@ -809,6 +855,7 @@ bool valid_key(std::string_view key) {
              end <= data::max_file_size;
     }
     case key_volume:
+    case key_placement:
       return key.size() == 1;
     case key_xattr:
       return key.size() > 9 && get_be64(key, 1) != 0 && valid_xattr_name(key.substr(9));
@@ -856,6 +903,10 @@ bool valid_entry(std::string_view key, const Item& item) {
     case key_volume: {
       const auto* volume = std::get_if<Volume>(&item);
       return volume != nullptr && !volume_fault(*volume);
+    }
+    case key_placement: {
+      const auto* placement = std::get_if<Placement>(&item);
+      return placement != nullptr && !placement_fault(*placement);
     }
     case key_xattr:
     case key_conflict_xattr: {
@@ -953,6 +1004,9 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
   } else if (const auto* further = std::get_if<LinkEntry>(&item)) {
     out.u8(tag_link);
     write_link(out, *further);
+  } else if (const auto* placement = std::get_if<Placement>(&item)) {
+    out.u8(tag_placement);
+    write_placement(out, *placement);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -988,6 +1042,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       return read_xattr(in);
     case tag_link:
       return read_link(in);
+    case tag_placement:
+      return read_placement(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -1037,6 +1093,9 @@ TreeRecordShape Values::shape(Reader& in) const {
     case tag_xattr:
       (void)read_xattr(in);
       break;
+    case tag_placement:
+      (void)read_placement(in);
+      break;
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -1074,6 +1133,9 @@ void write_flat_item(Writer& out, const Item& item) {
   } else if (const auto* further = std::get_if<LinkEntry>(&item)) {
     out.u8(tag_link);
     write_link(out, *further);
+  } else if (const auto* placement = std::get_if<Placement>(&item)) {
+    out.u8(tag_placement);
+    write_placement(out, *placement);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -1108,6 +1170,8 @@ Item read_flat_item(Reader& in) {
       return read_volume(in);
     case tag_xattr:
       return read_xattr(in);
+    case tag_placement:
+      return read_placement(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }

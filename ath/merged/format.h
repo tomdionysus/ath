@@ -35,6 +35,7 @@
 //   'a' ino name             one extended attribute of a file (decision 65)
 //   'b' ino kind dot name    one extended attribute of a conflict's alternative (decision 65)
 //   'v'                      the volume's record (decision 45)
+//   'p'                      where the volume's metadata lives (decision 82)
 //
 // A regular file holds its extents, the ranges a change punched among them, in its record while they
 // are few (held_extents_max). Past that the record is keyed: it holds its size and its bounds
@@ -52,7 +53,8 @@
 //
 // The volume's record holds what every node of the volume must agree on, fixed at founding: the
 // cluster's extent size (decisions 34, 39, 45). No change writes it after founding, and a merge of
-// two heads holding different records is refused: they are of two volumes.
+// two heads holding different records is refused: they are of two volumes. What may change after
+// founding is an entry of its own: the volume's placement, which a merge joins (merge.h).
 //
 // Inode numbers are a 24-bit prefix above a 40-bit counter drawn at random (decisions 29, 50, 51,
 // 64). The head holds each prefix with the node it was given to, which founding and a node's policy
@@ -290,8 +292,31 @@ inline constexpr uint64_t volume_extent_max = 64 * 1024 * 1024;
 // Why a volume record cannot be stored, or nothing when it can.
 std::optional<std::string> volume_fault(const Volume& volume);
 
+// Where the volume's metadata lives (decision 82), under 'p': on every node, or each tree node on a
+// few. Only `whole` is stored; the others are reserved, and refused by name.
+struct Placement {
+  enum class State : uint8_t {
+    // Every node holds all of it.
+    whole = 1,
+    // On the way to `whole`: every node fetches what it lacks, and none may count on another's.
+    filling = 2,
+    // Each tree node is on `copies` nodes.
+    spread = 3,
+  };
+  State state = State::whole;
+  // The nodes each tree node is kept on when it is spread; at least 1.
+  uint32_t copies = 3;
+  // The changes it stands on, ascending, each once; none as founded. After a merge joins two changes
+  // it stands on both, so whoever has seen only one of them has not seen it.
+  std::vector<Stamp> stamps = {};
+
+  bool operator==(const Placement&) const = default;
+};
+// Why a placement cannot be stored, or nothing when it can.
+std::optional<std::string> placement_fault(const Placement& placement);
+
 // What a tree entry holds; the key's first byte says which.
-using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry, LinkEntry>;
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry, LinkEntry, Placement>;
 
 // The keys.
 std::string file_key(Ino ino);
@@ -354,6 +379,8 @@ std::string conflict_content_key(const std::string& conflict_key, std::string_vi
 std::string conflict_content_moved(std::string_view key, const std::string& conflict_key);
 // The volume record's key.
 std::string volume_key();
+// The volume's placement's key.
+std::string placement_key();
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);
 // The longest key: a conflict's attribute's.

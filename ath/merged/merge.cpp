@@ -106,6 +106,7 @@ class Merging {
   std::optional<std::string> run() {
     const auto differences = _tree.diff(*_p.root, *_s.root, _reader, _pause);
     std::map<std::string, Tree::Difference> conflicts;
+    std::optional<Placement> placement;
     for (const auto& [key, difference] : differences) {
       if (key.empty()) continue;
       if (key[0] == 'f') {
@@ -123,6 +124,14 @@ class Merging {
       } else if (key == volume_key()) {
         // One volume's heads hold one record from founding on (decision 45).
         return "the heads are of two volumes";
+      } else if (key == placement_key()) {
+        // Written with the volume's record: on one side only, or differing with no change made to
+        // either, the heads were founded apart.
+        if (!difference.before || !difference.after) return "the heads are of two volumes";
+        const auto& before = std::get<Placement>(*difference.before);
+        const auto& after = std::get<Placement>(*difference.after);
+        if (before.stamps.empty() && after.stamps.empty()) return "the heads are of two volumes";
+        placement = merge_placement(before, _p.clock, after, _s.clock);
       } else if (const auto content = content_of_key(key)) {
         _entries[*content].emplace_back(key, difference);
       } else if (const auto held = conflict_content_of_key(key)) {
@@ -141,6 +150,7 @@ class Merging {
     if (const auto root = _files.find(meta::root_ino); root != _files.end() && !root->second.settled) return "the merge would lose the root";
     settle_conflicts(conflicts);
     changes();
+    if (placement) _changes[placement_key()] = std::move(*placement);
     return std::nullopt;
   }
 
@@ -1399,6 +1409,36 @@ std::optional<std::string> join_prefixes(const Head& a, const Head& b, std::map<
 }
 
 }  // namespace
+
+Placement merge_placement(const Placement& primary, const HeadClock& primary_clock, const Placement& secondary, const HeadClock& secondary_clock) {
+  if (primary == secondary) return primary;
+  const auto saw = [](const HeadClock& clock, const Placement& other) {
+    return std::all_of(other.stamps.begin(), other.stamps.end(), [&](const Stamp& stamp) { return clock_covers(clock, stamp.dot); });
+  };
+  const bool primary_saw = saw(primary_clock, secondary);
+  const bool secondary_saw = saw(secondary_clock, primary);
+  if (primary_saw != secondary_saw) return primary_saw ? primary : secondary;
+
+  Placement out;
+  out.state = primary.state == secondary.state ? primary.state : Placement::State::filling;
+  out.copies = std::max(primary.copies, secondary.copies);
+  std::set<Stamp> all;
+  std::set<Stamp> standing;
+  const auto take = [&](const Placement& side, const Placement& other, const HeadClock& other_clock) {
+    for (const auto& stamp : side.stamps) {
+      all.insert(stamp);
+      const bool held = std::find(other.stamps.begin(), other.stamps.end(), stamp) != other.stamps.end();
+      if (held || !clock_covers(other_clock, stamp.dot)) standing.insert(stamp);
+    }
+  };
+  take(primary, secondary, secondary_clock);
+  take(secondary, primary, primary_clock);
+  // Each side left the other's behind: all are kept, since a placement on no change is as founded,
+  // which any change overrides.
+  const auto& stamps = standing.empty() ? all : standing;
+  out.stamps.assign(stamps.begin(), stamps.end());
+  return out;
+}
 
 Merge::Result Merge::merge(const std::optional<State>&, const dagda::heads::MergeHeads& heads) const {
   const Head& p = Codec::head_of(heads.primary_state);
