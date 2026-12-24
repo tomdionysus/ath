@@ -22,11 +22,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "ath/node/settings.h"
+#include "dannan/test/fixtures/cluster_key.h"
 
 namespace ath::node {
 namespace {
@@ -170,6 +173,18 @@ TEST(NodeSettings, ANodeNeedsItsStateAndTheClusterKey) {
   EXPECT_NO_THROW(require_node(read(keyed), a_node()));
 }
 
+TEST(NodeSettings, TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused) {
+  const auto directory = std::filesystem::path(DANNAN_TEST_TEMP_ROOT) / "node_settings";
+  std::filesystem::create_directories(directory);
+  auto node = a_node();
+  EXPECT_THROW((void)storage_key(node), config::ConfigError);
+  node.key = dannan::test::write_cluster_key(directory / "cluster.key", "a cluster's secret");
+  const auto key = storage_key(node);
+  ASSERT_TRUE(key);
+  const auto expected = node.key->derive(dagda::domain::storage_key_label_v2, 32);
+  EXPECT_TRUE(std::ranges::equal(key->bytes(), expected.reveal()));
+}
+
 TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsTheVolumes) {
   VolumeSettings volume;
   volume.extent_size = uint64_t{4} << 20;
@@ -180,7 +195,6 @@ TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsTheVolumes)
   ASSERT_EQ(options.pool.backends.size(), 1u);
   EXPECT_EQ(options.state, std::filesystem::path("/var/lib/ath/dagda"));
   EXPECT_TRUE(options.heads);
-  ASSERT_TRUE(options.key);
   EXPECT_EQ(options.store.extent_size, size_t{4} << 20);
   EXPECT_EQ(options.server.extent_size, size_t{4} << 20);
   EXPECT_EQ(options.repair.extent_size, size_t{4} << 20);

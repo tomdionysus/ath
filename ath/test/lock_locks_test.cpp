@@ -77,7 +77,7 @@ struct Mount {
               id[1] = ++drawn;
               return id;
             },
-            in.io.get_executor(), Timing{}, dannan::status::ScopedLogger(dannan::status::null_sink(), "lock")) {}
+            in.io.get_executor(), Timing{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   Want want(uint64_t holder, Mode mode, uint64_t first = 0, uint64_t last = whole) const {
     return {file, {Kind::record, holder}, static_cast<uint32_t>(holder * 10), {first, last, mode}};

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -255,7 +256,7 @@ struct MountLocks {
         registers(in),
         locks(
             registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{},
-            dannan::status::ScopedLogger(dannan::status::null_sink(), "lock")) {}
+            dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   lock::LeaseId lease_id(uint8_t number) const {
     lock::LeaseId id{};

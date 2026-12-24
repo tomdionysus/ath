@@ -78,10 +78,10 @@ class FuseSessionTest : public ::testing::Test {
         work(boost::asio::make_work_guard(io)),
         strand(boost::asio::make_strand(io)),
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, strand, session, fs::Limits{},
-                   dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")),
+                   dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")),
         mount(
             filesystem, strand, reach.port(), [] { return capacity_bytes; }, mount::Options{},
-            dannan::status::ScopedLogger(dannan::status::null_sink(), "mount")) {}
+            dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "mount")) {}
 
   void SetUp() override {
     if (!can_mount()) GTEST_SKIP() << "a real mount needs root and /dev/fuse";
@@ -118,7 +118,7 @@ class FuseSessionTest : public ::testing::Test {
 
   adapters::FuseSession& started(adapters::FuseOptions with) {
     session_ = std::make_unique<adapters::FuseSession>(
-        mount, std::move(with), strand, [this] { ++lost; }, dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+        mount, std::move(with), strand, [this] { ++lost; }, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fuse"));
     const auto refused = session_->start();
     EXPECT_FALSE(refused.has_value()) << *refused;
     return *session_;
@@ -194,7 +194,7 @@ TEST_F(FuseSessionTest, AnUnmountFromOutsideIsToldOnce) {
       [&] {
         if (++lost == 1) told.set_value();
       },
-      dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+      dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fuse"));
   ASSERT_FALSE(session_->start().has_value());
   ASSERT_EQ(::umount2(path.c_str(), MNT_DETACH), 0) << errno;
   EXPECT_EQ(told.get_future().wait_for(deadline), std::future_status::ready);
@@ -204,7 +204,7 @@ TEST_F(FuseSessionTest, AnUnmountFromOutsideIsToldOnce) {
 
 TEST_F(FuseSessionTest, APathCoveredByAnotherFilesystemIsRefused) {
   ASSERT_EQ(::mount("tmpfs", path.c_str(), "tmpfs", 0, "size=1m"), 0) << errno;
-  adapters::FuseSession fuse(mount, options(), strand, [this] { ++lost; }, dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+  adapters::FuseSession fuse(mount, options(), strand, [this] { ++lost; }, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fuse"));
   EXPECT_TRUE(fuse.start().has_value());
   EXPECT_EQ(state(), mount::MountState::other);
   fuse.stop();
@@ -215,11 +215,12 @@ TEST_F(FuseSessionTest, APathCoveredByAnotherFilesystemIsRefused) {
 TEST_F(FuseSessionTest, AStaleMountOfAthsIsDetachedBeforeMounting) {
   // A first session's mount left behind: its loop ended, its mount not taken down.
   {
-    auto first = std::make_unique<adapters::FuseSession>(mount, options(), strand, [] {}, dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+    auto first = std::make_unique<adapters::FuseSession>(
+        mount, options(), strand, [] {}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fuse"));
     ASSERT_FALSE(first->start().has_value());
     ASSERT_EQ(state(), mount::MountState::ours);
     // The second session finds Ath's mount at the top and detaches it.
-    adapters::FuseSession second(mount, options(), strand, [] {}, dannan::status::ScopedLogger(dannan::status::null_sink(), "fuse"));
+    adapters::FuseSession second(mount, options(), strand, [] {}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fuse"));
     EXPECT_FALSE(second.start().has_value());
     EXPECT_EQ(state(), mount::MountState::ours);
     second.stop();

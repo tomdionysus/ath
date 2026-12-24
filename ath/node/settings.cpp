@@ -149,11 +149,15 @@ VolumeSettings volume_settings(const config::Settings& settings) {
   return out;
 }
 
+std::shared_ptr<const dagda::domain::StorageKey> storage_key(const dannan::NodeConfig& node) {
+  if (!node.key) throw config::ConfigError("a cluster key is required: the store's key is derived from it");
+  return std::make_shared<const dagda::domain::StorageKey>(node.key->derive(dagda::domain::storage_key_label_v2, 32));
+}
+
 dagda::NodeOptions store_options(const config::Settings& settings, const dannan::NodeConfig& node, const VolumeSettings& volume) {
   require_node(settings, node);
   dagda::NodeOptions out;
   out.state = node.state_path / "dagda";
-  out.key = std::make_shared<const dagda::domain::StorageKey>(dagda::domain::StorageKey::derive_v1(node.key));
   out.heads = true;
   constexpr int64_t most = std::numeric_limits<int64_t>::max();
   const auto path = settings.path_of("storage.data.path");

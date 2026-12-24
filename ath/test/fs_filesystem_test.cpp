@@ -39,6 +39,7 @@
 #include <boost/asio/strand.hpp>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -90,7 +91,7 @@ class FilesystemTest : public ::testing::Test {
         cutter(1024),
         strand(boost::asio::make_strand(io)),
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, strand, session, limits,
-                   dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")) {}
+                   dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")) {}
 
   // Calls `call` with a handler, checks it is not answered inline, then runs the io_context until
   // nothing is left to do.
@@ -535,7 +536,7 @@ TEST_F(FilesystemTest, AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing)
   ASSERT_TRUE(write(mine, 0, text("mine")).ok());
   // Another session's append reaches the file first, as a merge brings another node's.
   fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins, other_locks.locks}, time, strand, session + 1, fs::Limits{},
-                       dannan::status::ScopedLogger(dannan::status::null_sink(), "fs"));
+                       dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
   const auto theirs = await<Handle>([&](auto done) { other.open(ino, OpenFlags{true, true, true, false}, alice, deadline, io.get_executor(), done); });
   ASSERT_TRUE(theirs.ok() && theirs.value.ok());
   ASSERT_TRUE(await<uint64_t>([&](auto done) { other.write(theirs.value.value, 0, text("theirs"), deadline, io.get_executor(), done); }).ok());

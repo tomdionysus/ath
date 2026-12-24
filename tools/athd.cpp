@@ -15,6 +15,7 @@
 #include <string>
 
 #include "ath/version.h"
+#include "dannan/crypto/openssl/standard.h"
 #include "dannan/supervise/node_program.h"
 
 int main(int argc, char** argv) {
@@ -24,7 +25,8 @@ int main(int argc, char** argv) {
   spec.version = ath::kVersion;
   spec.default_config = "/etc/ath/config.yaml";
 
-  return dannan::supervise::run_node_program(argc, argv, std::move(spec), [](dannan::supervise::Program& program) {
+  const dannan::crypto::openssl::StandardSuite crypto;
+  return dannan::supervise::run_node_program(argc, argv, crypto.suite(), std::move(spec), [](dannan::supervise::Program& program) {
     auto log = program.logger("ath.node");
     log.info(std::string("athd ") + ath::kVersion + " is up and serves nothing yet");
   });

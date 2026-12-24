@@ -36,12 +36,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ath/merged/edit.h"
 #include "ath/merged/format.h"
+#include "dagda/domain/storage_key.h"
 #include "dagda/node.h"
 #include "dannan/config/config.h"
 #include "dannan/node.h"
@@ -85,7 +87,12 @@ void require_node(const dannan::config::Settings& settings, const dannan::NodeCo
 // The volume's settings, checked.
 VolumeSettings volume_settings(const dannan::config::Settings& settings);
 
-// The node's Dagda store, as the header says, its extent size the volume's.
+// The key the node's Dagda store seals under, for the root to hand it: derived from the cluster key
+// under Dagda's storage_key_label_v2. Refused as a ConfigError when `node` carries no cluster key.
+std::shared_ptr<const dagda::domain::StorageKey> storage_key(const dannan::NodeConfig& node);
+
+// The node's Dagda store, as the header says, its extent size the volume's. The root adds the
+// clocks, the files and the store's files, which outlive the node.
 dagda::NodeOptions store_options(const dannan::config::Settings& settings, const dannan::NodeConfig& node, const VolumeSettings& volume);
 
 }  // namespace ath::node
