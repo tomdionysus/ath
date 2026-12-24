@@ -67,7 +67,9 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node (not released).
+     Mount-only machine (`storage.data.path` is required of every node today): the design is released, no code. The
+        paper is `TODO/2026-12-24-mount-only-node.md`, draft 1: a client, not a member. It waits on the coordinator's
+        view of it, and on Tom's choice of what a client's `fsync` waits for, which goes in the coordinator's round.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources

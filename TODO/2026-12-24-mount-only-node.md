@@ -1,0 +1,145 @@
+# A machine that mounts a volume and stores nothing
+
+Draft 1 (2026-12-24), for the coordinator, before any code. It covers the merged engine. Everything here is from
+reading the design, `docs/operations.md` and the code; nothing was run.
+
+**Proposal.** A mount-only machine is a client, as design 4.1 has it: `athd` with a mount and no store, connected to
+any one store node, under a capability. It is not a member of the Dannan cluster. "Mount-only node" is therefore a
+misnomer, and the rest of this paper says client.
+
+## What it holds
+
+| Holds | Does not hold |
+|---|---|
+| Its certificate and key, and its capability | The cluster key, or a Dannan node id in the roster |
+| The addresses of some store nodes, any of them | A vote, or a place in any majority |
+| In memory: open files, bytes not yet flushed, the names of its locks, a clock of what it has seen | Pieces, tree nodes, the volume's head |
+| | Inode prefixes: the store node numbers what the client makes (M.18) |
+
+Nothing on its disk belongs to the volume. If the client crashes, it loses what it had not flushed, as any POSIX
+machine does. I advise against a durable spool on the client: `fsync` would then vouch for a disk the cluster cannot
+read.
+
+## Why it is not a special member
+
+| | A client (proposed) | A member that stores nothing |
+|---|---|---|
+| Goes away for a week | Its session ends; nothing else changes | Still counted: two such laptops with three store nodes make the majority three of five, so all three store nodes must be up for locks and claims |
+| Metadata | None | All of it, under `Policy::every_node()` |
+| Trust | Limited by its capability, enforced on a store node | Holds the cluster key, so nothing limits it |
+| To the cluster | A connection | A member with an exception in every count and placement |
+
+The second column needs a permanent role, "member that does not count", which the standing order rules out. In the
+first:
+
+- No store node is special. Every one runs the same client service, and a client may use any and move between them.
+- The role is not permanent. A client becomes a store node by being given storage and joining as any joiner does
+  (decision 81). A store node becomes a client by leaving the cluster, which waits on retire and drain (audit gap D).
+- A client adds neither redundancy nor capacity, and takes neither away.
+
+A store node's own mount stays in process, as now.
+
+## Where the line is cut
+
+The client keeps the kernel's side: `mount::Mount`, and `fs::Filesystem` with its buffers, cutting and flushes. The
+store node keeps everything that must be trusted.
+
+| Port of `fs::Filesystem` | On the client | On the store node |
+|---|---|---|
+| `meta::Metadata` | Sends the call | Checks the capability, then runs the engine |
+| `data::PieceStore`, `StagePins` | Sends or asks for bytes | Checks the piece is one this session may have, names it by its own hash, stages it and stores it |
+| `lock::Locks` | Sends the ask | Runs one `Locks` for the session |
+
+The lock registers themselves are never exposed: a client that could write a lock table could remove anyone's lock.
+So `Locks`, a concrete class today, needs an interface at that point. It gains a second implementation, so the
+interface is earned.
+
+A read names a file and a range, not only a piece's hash. Otherwise a client could read any piece whose hash it knew.
+
+The store node checks uid, gid, subtree, read-only and expiry. Within those limits, the client's kernel checks mode
+bits (C.4). A client whose capability allows any uid is trusted to say who is asking, as with NFS `sys`.
+
+## What it promises while connected
+
+- **write** returns once the bytes are in the client's memory, within its bound (M.5's wait when full).
+- **Its own changes** are seen at once (M.2), and other nodes' as the store node it uses sees them.
+- **Locks and cluster-wide `O_EXCL`** are as on a store node (M.15, M.16).
+- **fsync** needs a decision. M.4 has the pieces in Dagda to quorum but the namespace change on one node's disk only,
+  and does not wait for others. On a store node that is sound, since losing the node loses the program too. A client's
+  program outlives the store node, and would see an fsynced change vanish.
+
+  | A client's `fsync` answers when | Cost | If the store node is then lost for good |
+  |---|---|---|
+  | The store node has it (M.4) | None | The change may be lost after success |
+  | A majority of members has it (**recommended**) | One exchange between nodes; no `fsync` on the smaller side of a split | Kept |
+
+  The second needs only `Fence::publish`, which exists. The first could be offered as a setting.
+
+## What it promises when cut off
+
+**From one store node.** The client connects to another and gives it its session and its clock. The new node first
+waits until its own head covers the clock (`Fence::reach`), so the client never sees its own changes disappear.
+
+| At the move | What happens |
+|---|---|
+| Bytes not flushed | Still in the client; flushed through the new node |
+| A write at an offset whose answer was lost | Sent again: laying the same bytes twice is the same as once, and the client holds the file's place |
+| An append, or a change of names, whose answer was lost | `EIO`, not retried, as a mount does today for a change that timed out. Back on the same node, the request's number finds the first answer |
+| Changes only the lost node had | The new node cannot reach the clock. The request waits by C.7 or gives `EIO` at its deadline. If the operator declares the lost node gone, the client remounts |
+| Locks | Kept, if the new node renews the lease within its period (30 s); otherwise lost by M.16 |
+| A file unlinked while open | Lost: the copy is in the old node's memory (K.9), so its descriptors answer `ESTALE` |
+
+One correction is needed to the second row before it is relied on: another node may write the same range between the
+two sends, and the repeat would then win. That is a legal order for two writes with no lock, and under a lock it
+cannot happen.
+
+The lease moves because a register names the lease, not the node. A store node must renew a client's lease only when
+the client asks, never by its own timer; otherwise a dead client's locks would live as long as the node.
+
+The last row is a real gap against CephFS, not a limit I propose to keep. Mending it means keeping such files in the
+namespace until their sessions end, which is a change to the engine and a paper of its own.
+
+**From every store node.** Reads and changes wait and retry until the cluster returns, or give `EIO` at the deadline
+if the mount is set so (C.7). An interrupt ends the wait. Writes are taken until the buffer is full, then wait. The
+client serves nothing from memory as if it were current. Past the lease period its locks are lost: bytes written
+under them are dropped, and those descriptors give `EIO` until closed (P.5, M.16). The cluster frees those locks a
+margin later, on its own clocks.
+
+**With the smaller side of a split.** The client has what a store node there has: reads and changes go on, locks and
+cluster-wide `O_EXCL` do not, and `fsync` waits if the recommendation above is taken.
+
+## Settings
+
+`mount.servers` (addresses, any store nodes) and `mount.capability` (a file) make `athd` a client. With them,
+`storage.*`, `volume.founders` and the cluster key are refused, and `storage.data.path` is no longer required.
+Without them nothing changes. The client learns other store nodes from the one it reaches, so one live address is
+enough to start.
+
+## Steps, each with its forced tests, red first
+
+1. `docs/operations.md`: the client's rules above, after the decisions below.
+2. The protocol as values: version 1, bounded, with a fuzz target written. Tests: each malformed or oversized message
+   is refused; another version is refused.
+3. The store node's service over fakes of its ports. Tests: a read-only capability refuses each kind of change; a path
+   outside the subtree is refused; a piece not of the named file is refused; a request number sent twice runs once; a
+   client that stops asking loses its lease.
+4. The client's ports over a fake connection. Tests: a move carries the clock and no read is older than it; a lost
+   append gives `EIO` and is not sent twice; a lease renewed through a second node keeps its locks, and one renewed
+   too late does not.
+5. Capabilities: issued, checked, expired, revoked. Post-quantum on both ends through Dannan's listener and connector.
+6. The root's wiring and the settings. Then one run on the nodes: a client with no store, its store node stopped.
+
+Steps 1 to 4 need nothing from upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge
+for the Dagda 0.9.0 tag. Decision 4 asks for full capabilities from the start, so no client connects before step 5.
+Kernel caching and delegations (design 4.6) are left out: without them every lookup is a round trip, which is right
+but slow, and they come after a measurement.
+
+## Decisions wanted
+
+For the coordinator:
+1. Do you accept a client rather than a member, and the line as cut?
+2. When does this run against 0.1.0? The first volume's three machines all store, so I would put it after 0.1.0.
+3. May steps 1 to 4 start on that footing?
+
+For Tom, in the coordinator's round:
+1. Does a client's `fsync` wait for a majority (recommended), or answer as M.4 does on a store node?
