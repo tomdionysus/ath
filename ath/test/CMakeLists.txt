@@ -14,6 +14,8 @@ add_executable(ath_tests
   fs_write_buffer_test.cpp
   fuzz_smoke_test.cpp
   ioc_check_test.cpp
+  lock_locks_test.cpp
+  lock_table_test.cpp
   merged_convergence_test.cpp
   merged_edit_test.cpp
   merged_engine_test.cpp

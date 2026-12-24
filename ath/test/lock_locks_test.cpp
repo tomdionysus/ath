@@ -1,0 +1,451 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// A mount's locks (ath/lock/locks.h), against P.1 to P.5, M.16 and decision 73, with two mounts on one
+// cluster's registers and time moved by the test:
+// - a lock excludes across mounts, a non-blocking request answers conflict, a blocking one waits until
+//   granted or interrupted, and an interrupted one holds nothing;
+// - a write lock given up publishes the head first and raises the fence; a read lock publishes nothing;
+//   a lock is granted only once this node's head covers the fence, and given back when it does not;
+// - fsync under a write lock raises the fence, and under none does nothing;
+// - a lease is renewed while a lock is held; one not renewed for the period and the margin is ended by
+//   a waiter, never sooner, and never while it moves; an ended one's locks do not refuse anyone;
+// - a holder whose lease is in doubt waits, goes on when it is renewed, and is lost when it ended;
+// - an unlock no majority took is made once one can; a change whose answer was lost is settled.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <boost/asio/io_context.hpp>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <optional>
+#include <utility>
+
+#include "ath/lock/locks.h"
+#include "ath/test/fakes/fs_fakes.h"
+#include "ath/test/fakes/lock_fakes.h"
+
+namespace ath::lock {
+namespace {
+
+using namespace std::chrono_literals;
+using dagda::heads::HeadClock;
+using dannan::contract::Fault;
+
+const meta::InodeRef file{42, 7};
+constexpr uint64_t whole = last_byte;
+
+HeadClock clock_of(uint8_t author, uint64_t sequence) {
+  dagda::heads::NodeId id;
+  id.bytes.fill(author);
+  return {{id, sequence}};
+}
+
+// Steady time, and the tasks waiting on it.
+struct World {
+  boost::asio::io_context io;
+  test::TimeFake time;
+  test::LockCluster cluster;
+  std::multimap<dannan::contract::TimePoint, std::function<void()>> tasks;
+
+  dannan::contract::Schedule schedule() {
+    return [this](std::chrono::milliseconds after, std::function<void()> task) { tasks.emplace(time.now() + after, std::move(task)); };
+  }
+  void drain() {
+    io.restart();
+    io.poll();
+  }
+  // Moves time on, running each task when it is due.
+  void pass(std::chrono::milliseconds by) {
+    const auto end = time.now() + by;
+    drain();
+    while (!tasks.empty() && tasks.begin()->first <= end) {
+      const auto due = tasks.begin()->first;
+      auto task = std::move(tasks.begin()->second);
+      tasks.erase(tasks.begin());
+      if (due > time.now()) time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(due - time.now()));
+      task();
+      drain();
+    }
+    if (end > time.now()) time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(end - time.now()));
+  }
+};
+
+struct Mount {
+  using Answer = Locks::Answer;
+
+  Mount(World& in, uint8_t tag)
+      : world(in),
+        registers(in.cluster),
+        locks(
+            registers, fence, in.time, in.schedule(),
+            [this, tag] {
+              LeaseId id{};
+              id[0] = tag;
+              id[1] = ++drawn;
+              return id;
+            },
+            in.io.get_executor(), Timing{}, dannan::status::ScopedLogger(dannan::status::null_sink(), "lock")) {}
+
+  Want want(uint64_t holder, Mode mode, uint64_t first = 0, uint64_t last = whole) const {
+    return {file, {Kind::record, holder}, static_cast<uint32_t>(holder * 10), {first, last, mode}};
+  }
+  Answer into(std::optional<Fault>& got) {
+    return [&got](Outcome<> outcome) { got = outcome.fault; };
+  }
+  // Both give what was answered at once, and nothing for a request still waiting, whose answer is dropped.
+  std::optional<Fault> try_lock(uint64_t holder, Mode mode, uint64_t first = 0, uint64_t last = whole) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    locks.try_lock(want(holder, mode, first, last), 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  std::optional<Fault> unlock(uint64_t holder, uint64_t first = 0, uint64_t last = whole) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    locks.unlock(file, {Kind::record, holder}, first, last, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  World& world;
+  test::RegistersFake registers;
+  test::FenceFake fence;
+  uint8_t drawn = 0;
+  Locks locks;
+};
+
+class LocksTest : public ::testing::Test {
+ protected:
+  // The answers of requests still waiting outlive the mounts.
+  std::optional<Fault> first_answer;
+  std::optional<Fault> second_answer;
+  World world;
+  Mount a{world, 1};
+  Mount b{world, 2};
+};
+
+TEST_F(LocksTest, AWriteLockExcludesTheOtherMountUntilItIsGivenUp) {
+  EXPECT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(b.try_lock(1, Mode::read), Fault::conflict);
+  EXPECT_EQ(a.unlock(1), Fault::none);
+  EXPECT_EQ(b.try_lock(1, Mode::read), Fault::none);
+}
+
+TEST_F(LocksTest, TwoHoldersOfOneMountExcludeEachOther) {
+  EXPECT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
+  EXPECT_EQ(a.try_lock(2, Mode::write, 9, 9), Fault::conflict);
+  EXPECT_EQ(a.try_lock(2, Mode::write, 10, 19), Fault::none);
+}
+
+TEST_F(LocksTest, AWaiterIsGrantedWhenTheLockIsGivenUp) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(a.try_lock(1, Mode::read), Fault::conflict);
+}
+
+TEST_F(LocksTest, AnInterruptedWaiterHoldsNothing) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  const auto ticket = b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  b.locks.interrupt(ticket);
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::cancelled);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.pass(10s);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, AHolderMayUnlockWhileItWaitsForAnotherLock) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(b.try_lock(1, Mode::write, 20, 29), Fault::none);
+  a.locks.lock(a.want(1, Mode::write, 20, 29), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(a.unlock(1, 0, 9), Fault::none);
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+}
+
+TEST_F(LocksTest, AWriteLockGivenUpPublishesAndRaisesTheFence) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  EXPECT_EQ(a.fence.publishes, 1);
+  EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
+}
+
+TEST_F(LocksTest, AWriteLockTurnedIntoAReadLockPublishesToo) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.try_lock(1, Mode::read, 0, 9), Fault::none);
+  EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
+}
+
+TEST_F(LocksTest, AReadLockGivenUpPublishesNothing) {
+  ASSERT_EQ(a.try_lock(1, Mode::read), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  EXPECT_EQ(a.fence.publishes, 0);
+  EXPECT_TRUE(world.cluster.table(file).fence().empty());
+}
+
+TEST_F(LocksTest, ALockIsGrantedOnlyOnceTheHeadCoversTheFence) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  b.locks.lock(b.want(1, Mode::read), world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  b.fence.advance(clock_of(1, 4));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  b.fence.advance(clock_of(1, 5));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ATryWhoseHeadNeverCoversTheFenceGivesTheLockBack) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  b.locks.try_lock(b.want(1, Mode::write), 5s, world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  world.time.advance(5s);
+  b.fence.time_out();
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::conflict);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, AnFsyncUnderAWriteLockRaisesTheFence) {
+  a.fence.advance(clock_of(1, 5));
+  a.locks.record(file, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(a.fence.publishes, 0);
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.locks.record(file, 5s, world.io.get_executor(), a.into(second_answer));
+  world.drain();
+  EXPECT_EQ(second_answer, Fault::none);
+  EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+}
+
+TEST_F(LocksTest, AnFsyncWhoseHeadNoMajorityTakesFails) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.cut_off = true;
+  a.locks.record(file, 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(6s);
+  ASSERT_TRUE(first_answer);
+  EXPECT_NE(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ALeaseIsKeptWhileALockIsHeldAndEndedAfter) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(world.cluster.leases(), 1u);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.pass(120s);
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  world.pass(60s);
+  EXPECT_EQ(world.cluster.leases(), 0u);
+}
+
+TEST_F(LocksTest, ADeadHoldersLockGoesAfterThePeriodAndTheMarginAndNotBefore) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.registers.cut_off = true;
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.pass(32900ms);
+  EXPECT_FALSE(first_answer);
+  world.pass(5s);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ATryMeetingAnEndedLeaseTakesTheLock) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  LeaseId id{};
+  id[0] = 1;
+  id[1] = 1;
+  ASSERT_TRUE(world.cluster.lease(id));
+  world.cluster.put_lease(id, std::nullopt);
+  EXPECT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+}
+
+TEST_F(LocksTest, AHolderInDoubtWaitsAndGoesOnOnceRenewed) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.locks.stands(file, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  a.registers.cut_off = true;
+  world.pass(31s);
+  a.locks.stands(file, {Kind::record, 1}, 60s, world.io.get_executor(), a.into(second_answer));
+  world.pass(5s);
+  EXPECT_FALSE(second_answer);
+  a.registers.cut_off = false;
+  world.pass(5s);
+  EXPECT_EQ(second_answer, Fault::none);
+}
+
+TEST_F(LocksTest, AHolderInDoubtTimesOutAtItsDeadline) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.registers.cut_off = true;
+  world.pass(31s);
+  a.locks.stands(file, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(6s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+}
+
+TEST_F(LocksTest, AHolderWhoseLeaseEndedIsLostUntilForgotten) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.registers.cut_off = true;
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(second_answer));
+  world.pass(40s);
+  ASSERT_EQ(second_answer, Fault::none);
+  a.registers.cut_off = false;
+  world.pass(5s);
+  const Holder holder{Kind::record, 1};
+  a.locks.stands(file, holder, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::failed);
+  // Another holder of the mount held nothing, and takes locks under a new lease.
+  EXPECT_EQ(a.try_lock(2, Mode::write), Fault::conflict);
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  EXPECT_EQ(a.try_lock(2, Mode::write), Fault::none);
+  first_answer.reset();
+  a.locks.forget(file, holder, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  a.locks.stands(file, holder, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, AnUnlockNoMajorityTookIsMadeOnceOneCan) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.registers.cut_off = true;
+  a.locks.unlock(file, {Kind::record, 1}, 0, whole, 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(6s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  a.registers.cut_off = false;
+  world.pass(5s);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, ATryWithNoMajorityAnswersConflictAtItsDeadline) {
+  a.registers.cut_off = true;
+  a.locks.try_lock(a.want(1, Mode::write), 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(4s);
+  EXPECT_FALSE(first_answer);
+  world.pass(2s);
+  EXPECT_EQ(first_answer, Fault::conflict);
+}
+
+TEST_F(LocksTest, ALockWhoseAnswerWasLostIsSettledAndHeldOnce) {
+  ASSERT_EQ(a.try_lock(1, Mode::read, 0, 0), Fault::none);
+  a.registers.lose_answers = 1;
+  a.locks.try_lock(a.want(1, Mode::write, 10, 19), 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(4s);
+  EXPECT_EQ(first_answer, Fault::none);
+  const auto table = world.cluster.table(file);
+  ASSERT_EQ(table.owners().size(), 1u);
+  EXPECT_EQ(table.owners().begin()->second.ranges, (Ranges{{0, 0, Mode::read}, {10, 19, Mode::write}}));
+}
+
+// A change in doubt may yet be found by a later one, until a change is made after it.
+TEST_F(LocksTest, AChangeInDoubtThatMeetsAConflictIsPutBehindAnother) {
+  // The lease's own change is made first, and answered.
+  ASSERT_EQ(a.try_lock(2, Mode::read, 90, 99), Fault::none);
+  a.registers.lose_answers = 1;
+  a.locks.try_lock(a.want(1, Mode::write, 0, 9), 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  // As if no majority had it: the other mount finds the bytes free.
+  world.cluster.put(file, Table{});
+  ASSERT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+  const int before = a.registers.made;
+  world.pass(3s);
+  EXPECT_EQ(first_answer, Fault::conflict);
+  EXPECT_EQ(a.registers.made, before + 1);
+}
+
+TEST_F(LocksTest, ALockIsNotGrantedOnceTheLeaseIsInDoubt) {
+  b.fence.advance(clock_of(2, 5));
+  ASSERT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  a.locks.lock(a.want(1, Mode::write), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_EQ(a.fence.waiting(), 1u);
+  a.registers.cut_off = true;
+  world.pass(31s);
+  a.fence.advance(clock_of(2, 5));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  a.registers.cut_off = false;
+  world.pass(5s);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ATryGivenBackLeavesNothingStrongerThanItWasMade) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
+  b.fence.advance(clock_of(2, 5));
+  ASSERT_EQ(b.try_lock(1, Mode::write, 10, 19), Fault::none);
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  a.locks.try_lock(a.want(1, Mode::read, 0, 19), 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_EQ(a.fence.waiting(), 1u);
+  a.fence.time_out();
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::conflict);
+  const auto table = world.cluster.table(file);
+  ASSERT_EQ(table.owners().size(), 1u);
+  EXPECT_EQ(table.owners().begin()->second.ranges, (Ranges{{0, 9, Mode::read}}));
+}
+
+TEST_F(LocksTest, GetlkNamesTheProcessOnItsOwnMountOnly) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 5, 9), Fault::none);
+  std::optional<Table::Conflict> found;
+  const auto into = [&](Outcome<std::optional<Table::Conflict>> outcome) { found = outcome.value; };
+  a.locks.test(a.want(2, Mode::read), 5s, world.io.get_executor(), into);
+  world.drain();
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->pid, 10u);
+  EXPECT_EQ(found->range, (Range{5, 9, Mode::write}));
+  b.locks.test(b.want(1, Mode::read), 5s, world.io.get_executor(), into);
+  world.drain();
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->pid, 0u);
+  b.locks.test(b.want(1, Mode::read, 10, 19), 5s, world.io.get_executor(), into);
+  world.drain();
+  EXPECT_FALSE(found);
+}
+
+TEST_F(LocksTest, StoppingGivesUpEveryLockAndTheLease) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(a.try_lock(2, Mode::read, 20, 29), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.locks.stop(5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+  EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
+  EXPECT_EQ(world.cluster.leases(), 0u);
+  EXPECT_EQ(a.try_lock(1, Mode::write), Fault::cancelled);
+}
+
+}  // namespace
+}  // namespace ath::lock

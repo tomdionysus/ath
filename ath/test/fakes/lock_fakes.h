@@ -1,0 +1,212 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// Fakes of the lock ports (ath/lock/ports.h). LockCluster is the registers as the cluster's majority
+// holds them, tables in their stored form so that every change crosses it; RegistersFake is one node's
+// way to them, which a test may cut off, or make lose an answer after the change was made. FenceFake
+// is one node's head clock, moved by the test.
+//
+// Single-threaded: a test drives them and its io_context from one thread. Every answer and every
+// notice is posted to the executor given, as the real ones are.
+
+#include <algorithm>
+#include <boost/asio/post.hpp>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "ath/lock/ports.h"
+
+namespace ath::test {
+
+class LockCluster {
+ public:
+  using FileKey = std::pair<meta::Ino, meta::Generation>;
+
+  lock::Table table(const meta::InodeRef& file) const {
+    const auto found = _tables.find({file.ino, file.generation});
+    if (found == _tables.end()) return {};
+    auto table = lock::Table::decode(found->second);
+    if (!table) throw std::logic_error("the fake holds a table that does not read back");
+    return *table;
+  }
+  void put(const meta::InodeRef& file, const lock::Table& table) {
+    if (file.generation == 0) throw std::logic_error("a lock register named without its generation");
+    _tables[{file.ino, file.generation}] = table.encode();
+    for (const auto& [token, watcher] : _watchers) {
+      boost::asio::post(watcher.executor, [changed = watcher.changed, file] { changed(file); });
+    }
+  }
+  lock::LeaseCount lease(const lock::LeaseId& id) const {
+    const auto found = _leases.find(id);
+    return found == _leases.end() ? lock::LeaseCount{} : lock::LeaseCount{found->second};
+  }
+  void put_lease(const lock::LeaseId& id, lock::LeaseCount count) {
+    if (count) {
+      _leases[id] = *count;
+    } else {
+      _leases.erase(id);
+    }
+  }
+  size_t leases() const { return _leases.size(); }
+
+  uint64_t watch(lock::Executor executor, std::function<void(const meta::InodeRef&)> changed) {
+    _watchers.emplace(++_token, Watcher{std::move(executor), std::move(changed)});
+    return _token;
+  }
+  void unwatch(uint64_t token) { _watchers.erase(token); }
+  size_t watchers() const { return _watchers.size(); }
+
+ private:
+  struct Watcher {
+    lock::Executor executor;
+    std::function<void(const meta::InodeRef&)> changed;
+  };
+  std::map<FileKey, data::Bytes> _tables;
+  std::map<lock::LeaseId, uint64_t> _leases;
+  std::map<uint64_t, Watcher> _watchers;
+  uint64_t _token = 0;
+};
+
+class RegistersFake final : public lock::Registers {
+ public:
+  // `cluster` outlives this.
+  explicit RegistersFake(LockCluster& cluster) : _cluster(cluster) {}
+
+  void change(const meta::InodeRef& file, TableEdit edit, lock::Deadline, lock::Executor executor,
+              lock::Done<lock::Outcome<lock::Stands<lock::Table>>> done) override {
+    ++changes;
+    alter<lock::Table>(_cluster.table(file), edit, [&](const lock::Table& next) { _cluster.put(file, next); }, executor, std::move(done));
+  }
+  void read(const meta::InodeRef& file, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override {
+    ++reads;
+    answer(executor, std::move(done), cut_off ? unreached<lock::Table>() : lock::Outcome<lock::Table>::success(_cluster.table(file)));
+  }
+  void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline, lock::Executor executor,
+                    lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override {
+    ++lease_changes;
+    alter<lock::LeaseCount>(_cluster.lease(lease), edit, [&](const lock::LeaseCount& next) { _cluster.put_lease(lease, next); }, executor, std::move(done));
+  }
+  void read_lease(const lock::LeaseId& lease, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::LeaseCount>> done) override {
+    ++lease_reads;
+    answer(executor, std::move(done), cut_off ? unreached<lock::LeaseCount>() : lock::Outcome<lock::LeaseCount>::success(_cluster.lease(lease)));
+  }
+  uint64_t watch(lock::Executor executor, std::function<void(const meta::InodeRef&)> changed) override {
+    return _cluster.watch(std::move(executor), std::move(changed));
+  }
+  void unwatch(uint64_t token) override { _cluster.unwatch(token); }
+
+  // While set, this node reaches no majority: nothing is written or read.
+  bool cut_off = false;
+  // The next so many changes are made, and answered as in doubt.
+  int lose_answers = 0;
+
+  // Changes asked for, and those of tables and leases that were made.
+  int changes = 0;
+  int made = 0;
+  int reads = 0;
+  int lease_changes = 0;
+  int lease_reads = 0;
+
+ private:
+  template <typename Value>
+  static lock::Outcome<Value> unreached() {
+    return lock::Outcome<Value>::failure(dannan::contract::Fault::unavailable, "no majority");
+  }
+  template <typename Value>
+  static void answer(const lock::Executor& executor, lock::Done<lock::Outcome<Value>> done, lock::Outcome<Value> value) {
+    dannan::contract::answer_now<lock::Outcome<Value>>(executor, std::move(done), std::move(value));
+  }
+  template <typename Value, typename Edit, typename Put>
+  void alter(const Value& current, const Edit& edit, const Put& put, const lock::Executor& executor, lock::Done<lock::Outcome<lock::Stands<Value>>> done) {
+    using Answer = lock::Outcome<lock::Stands<Value>>;
+    if (cut_off) return answer(executor, std::move(done), unreached<lock::Stands<Value>>());
+    // Run twice, as the agreement may: an edit that keeps count of its runs shows here.
+    edit(current);
+    const std::optional<Value> next = edit(current);
+    if (!next) return answer(executor, std::move(done), Answer::success({false, current}));
+    put(*next);
+    ++made;
+    if (lose_answers > 0) {
+      --lose_answers;
+      return answer(executor, std::move(done), Answer::failure(dannan::contract::Fault::failed, "the change may have been made"));
+    }
+    answer(executor, std::move(done), Answer::success({true, *next}));
+  }
+
+  LockCluster& _cluster;
+};
+
+class FenceFake final : public lock::Fence {
+ public:
+  void publish(lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<dagda::heads::HeadClock>> done) override {
+    ++publishes;
+    using Answer = lock::Outcome<dagda::heads::HeadClock>;
+    dannan::contract::answer_now<Answer>(
+        executor, std::move(done), cut_off ? Answer::failure(dannan::contract::Fault::unavailable, "no majority holds the head") : Answer::success(_head));
+  }
+  void reach(const dagda::heads::HeadClock& clock, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<>> done) override {
+    ++reaches;
+    _waits.push_back({clock, std::move(executor), std::move(done)});
+    settle();
+  }
+
+  // This node's head takes in `clock`.
+  void advance(const dagda::heads::HeadClock& clock) {
+    for (const auto& [author, sequence] : clock) _head[author] = std::max(_head[author], sequence);
+    settle();
+  }
+  // Every wait for a clock not reached ends, as at its deadline.
+  void time_out() {
+    for (Wait& wait : std::exchange(_waits, {})) {
+      dannan::contract::answer_now<lock::Outcome<>>(wait.executor, std::move(wait.done),
+                                                    lock::Outcome<>::failure(dannan::contract::Fault::timed_out, "the head has not come that far"));
+    }
+  }
+  const dagda::heads::HeadClock& head() const { return _head; }
+  size_t waiting() const { return _waits.size(); }
+
+  // While set, no majority takes this node's head.
+  bool cut_off = false;
+  int publishes = 0;
+  int reaches = 0;
+
+ private:
+  struct Wait {
+    dagda::heads::HeadClock clock;
+    lock::Executor executor;
+    lock::Done<lock::Outcome<>> done;
+  };
+  bool covers(const dagda::heads::HeadClock& clock) const {
+    return std::all_of(clock.begin(), clock.end(), [&](const auto& entry) {
+      const auto found = _head.find(entry.first);
+      return entry.second == 0 || (found != _head.end() && found->second >= entry.second);
+    });
+  }
+  void settle() {
+    std::vector<Wait> still;
+    for (Wait& wait : std::exchange(_waits, {})) {
+      if (covers(wait.clock)) {
+        dannan::contract::answer_now<lock::Outcome<>>(wait.executor, std::move(wait.done), lock::Outcome<>::success());
+      } else {
+        still.push_back(std::move(wait));
+      }
+    }
+    _waits = std::move(still);
+  }
+
+  dagda::heads::HeadClock _head;
+  std::vector<Wait> _waits;
+};
+
+}  // namespace ath::test

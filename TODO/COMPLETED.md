@@ -2,6 +2,22 @@
 
 The record, newest first, with the gate counts.
 
+## A mount's locks and its lease (M.16, 2026-12-24)
+
+Decisions 61 and 73, steps a to c. `ath/lock/`: a file's lock table and its bytes, the register and fence ports with
+their fakes, and `Locks`, which takes, waits for, interrupts and gives up locks and keeps the mount's lease. Nothing
+uses them yet: locks are still local to a node. Green on mars, Dannan 0.14.2 and Dagda 0.8.5: `check` clean,
+`release` 489 of 489 (51 more than the last gate). The table's fuzz target is smoked by the suite; it was not run as
+a fuzzer.
+
+- The first run was red on two tests, for one fault: a waiter's timer was set before its step moved on, so it never
+  fired, and a dead holder's lock was never taken over without a notice.
+- Eighteen mutants, once each: fourteen caught (one by a hang), three passed unseen and one did not build. Each of
+  these got a forced test: `ALockIsNotGrantedOnceTheLeaseIsInDoubt`,
+  `AChangeInDoubtThatMeetsAConflictIsPutBehindAnother` and `ATryGivenBackLeavesNothingStrongerThanItWasMade`, each
+  then red on its mutant. The fourth, an interrupted waiter left in the waiting set, is harmless, as the request is
+  also marked over; taking that mark out is caught.
+
 ## The append merge on the merged engine (M.7b, 2026-12-24)
 
 Decisions 71 and 72. Twenty-one mutants, each one handling taken out, run once each. Eighteen were caught at once.

@@ -31,11 +31,9 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
-     Fencing locks: the rule (M.16) and the form (decision 73) are written, no code yet. In order, each red first:
-     a. `ath/lock/table.{h,cpp}`: a file's lock register as a value (P.3's ranges, conflicts, the fence clock) and
-        its bytes, version 1, a bounded parser with a fuzz target.
-     b. `ath/lock/ports.h`: the register port and the fence port, with fakes in `ath/test/fakes/`.
-     c. `ath/lock/locks.{h,cpp}`: the mount's locks and its lease.
+     Fencing locks: the rule (M.16), the form (decision 73) and steps a to c (`ath/lock/`: the table, the ports, the
+     mount's locks and lease) are done, `release` 489 of 489 (`TODO/COMPLETED.md`). Nothing uses them yet. Next, each
+     red first:
      d. `fs::Filesystem`: publish on release and `fsync`, and P.5's wait and `EIO` on a handle holding a lock.
      e. `ath/mount` and `ath/adapters/fuse_session`: getlk, setlk, flock, interrupt.
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
@@ -710,3 +708,13 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - A waiter wakes on the register's commit notice, with a timed strict read behind it, since notices are best
       effort; the same read is what times the holder's lease.
     - An open-file-description lock goes at its handle's release: the kernel sends no unlock for it at close.
+    - `lock::Locks` never flushes a file: `fs::Filesystem` flushes, then asks for the unlock. Reason: neither then
+      calls back into the other.
+    - A request that meets a conflict reads the holder's lease, a non-blocking one too, and drops an ended lease's
+      locks in the change that takes its own. Reason: an ended holder must not cost an `EAGAIN`.
+    - One holder's attempts go one at a time, but one waiting on a conflict leaves the queue. Reason: another thread
+      of the process may have to unlock meanwhile.
+    - An unlock is retried past its caller's deadline until it is made. Reason: the lease is still renewed, so a lock
+      left behind would stand for ever.
+    - A take in doubt, or whose head never covers the fence, writes back the weaker of what the holder had and what
+      it asked. Reason: nothing is made stronger without a conflict check.

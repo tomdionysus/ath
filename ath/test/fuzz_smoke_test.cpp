@@ -22,6 +22,7 @@ TEST(FuzzSmoke, EveryFormatHasATarget) {
   std::set<std::string> names;
   for (const auto& target : dannan::fuzz::targets()) names.insert(target.name);
   EXPECT_TRUE(names.count("extent_map"));
+  EXPECT_TRUE(names.count("lock_table"));
   EXPECT_TRUE(names.count("merged_format"));
   EXPECT_TRUE(names.count("mount_table"));
 }
