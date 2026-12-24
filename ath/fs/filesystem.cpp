@@ -14,6 +14,8 @@
 #include <span>
 #include <utility>
 
+#include "ath/meta/rules.h"
+
 namespace ath::fs {
 
 using dannan::contract::Fault;
@@ -100,6 +102,21 @@ struct Filesystem::Take {
   // The wait in lock::Locks, once asked for.
   std::optional<lock::Locks::Ticket> asked;
   bool interrupted = false;
+};
+
+template <typename T>
+struct Filesystem::Naming {
+  meta::InodeRef directory;
+  std::string name;
+  lock::Holder holder;
+  bool locked = false;
+  Due due;
+  // Asks the engine for the change, answered on the strand.
+  std::function<void(meta::InodeRef directory, Deadline rest, Answer<T> made)> change;
+  Executor executor;
+  Answer<T> done;
+
+  lock::Place place() const { return {directory, name}; }
 };
 
 uint64_t Filesystem::Inode::appended() const noexcept {
@@ -207,9 +224,22 @@ void Filesystem::readlink(meta::InodeRef ino, Deadline deadline, Executor execut
 }
 
 void Filesystem::make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
-                      Answer<meta::Attr> done) {
+                      Answer<meta::Attr> done, Decided decided) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::Attr>());
-  _metadata.make(parent, std::move(name), std::move(node), std::move(caller), deadline, std::move(executor), std::move(done));
+  // A name the engine refuses has no lock.
+  if (decided == Decided::here || meta::check_name(name, meta::Limits{}) != Error::none) {
+    return _metadata.make(parent, std::move(name), std::move(node), std::move(caller), deadline, std::move(executor), std::move(done));
+  }
+  auto naming = std::make_shared<Naming<meta::Attr>>();
+  naming->directory = parent;
+  naming->name = name;
+  naming->due = due_in(deadline);
+  naming->change = [this, name, node = std::move(node), caller = std::move(caller)](meta::InodeRef directory, Deadline rest, Answer<meta::Attr> made) {
+    _metadata.make(directory, name, node, caller, rest, _strand, std::move(made));
+  };
+  naming->executor = std::move(executor);
+  naming->done = std::move(done);
+  boost::asio::post(_strand, [this, naming] { find_directory(naming); });
 }
 
 void Filesystem::link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor,
@@ -229,9 +259,78 @@ void Filesystem::rmdir(meta::InodeRef parent, std::string name, meta::Caller cal
 }
 
 void Filesystem::rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
-                        Deadline deadline, Executor executor, Answer<Nothing> done) {
+                        Deadline deadline, Executor executor, Answer<Nothing> done, Decided decided) {
   if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
-  _metadata.rename(parent, std::move(name), new_parent, std::move(new_name), flag, std::move(caller), deadline, std::move(executor), std::move(done));
+  if (decided == Decided::here || meta::check_name(new_name, meta::Limits{}) != Error::none) {
+    return _metadata.rename(parent, std::move(name), new_parent, std::move(new_name), flag, std::move(caller), deadline, std::move(executor), std::move(done));
+  }
+  auto naming = std::make_shared<Naming<Nothing>>();
+  naming->directory = new_parent;
+  naming->name = new_name;
+  naming->due = due_in(deadline);
+  naming->change = [this, parent, name = std::move(name), new_name, flag, caller = std::move(caller)](meta::InodeRef directory, Deadline rest,
+                                                                                                      Answer<Nothing> made) {
+    _metadata.rename(parent, name, directory, new_name, flag, caller, rest, _strand, std::move(made));
+  };
+  naming->executor = std::move(executor);
+  naming->done = std::move(done);
+  boost::asio::post(_strand, [this, naming] { find_directory(naming); });
+}
+
+template <typename T>
+void Filesystem::find_directory(const std::shared_ptr<Naming<T>>& naming) {
+  // Every node must name the lock alike, so the generation is never left unknown.
+  if (naming->directory.generation != 0) return take_name(naming);
+  const auto rest = left(naming->due);
+  if (!rest) return end_naming(naming, expired<T>());
+  _metadata.getattr(naming->directory, *rest, _strand, [this, naming](Outcome<Reply<meta::Attr>> found) {
+    if (!went_well(found)) return end_naming(naming, carry<T>(found));
+    naming->directory.generation = found.value.value.generation;
+    take_name(naming);
+  });
+}
+
+template <typename T>
+void Filesystem::take_name(const std::shared_ptr<Naming<T>>& naming) {
+  const auto rest = left(naming->due);
+  if (!rest) return end_naming(naming, expired<T>());
+  naming->holder = {lock::Kind::record, ++_namings};
+  const lock::Want want{naming->place(), naming->holder, 0, {0, lock::last_byte, lock::Mode::write}};
+  _locks.lock_by(want, *rest, _strand, [this, naming](Outcome<> granted) {
+    if (!granted.ok()) return end_naming(naming, failed<T>(granted.fault, granted.message));
+    naming->locked = true;
+    change_name(naming);
+  });
+}
+
+template <typename T>
+void Filesystem::change_name(const std::shared_ptr<Naming<T>>& naming) {
+  if (_stopped) return end_naming(naming, stopped<T>());
+  const auto rest = left(naming->due);
+  if (!rest) return end_naming(naming, expired<T>());
+  naming->change(naming->directory, *rest, [this, naming](Outcome<Reply<T>> made) {
+    if (!went_well(made)) return end_naming(naming, std::move(made));
+    confirm_name(naming, std::move(made));
+  });
+}
+
+template <typename T>
+void Filesystem::confirm_name(const std::shared_ptr<Naming<T>>& naming, Outcome<Reply<T>> made) {
+  const auto rest = left(naming->due);
+  if (!rest) return end_naming(naming, expired<T>());
+  _locks.confirm(naming->place(), naming->holder, *rest, _strand, [this, naming, made = std::move(made)](Outcome<> confirmed) mutable {
+    if (confirmed.ok()) return end_naming(naming, std::move(made));
+    // The name was made here, so nothing may read this as a call that changed nothing.
+    const Fault fault = confirmed.fault == Fault::timed_out ? Fault::timed_out : Fault::failed;
+    _log.warn("the name made in directory " + std::to_string(naming->directory.ino) + " could not be confirmed: " + confirmed.message);
+    end_naming(naming, failed<T>(fault, confirmed.message));
+  });
+}
+
+template <typename T>
+void Filesystem::end_naming(const std::shared_ptr<Naming<T>>& naming, Outcome<Reply<T>> out) {
+  answer(naming->executor, std::move(naming->done), std::move(out));
+  if (naming->locked) _locks.forget(naming->place(), naming->holder, aside, _strand, [](Outcome<>) {});
 }
 
 void Filesystem::getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done) {

@@ -11,7 +11,8 @@
 // inodes and open files, over the metadata port and the data layer's ports. The FUSE adapter and a
 // program linking libath both take this path.
 //
-// Namespace operations go to the metadata engine as they are. File data is the session's own work:
+// Namespace operations go to the metadata engine as they are, but for a name the cluster is to decide,
+// which is made under a lock on it (M.15, decision 76). File data is the session's own work:
 // a write is buffered per inode and answered at once (decision 22); a read lays the buffered bytes,
 // those of a flush under way and then those newer, over what the file holds (read-your-writes); a
 // flush cuts each buffered range into pieces, names each by its hash, stores it, stages it
@@ -113,6 +114,10 @@ struct OpenFlags {
   bool truncate = false;
 };
 
+// Who settles whether a name is free to be made: this node, by what it has seen, or the cluster, by
+// the lock on the name (M.15).
+enum class Decided : uint8_t { here, by_cluster };
+
 class Filesystem {
  public:
   using Deadline = dannan::contract::Deadline;
@@ -131,12 +136,16 @@ class Filesystem {
   void lookup(meta::InodeRef parent, std::string name, Deadline deadline, Executor executor, Answer<meta::Attr> done);
   void readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done);
   void readlink(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<std::string> done);
-  void make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
+  // `decided` says who settles whether the name is free (M.15). By the cluster, at most one node is
+  // told it made the name: a success that cannot be confirmed answers failed or timed_out, and the
+  // name may then exist; timed_out also when the name's lock was not granted, and nothing was made.
+  void make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done,
+            Decided decided = Decided::here);
   void link(meta::InodeRef ino, meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<meta::Attr> done);
   void unlink(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
   void rmdir(meta::InodeRef parent, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<Nothing> done);
   void rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
-              Deadline deadline, Executor executor, Answer<Nothing> done);
+              Deadline deadline, Executor executor, Answer<Nothing> done, Decided decided = Decided::here);
   void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, Answer<data::Bytes> done);
   void listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, Answer<std::vector<std::string>> done);
   void setxattr(meta::InodeRef ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,
@@ -307,6 +316,22 @@ class Filesystem {
   void end_take(const TakePtr& take, dannan::contract::Outcome<meta::Reply<Nothing>> out);
   void interrupt_take(const TakePtr& take);
 
+  // A name being made under its lock, on the strand: the directory's generation is found if it is not
+  // known, the lock taken, the change made and confirmed, the caller answered, and the lock given up.
+  template <typename T>
+  struct Naming;
+  template <typename T>
+  void find_directory(const std::shared_ptr<Naming<T>>& naming);
+  template <typename T>
+  void take_name(const std::shared_ptr<Naming<T>>& naming);
+  template <typename T>
+  void change_name(const std::shared_ptr<Naming<T>>& naming);
+  template <typename T>
+  void confirm_name(const std::shared_ptr<Naming<T>>& naming, dannan::contract::Outcome<meta::Reply<T>> made);
+  // Answers, and gives the name's lock up with nobody waiting for that.
+  template <typename T>
+  void end_naming(const std::shared_ptr<Naming<T>>& naming, dannan::contract::Outcome<meta::Reply<T>> out);
+
   // Commits what is buffered, once every write lock it may have been written under is known to stand.
   void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
   void join_round(meta::Ino ino, Due due, Answer<Nothing> done);
@@ -360,6 +385,9 @@ class Filesystem {
   uint64_t _appends_sent = 0;
   // The waits for a lock not yet answered.
   std::map<Ticket, TakePtr> _takes;
+  // Numbers the holders of names' locks, one for each request, so that two of this mount's exclude
+  // each other too.
+  uint64_t _namings = 0;
   // Given out by wait_lock() on any thread.
   std::atomic<Ticket> _next_ticket{1};
   // Read by the forwarding calls on any thread.

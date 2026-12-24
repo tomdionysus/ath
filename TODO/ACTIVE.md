@@ -28,6 +28,9 @@ carries it.
 
 The range merge and the append merge are done (decisions 63, 68 to 72): `release` 438 of 438 (`TODO/COMPLETED.md`).
 
+Tests (Tom, 2026-12-24): no code mutants, and no brute-force development or testing of any kind. A rule is proved by a
+forced test, seen red before its code and green after; the gate is `check` and `release`, the suite once.
+
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
@@ -44,17 +47,10 @@ Next, in order:
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
      replica missed. LLMS.yaml says locks are local today: change it when they are not.
-     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress; steps a and b are done,
-     c is next.
-     a. Done: `docs/operations.md` M.15.
-     b. Done: `lock::Place` (a file, or a directory and a name) and `Locks::confirm` (COMPLETED.md).
-        For c: take with the blocking `lock`, interrupted at the deadline, which must reach the mount as
-        `timed_out`; a name found taken once granted is `EEXIST`; then lock, make, confirm, answer, `forget`.
-     c. `fs::Filesystem`: `make` and `rename` take the lock when asked. `make` has no exclusive flag today, and
-        `Mount::create` (`ath/mount/mount.cpp:472`) drops `O_EXCL` from the kernel's flags: carry it through.
-     d. The mount option, off by default, in `mount::Options`, and LLMS.yaml.
-     e. Forced tests, each red first: two nodes at one name, a holder that lapses before and after its commit, no
-        majority before the create, no majority after it.
+     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
+     as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
+     settings, and refuses it until the locks' registers are served (Dagda's DurableStore). Name registers are
+     collected with the files'.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
@@ -766,6 +762,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       the check is then only a second one, and no overload is made. Until then a volume of five nodes with two down may
       stop at two holders where three are wanted, and the lock is not given up. The first volume has three nodes, where
       the two counts agree. Serve no locks on four nodes or more before the 0.9.0 pin.
+    - That count is on Dagda's develop (51f4bee7b, CI green, Dagda's word, 2026-12-24), untagged: every register commit
+      also says how many nodes hold it and out of how many. It comes with the 0.9.0 pin; check `HeadFence`'s own count
+      against it then.
 76. Cluster-wide `O_EXCL` and `RENAME_NOREPLACE`, the form (2026-12-24, within decision 63).
     - Tom's answers: only those two take the cluster-wide lock when the mount option is on ("Only O_EXCL and
       NOREPLACE"); a node without a majority waits to the mount's deadline, then answers `EIO`, with nothing created.

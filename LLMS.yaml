@@ -165,8 +165,10 @@ standards:
       Partial and unproven against an outside suite: the agreed engine is
       held to docs/operations.md Part 2, which takes Linux's choice where
       POSIX leaves one open; the merged engine departs from it as Part 3 says.
-      Today locks stay local to a node; cluster-wide fencing locks are in
-      work. The merged engine carries hard links (M.14).
+      Today locks stay local to a node, and so does the outcome of O_EXCL and
+      RENAME_NOREPLACE; cluster-wide fencing locks, and a mount option that
+      decides those two by the cluster (M.15), are built and tested but not
+      yet wired into athd. The merged engine carries hard links (M.14).
     references:
       - path: docs/operations.md
         description: Every operation's rules, each with an identifier.

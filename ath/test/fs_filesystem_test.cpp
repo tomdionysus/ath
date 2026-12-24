@@ -1215,6 +1215,182 @@ TEST_F(FilesystemLockTest, ALockGrantedAfterItsHandleWentIsGivenBack) {
   EXPECT_EQ(cluster.table(ref(ino)).owners().size(), 0u);
 }
 
+// M.15: a name the cluster decides is made under the lock on it, and confirmed before the answer.
+class FilesystemNameTest : public FilesystemLockTest {
+ protected:
+  template <typename T>
+  using Answered = std::shared_ptr<std::optional<Outcome<Reply<T>>>>;
+
+  // The root's generation is left for the filesystem to find, as the kernel's first request leaves it.
+  Answered<meta::Attr> start_make(const std::string& name, dannan::contract::Deadline by = deadline) {
+    auto got = std::make_shared<std::optional<Outcome<Reply<meta::Attr>>>>();
+    filesystem.make(
+        root_ino, name, {meta::Type::regular, 0644, 0, ""}, alice, by, io.get_executor(), [got](Outcome<Reply<meta::Attr>> out) { *got = std::move(out); },
+        fs::Decided::by_cluster);
+    tasks.drain();
+    return got;
+  }
+  Answered<Nothing> start_rename(const std::string& name, const std::string& new_name) {
+    auto got = std::make_shared<std::optional<Outcome<Reply<Nothing>>>>();
+    filesystem.rename(
+        root_ino, name, root_ino, new_name, meta::RenameFlag::noreplace, alice, deadline, io.get_executor(),
+        [got](Outcome<Reply<Nothing>> out) { *got = std::move(out); }, fs::Decided::by_cluster);
+    tasks.drain();
+    return got;
+  }
+  template <typename T>
+  static bool succeeded(const Answered<T>& got) {
+    return got->has_value() && (*got)->ok() && (*got)->value.ok();
+  }
+  template <typename T>
+  static Fault fault_of(const Answered<T>& got) {
+    return got->has_value() ? (*got)->fault : Fault::none;
+  }
+  lock::Place place(const std::string& name) { return {ref(root_ino), name}; }
+  size_t owners(const std::string& name) { return cluster.table(place(name)).owners().size(); }
+  bool exists(const std::string& name) {
+    const auto found = await<meta::Attr>([&](auto done) { filesystem.lookup(root_ino, name, deadline, io.get_executor(), done); });
+    return found.ok() && found.value.ok();
+  }
+  // The other mount asks for the name's lock and waits; set once it has it.
+  std::shared_ptr<bool> other_waits_for(const std::string& name) {
+    auto has = std::make_shared<bool>(false);
+    other_locks.locks.lock({place(name), process, 12, {0, lock::last_byte, lock::Mode::write}}, io.get_executor(), [has](Outcome<> out) { *has = out.ok(); });
+    tasks.drain();
+    return has;
+  }
+  void other_gives_up(const std::string& name) {
+    other_locks.locks.forget(place(name), process, deadline, io.get_executor(), [](Outcome<>) {});
+    tasks.drain();
+  }
+};
+
+TEST_F(FilesystemNameTest, ANameTheClusterDecidesIsMadeConfirmedAndItsLockGivenUp) {
+  const auto got = start_make("f");
+  ASSERT_TRUE(succeeded(got));
+  EXPECT_TRUE(exists("f"));
+  // The confirm publishes once, and giving the lock up once more.
+  EXPECT_EQ(own_locks.fence.publishes, 2);
+  EXPECT_EQ(owners("f"), 0u);
+}
+
+TEST_F(FilesystemNameTest, ANameDecidedHereAsksForNoLock) {
+  make("f");
+  EXPECT_EQ(own_locks.registers.changes, 0);
+}
+
+TEST_F(FilesystemNameTest, ANameLockedByAnotherNodeIsWaitedFor) {
+  ASSERT_TRUE(*other_waits_for("f"));
+  const auto got = start_make("f");
+  EXPECT_FALSE(got->has_value());
+  EXPECT_FALSE(exists("f"));
+  other_gives_up("f");
+  EXPECT_TRUE(succeeded(got));
+}
+
+TEST_F(FilesystemNameTest, ANameNotGrantedByTheDeadlineIsNotMade) {
+  ASSERT_TRUE(*other_waits_for("f"));
+  const auto got = start_make("f");
+  tasks.pass(std::chrono::seconds(6));
+  // Not unavailable, which the mount would try again.
+  EXPECT_EQ(fault_of(got), Fault::timed_out);
+  other_gives_up("f");
+  tasks.pass(std::chrono::seconds(6));
+  EXPECT_FALSE(exists("f"));
+}
+
+TEST_F(FilesystemNameTest, WithoutAMajorityNothingIsMade) {
+  own_locks.registers.cut_off = true;
+  const auto got = start_make("f");
+  tasks.pass(std::chrono::seconds(6));
+  EXPECT_EQ(fault_of(got), Fault::timed_out);
+  EXPECT_FALSE(exists("f"));
+}
+
+TEST_F(FilesystemNameTest, ATakenNameIsRefusedAndItsLockGivenUp) {
+  make("f");
+  const auto got = start_make("f");
+  ASSERT_TRUE(got->has_value() && (*got)->ok());
+  EXPECT_EQ((*got)->value.error, Error::exists);
+  EXPECT_EQ(owners("f"), 0u);
+}
+
+TEST_F(FilesystemNameTest, AMakeTheEngineDidNotDecideSaysSoAndGivesTheLockUp) {
+  const lock::Place at = place("f");
+  metadata.hold_answers(true);
+  const auto got = start_make("f");
+  // The directory's generation is with the engine; the make after it is to fail.
+  ASSERT_EQ(metadata.held(), 1u);
+  metadata.fail_next(Fault::unavailable);
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  tasks.drain();
+  EXPECT_EQ(fault_of(got), Fault::unavailable);
+  EXPECT_EQ(cluster.table(at).owners().size(), 0u);
+  EXPECT_FALSE(exists("f"));
+}
+
+TEST_F(FilesystemNameTest, AMakeWhoseLockWasTakenMeanwhileIsNotAnsweredAsMade) {
+  metadata.hold_answers(true);
+  const auto got = start_make("f", std::chrono::seconds(60));
+  metadata.release_answers();
+  tasks.drain();
+  ASSERT_EQ(metadata.held(), 1u) << "the make is not with the engine";
+  metadata.hold_answers(false);
+  own_locks.registers.cut_off = true;
+  const auto other_has = other_waits_for("f");
+  ASSERT_FALSE(*other_has);
+  tasks.pass(std::chrono::seconds(40));
+  ASSERT_TRUE(*other_has);
+  own_locks.registers.cut_off = false;
+  metadata.release_answers();
+  tasks.drain();
+  EXPECT_EQ(fault_of(got), Fault::failed);
+}
+
+TEST_F(FilesystemNameTest, AMakeNoMajorityConfirmsTimesOut) {
+  own_locks.fence.cut_off = true;
+  const auto got = start_make("f");
+  EXPECT_FALSE(got->has_value());
+  tasks.pass(std::chrono::seconds(6));
+  EXPECT_EQ(fault_of(got), Fault::timed_out);
+}
+
+TEST_F(FilesystemNameTest, TwoRequestsOfOneMountForANameTakeTurns) {
+  metadata.hold_answers(true);
+  const auto first = start_make("f");
+  const auto second = start_make("f");
+  metadata.release_answers();
+  tasks.drain();
+  EXPECT_EQ(metadata.held(), 1u) << "both makes are with the engine";
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  tasks.drain();
+  EXPECT_TRUE(succeeded(first));
+  ASSERT_TRUE(second->has_value() && (*second)->ok());
+  EXPECT_EQ((*second)->value.error, Error::exists);
+}
+
+TEST_F(FilesystemNameTest, ARenameTheClusterDecidesLocksTheNewName) {
+  make("f");
+  ASSERT_TRUE(*other_waits_for("g"));
+  const auto got = start_rename("f", "g");
+  EXPECT_FALSE(got->has_value());
+  EXPECT_TRUE(exists("f"));
+  other_gives_up("g");
+  ASSERT_TRUE(succeeded(got));
+  EXPECT_TRUE(exists("g"));
+  EXPECT_FALSE(exists("f"));
+  EXPECT_EQ(owners("g"), 0u);
+}
+
+TEST_F(FilesystemNameTest, ANameTheEngineRefusesAsksForNoLock) {
+  const auto got = start_make("a/b");
+  ASSERT_TRUE(got->has_value() && (*got)->ok());
+  EXPECT_NE((*got)->value.error, Error::none);
+  EXPECT_EQ(own_locks.registers.changes, 0);
+}
+
 TEST_F(FilesystemLockTest, ATestReportsTheLockInTheWay) {  // P.3
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino);

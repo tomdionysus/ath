@@ -95,6 +95,9 @@ class Locks {
   // Takes a lock, or answers conflict when another holder has one in its way (P.4). With no majority
   // it tries until the deadline, then answers conflict too (M.16).
   void try_lock(Want want, Deadline deadline, Executor executor, Answer done);
+  // Takes a lock, waiting until the deadline for another holder or for a majority, then answers
+  // timed_out, and then the lock is not held (M.15).
+  void lock_by(Want want, Deadline deadline, Executor executor, Answer done);
   // Takes a lock, waiting for as long as it takes. Answers cancelled once interrupted, and then the
   // lock is not held.
   Ticket lock(Want want, Executor executor, Answer done);
@@ -173,6 +176,7 @@ class Locks {
   template <typename Value>
   Done<Value> step(const RequestPtr& request, std::function<void(Value)> next);
 
+  static RequestPtr take_of(Want want, bool waits, Executor executor, Answer done);
   void submit(const RequestPtr& request, std::optional<Deadline> deadline);
   void answer(const RequestPtr& request, Fault fault, const char* why);
   // The caller waits no longer: its deadline passed, or it was interrupted.

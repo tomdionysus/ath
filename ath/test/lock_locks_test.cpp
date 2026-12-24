@@ -166,6 +166,48 @@ TEST_F(LocksTest, AnInterruptedWaiterHoldsNothing) {
   EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
 }
 
+TEST_F(LocksTest, ABoundedWaitIsGrantedWhenTheLockIsGivenUp) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock_by(b.want(1, Mode::write), 5s, world.io.get_executor(), b.into(first_answer));
+  world.pass(4s);
+  EXPECT_FALSE(first_answer);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ABoundedWaitEndsAtItsDeadlineHoldingNothing) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock_by(b.want(1, Mode::write), 5s, world.io.get_executor(), b.into(first_answer));
+  world.pass(6s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.pass(10s);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, ABoundedWaitWhoseHeadNeverCoversTheFenceGivesTheLockBack) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  b.locks.lock_by(b.want(1, Mode::write), 5s, world.io.get_executor(), b.into(first_answer));
+  world.pass(4s);
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  world.pass(2s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, ABoundedWaitWithoutAMajorityTimesOut) {
+  b.registers.cut_off = true;
+  b.locks.lock_by(b.want(1, Mode::write), 5s, world.io.get_executor(), b.into(first_answer));
+  world.pass(4s);
+  EXPECT_FALSE(first_answer);
+  world.pass(2s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+}
+
 TEST_F(LocksTest, AHolderMayUnlockWhileItWaitsForAnotherLock) {
   ASSERT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
   ASSERT_EQ(b.try_lock(1, Mode::write, 20, 29), Fault::none);

@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## Exclusive creates across the cluster (M.15, decision 76, 2026-12-24)
+
+Steps c to e. `Locks::lock_by` waits for a lock to a deadline. `fs::Filesystem::make` and `rename` take `Decided`: by the
+cluster, they lock the name, make the change, confirm the lock, answer, and give the lock up. The mount's option
+`cluster_exclusive`, off by default, asks for it on `O_EXCL` and `RENAME_NOREPLACE` only. No running mount uses it yet:
+the root wires it (step 3). Green on neptune, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 568 of 568 (21
+more than the last gate): four on the locks, twelve on the filesystem, four on the mount, one on the fence.
+
+- The first run hung in `HeadFenceTest`, a fault of the test. It read a node's clock with `Space::local()`, which on a
+  node with no commit yet asks the peers, on the one thread that steps the simulated world. It now reads the heads the
+  node holds. `AMajorityPublishesWhatTheThirdNodeNeverHeard` forces the case: it hung before the mend and passes after.
+- The code was written before its tests ran. A mutant run was begun and stopped on Tom's word: mutants are banned.
+
 ## Locks on names, and confirm (M.15, decision 76, 2026-12-24)
 
 Step b. A lock register is for a `lock::Place`: a file, or a name in a directory, with a stored name of its own.

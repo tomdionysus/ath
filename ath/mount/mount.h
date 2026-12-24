@@ -68,6 +68,9 @@ struct Options {
   size_t in_flight = 1024;
   // Requests waiting for a lock at once.
   size_t lock_waits = 4096;
+  // M.15: O_EXCL and RENAME_NOREPLACE are decided by the cluster, under a lock on the name, and not by
+  // this node alone. Each then takes several round trips, and EIO when no majority answers by the deadline.
+  bool cluster_exclusive = false;
 };
 
 // Calls `reachable` once, from any thread, when the cluster can next be reached; the mount asks again

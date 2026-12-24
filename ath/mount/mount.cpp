@@ -447,10 +447,11 @@ void Mount::rmdir(meta::Ino parent, std::string name, meta::Caller caller, Reply
 void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  const fs::Decided decided = _options.cluster_exclusive && flag == meta::RenameFlag::noreplace ? fs::Decided::by_cluster : fs::Decided::here;
   attempt<Nothing>(
       std::move(request),
-      [this, parent, name, new_parent, new_name, flag, caller](Deadline deadline, Executor executor, auto done) {
-        _filesystem.rename(known_ref(parent), name, known_ref(new_parent), new_name, flag, caller, deadline, executor, std::move(done));
+      [this, parent, name, new_parent, new_name, flag, caller, decided](Deadline deadline, Executor executor, auto done) {
+        _filesystem.rename(known_ref(parent), name, known_ref(new_parent), new_name, flag, caller, deadline, executor, std::move(done), decided);
       },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
@@ -474,10 +475,11 @@ void Mount::create(meta::Ino parent, std::string name, uint32_t mode, int flags,
   if (!request) return;
   const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}};
   const fs::OpenFlags how = open_flags(flags);
+  const fs::Decided decided = _options.cluster_exclusive && (flags & O_EXCL) != 0 ? fs::Decided::by_cluster : fs::Decided::here;
   attempt<meta::Attr>(
       std::move(request),
-      [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
-        _filesystem.make(known_ref(parent), name, node, caller, deadline, executor, std::move(done));
+      [this, parent, name, node, caller, decided](Deadline deadline, Executor executor, auto done) {
+        _filesystem.make(known_ref(parent), name, node, caller, deadline, executor, std::move(done), decided);
       },
       [this, how, caller](const PendingPtr& pending, meta::Attr attr) {
         attempt<fs::Handle>(

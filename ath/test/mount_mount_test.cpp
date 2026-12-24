@@ -529,6 +529,54 @@ class MountLockTest : public MountTest {
   meta::InodeRef file;
 };
 
+mount::Options exclusive_by_cluster() {
+  mount::Options options;
+  options.cluster_exclusive = true;
+  return options;
+}
+
+// A mount set to have the cluster decide O_EXCL and RENAME_NOREPLACE.
+class MountExclusiveTest : public MountTest {
+ protected:
+  MountExclusiveTest() : MountTest(exclusive_by_cluster()) {}
+};
+
+TEST_F(MountExclusiveTest, OnlyAnExclusiveCreateAsksTheCluster) {  // M.15
+  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT, alice, r); })->kind, Kind::create);
+  made("d", meta::Type::directory);
+  EXPECT_EQ(held.registers.changes, 0);
+  const auto exclusive = ask([&](auto r) { mount.create(root_ino, "g", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, r); });
+  EXPECT_EQ(exclusive->kind, Kind::create);
+  EXPECT_GT(held.registers.changes, 0);
+}
+
+TEST_F(MountExclusiveTest, OnlyARenameThatDoesNotReplaceAsksTheCluster) {  // M.15
+  made("f");
+  EXPECT_EQ(ask([&](auto r) { mount.rename(root_ino, "f", root_ino, "g", meta::RenameFlag::none, alice, r); })->errnum, 0);
+  EXPECT_EQ(held.registers.changes, 0);
+  EXPECT_EQ(ask([&](auto r) { mount.rename(root_ino, "g", root_ino, "h", meta::RenameFlag::noreplace, alice, r); })->errnum, 0);
+  EXPECT_GT(held.registers.changes, 0);
+}
+
+TEST_F(MountExclusiveTest, WithoutAMajorityAnExclusiveCreateAnswersEioAndIsNotTriedAgain) {  // M.15
+  held.registers.cut_off = true;
+  auto reply = std::make_shared<ReplyFake>();
+  mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, reply);
+  tasks.pass(std::chrono::seconds(29));
+  EXPECT_EQ(reply->answers, 0);
+  tasks.pass(std::chrono::seconds(2));
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EIO);
+  EXPECT_EQ(mount.waiting(), 0u);
+  EXPECT_EQ(ask([&](auto r) { mount.lookup(root_ino, "f", r); })->errnum, ENOENT);
+}
+
+TEST_F(MountTest, AMountNotSetToDecidesExclusiveCreatesAlone) {  // M.15
+  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, r); })->kind, Kind::create);
+  EXPECT_EQ(ask([&](auto r) { mount.rename(root_ino, "f", root_ino, "g", meta::RenameFlag::noreplace, alice, r); })->errnum, 0);
+  EXPECT_EQ(held.registers.changes, 0);
+}
+
 class MountLockBoundTest : public MountLockTest {
  protected:
   MountLockBoundTest() : MountLockTest(one_at_a_time()) {}

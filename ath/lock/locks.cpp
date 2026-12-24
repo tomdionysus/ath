@@ -126,28 +126,32 @@ Done<Value> Locks::step(const RequestPtr& request, std::function<void(Value)> ne
 
 // The calls.
 
-void Locks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
+Locks::RequestPtr Locks::take_of(Want want, bool waits, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
-  request->place = want.place;
+  request->place = std::move(want.place);
   request->holder = want.holder;
   request->pid = want.pid;
   request->range = want.range;
+  request->waits = waits;
   request->executor = std::move(executor);
   request->done = std::move(done);
+  return request;
+}
+
+void Locks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
+  auto request = take_of(std::move(want), false, std::move(executor), std::move(done));
+  on_strand([this, request, deadline] { submit(request, deadline); });
+}
+
+void Locks::lock_by(Want want, Deadline deadline, Executor executor, Answer done) {
+  auto request = take_of(std::move(want), true, std::move(executor), std::move(done));
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
 Locks::Ticket Locks::lock(Want want, Executor executor, Answer done) {
-  auto request = std::make_shared<Request>();
-  request->place = want.place;
-  request->holder = want.holder;
-  request->pid = want.pid;
-  request->range = want.range;
-  request->waits = true;
+  auto request = take_of(std::move(want), true, std::move(executor), std::move(done));
   const Ticket ticket = _next_ticket.fetch_add(1);
   request->ticket = ticket;
-  request->executor = std::move(executor);
-  request->done = std::move(done);
   on_strand([this, request] {
     _tickets.emplace(request->ticket, request);
     submit(request, std::nullopt);
@@ -335,7 +339,7 @@ void Locks::submit(const RequestPtr& request, std::optional<Deadline> deadline) 
     request->due = _time.now() + *deadline;
     later(*deadline, [this, request] {
       const bool takes = request->act == Request::Act::take;
-      give_up(request, takes ? Fault::conflict : Fault::timed_out, takes ? "not granted in time" : "not given up yet");
+      give_up(request, takes && !request->waits ? Fault::conflict : Fault::timed_out, takes ? "not granted in time" : "not given up yet");
     });
   }
   Mine& mine = _files[request->place].holders[request->holder];
