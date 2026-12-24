@@ -78,8 +78,13 @@ Next, in order:
      neptune, with `claim-board wait` in the background. Then, claimed:
      `ssh root@<neptune> sh /home/tom/ath/next/next-build.sh` (the original is `build/next-build.sh`) builds both
      upstreams from `/home/tom/ath/next` into its `prefix`, then Ath's `release` from `next/ath`, and writes `build.log`
-     and `build.exit`. rsync Ath's tree to `next/ath` first if it changed. Mend the five breaks named below and what
-     else shows, get the suite green once, release the cores; then 7b's `PrefixClaim` adapter, its forced test red first.
+     and `build.exit`. rsync Ath's tree to `next/ath` first if it changed (without `build`, `.git`, `.basemind`).
+     The known breaks are mended ahead of the build, uncompiled and uncommitted, formatted and already on neptune: the
+     null sinks, the root's `StandardSuite`, and the store's key (decision 79). `node::storage_key` is a stub that
+     returns nothing, on purpose: `NodeSettings.TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused` must be
+     seen red in that first build, and only then is it written (refuse a node without a key as a ConfigError, else
+     `StorageKey(node.key->derive(storage_key_label_v2, 32))`). Mend what else shows, get the suite green once, release
+     the cores, commit; then 7b's `PrefixClaim` adapter, its forced test red first.
      F goes first with C, before locks are served (the coordinator, 2026-12-24); its mend needs keep-both on Dagda's develop.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
@@ -89,6 +94,8 @@ It merges to Ath's develop only after the upstream tag; nothing is packaged, rel
 pin; an integration fault goes to the upstream session and the coordinator at once.
 
 Who waits on what, in order:
+- Dagda's answer (asked 2026-12-24): whether a cluster founded on 0.9.0 may start on the v2 storage key, and whether the
+  v20 cut takes a store already under it (decision 79). It holds up no building, only a deploy.
 0. Dagda's DurableStore v2 is merged to Dagda develop (991539310, header `dagda/agree/durable_store.h`), not
    yet released: it reaches Ath with Dagda 0.9.0 on Dannan 0.15.0, then 0.10.0 on Dannan 0.16.0 (coordinator,
    2026-12-23). Decision 67 holds until 0.10.0.
@@ -100,12 +107,7 @@ Who waits on what, in order:
    post-quantum stages 2 to 4 become Dagda 0.10.0, a second one-way move after it. Dagda sends its keeps-a-second
    bench (one space and eight); the coordinator says when 0.9.0 lands. Both pins move
    together, never Dannan alone while Dagda 0.8.x is linked. The first release takes them (decision 58); the piece
-   hash moves to Dannan's `crypto::Hash` then. A syntax-only probe of 0.15.0's API against Ath
-   (`build/probe15.sh`, run 2026-12-13 against the 0.15.0 tag) found five breaks in Ath's own code, the rest being
-   in Dagda 0.8.5's headers: `status::null_sink` is gone for `status::NullSink` (three test files); the settings'
-   cluster key is now an optional (`ath/node/settings.cpp`); `ProgramSpec` hands the root a `crypto::Suite&`
-   (`tools/athd.cpp`); `net::CallHandle` has no default constructor (`merged_nodes_test.cpp`); `dannan::Node`'s
-   constructor changed (`adapters_object_piece_store_test.cpp`). More may show once Dagda's headers compile.
+   hash moves to Dannan's `crypto::Hash` then.
    The 0.9.0 tag is held (Tom's ruling, relayed by the coordinator, 2026-12-23) until Dagda keeps both sides of a
    register write when a split heals: about one stage longer, no date. Ath has no register space, so only the tag
    moves; the coordinator says when it lands.
@@ -817,3 +819,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - A node joined during a split can still give both sides a majority of members; Dannan states this limit. Ath rests
       on the lock register's own majority there, and a guard test holds it
       (`TODO/2026-12-24-fence-majority-tests.md`).
+79. The store's key is derived from the version 2 cluster key, under Dagda's `storage_key_label_v2` (2026-12-24, Ath's
+    choice, subject to Dagda's answer). Dagda 0.9.0 takes the key from the root (`NodeOptions::key` and `derive_v1` are
+    gone) and names the version 1 key, HKDF-SHA256, so that old data opens. Reason: Ath has no old data, and its
+    cryptography is SHA-384 throughout. `node::storage_key` is the one place that says so; `store_options` carries no key.
