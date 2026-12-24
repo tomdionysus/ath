@@ -31,25 +31,35 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
+     Fencing locks are at the design: nothing is written. What was read, 2026-12-24, in the pinned 0.14.2 / 0.8.5
+     headers, is that nothing is missing upstream:
+     - The lock register: `dannan::agree::Registers` (`agree/registers.h`): `change` with a pure function that may
+       decline, a strict `read`, `forget`, each with a deadline; a minority side is refused. An unknown outcome is
+       asked again under an `OperationId` kept in the value's `AppliedWindow` (`agree/operations.h`). A waiter is
+       woken by `ServeOptions::on_committed`, not by polling.
+     - Release's half of the fence: flush the file, then `dagda::heads::Space::confirm_majority()` (throws
+       `CommitNotReplicated` when a majority do not hold the head); the head's clock (`HeadClock`, `encode_clock`)
+       goes in the register.
+     - Acquire's half: wait on `Space::watch` until this node's own head covers that clock (`clock_covers`).
+     To settle in the rules, before code: how long a lease runs and how it is renewed; the order when a holder's lease
+     lapses (P.5's `EIO`, decision 18, must hold on the old holder before another is granted); what a lapsed holder's
+     missing clock means for the next one; what the acquirer waits for of the pieces, which `confirm_majority` does
+     not cover (M.4 publishes them to quorum first). Then, each red first: the range table as plain code (P.3; its
+     bytes a parser with a fuzz target), the register and head ports with fakes, the lock service, FUSE's getlk, setlk,
+     flock and interrupt in `ath/mount` and `ath/adapters/fuse_session`. LLMS.yaml says locks are local today: change
+     it when they are not.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
-     `workflow_run`, which Ath does not use). CI green, squash onto develop, report to the coordinator.
+     `workflow_run`, which Ath does not use). Everything else comes by `find_package` from the system, which is hands
+     off, and Dannan and Dagda stay at their planned pins. Audited before and after, CVEs fixed recorded; `release` on
+     a claimed node, CI green, squash onto develop, report to the coordinator.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
 is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter, which may start without the coordinator's word.
 It merges to Ath's develop only after the upstream tag; nothing is packaged, released or deployed on an untagged
 pin; an integration fault goes to the upstream session and the coordinator at once.
-
-Next, in order: at low priority, in the gaps, the dependency refresh (Tom's order, 2026-12-23,
-scoped by the coordinator): Ath's own third-party pins to their latest releases, audited before and after with
-the CVEs fixed recorded, on a feature branch with `release` on a claimed node and CI green, reported to the
-coordinator. Ath vendors nothing and fetches nothing: its dependencies come by `find_package` from the system
-(the build nodes' apt, which is hands off), so the only pin is CI's `actions/checkout@v5`
-(the latest is v7.0.1); Dannan and Dagda stay
-at their planned pins. After the append merge: fencing locks (M.16) and
-cluster-wide O_EXCL (M.15). LLMS.yaml is brought current with each (coordinator, 2026-12-13).
 
 Who waits on what, in order:
 0. Dagda's DurableStore v2 is merged to Dagda develop (991539310, header `dagda/agree/durable_store.h`), not
