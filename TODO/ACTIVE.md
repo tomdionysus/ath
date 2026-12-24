@@ -51,6 +51,15 @@ Next, in order:
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
      settings, and refuses it until the locks' registers are served (Dagda's DurableStore). Name registers are
      collected with the files'.
+  Five-point audit (Tom's order, relayed by the coordinator, 2026-12-24: any number of nodes, nodes come and go, each
+     adds redundancy and capacity, no node and no permanent role special). Sent to the coordinator the same day, who
+     sequences the fixes with Tom: no code for them until then. The gaps: (A) two nodes, one down: data writes want a
+     majority of the replication set, so they are expected to fail (not tested); (B) no locks across four or more nodes
+     before Dagda 0.9.0 (decision 75); (C) a joiner is read-only without 7b's `PrefixClaim`; (D) no retire or drain of
+     a node; (E) `Policy::every_node()` keeps all metadata on every node, and Dagda refuses `Policy::replicas` until it
+     has holders; (F) `HeadFence` takes a fixed majority, unsafe if the cluster grows: it must read the agreed members.
+     Also: `volume.founders` and `volume.founded` are required of joiners, and `storage.data.path` of every node, so
+     there is no mount-only node. Proposed: 0.1.0 serves no lock across nodes until F is closed.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
