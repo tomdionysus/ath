@@ -21,8 +21,8 @@ add_library(ath STATIC
   data/extent_map.cpp
   fs/filesystem.cpp
   fs/write_buffer.cpp
-  lock/locks.cpp
   lock/register_form.cpp
+  lock/register_locks.cpp
   lock/table.cpp
   merged/claim_form.cpp
   merged/edit.cpp

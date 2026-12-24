@@ -5,8 +5,8 @@
 // Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
 //
 
-// A mount's locks (ath/lock/locks.h), against P.1 to P.5, M.16 and decision 73, with two mounts on one
-// cluster's registers and time moved by the test:
+// A mount's locks in the registers (ath/lock/register_locks.h), against P.1 to P.5, M.16 and decisions 73
+// and 84, with two mounts on one cluster's registers and time moved by the test:
 // - a lock excludes across mounts, a non-blocking request answers conflict, a blocking one waits until
 //   granted or interrupted, and an interrupted one holds nothing;
 // - a write lock given up publishes the head first and raises the fence; a read lock publishes nothing;
@@ -17,6 +17,8 @@
 // - a lease is renewed while a lock is held; one not renewed for the period and the margin is ended by
 //   a waiter, never sooner, and never while it moves; an ended one's locks do not refuse anyone;
 // - a holder whose lease is in doubt waits, goes on when it is renewed, and is lost when it ended;
+// - a client's lease lives as long as the client asks, for a period from its last asking, whatever of its
+//   requests still waits on the node; and it is told when a holder's locks were lost;
 // - an unlock no majority took is made once one can; a change whose answer was lost is settled.
 
 #include <gtest/gtest.h>
@@ -29,7 +31,7 @@
 #include <optional>
 #include <utility>
 
-#include "ath/lock/locks.h"
+#include "ath/lock/register_locks.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "ath/test/fakes/lock_fakes.h"
 
@@ -66,7 +68,7 @@ struct World {
 struct Mount {
   using Answer = Locks::Answer;
 
-  Mount(World& in, uint8_t tag)
+  Mount(World& in, uint8_t tag, Renewal renewal = Renewal::by_timer)
       : world(in),
         registers(in.cluster),
         locks(
@@ -77,7 +79,7 @@ struct Mount {
               id[1] = ++drawn;
               return id;
             },
-            in.io.get_executor(), Timing{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
+            in.io.get_executor(), Timing{}, renewal, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   Want want(uint64_t holder, Mode mode, uint64_t first = 0, uint64_t last = whole) const {
     return {file, {Kind::record, holder}, static_cast<uint32_t>(holder * 10), {first, last, mode}};
@@ -117,7 +119,7 @@ struct Mount {
   test::RegistersFake registers;
   test::FenceFake fence;
   uint8_t drawn = 0;
-  Locks locks;
+  RegisterLocks locks;
 };
 
 class LocksTest : public ::testing::Test {
@@ -576,6 +578,158 @@ TEST_F(LocksTest, StoppingGivesUpEveryLockAndTheLease) {
   EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
   EXPECT_EQ(world.cluster.leases(), 0u);
   EXPECT_EQ(a.try_lock(1, Mode::write), Fault::cancelled);
+}
+
+// A client's session: its lease is renewed when it asks.
+class ClientLeaseTest : public LocksTest {
+ protected:
+  std::optional<Fault> keep(Deadline deadline = 5s) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    client.locks.keep(deadline, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  // Whether the lock of `holder` stands now, without waiting for it to.
+  std::optional<Fault> stands(uint64_t holder) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    client.locks.stands(file, {Kind::record, holder}, 1ms, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.pass(1ms);
+    return *got;
+  }
+
+  std::optional<Fault> kept;
+  Mount client{world, 3, Renewal::when_asked};
+};
+
+TEST_F(ClientLeaseTest, ALeaseAskedForInTimeKeepsItsLocks) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  for (int asked = 0; asked < 6; ++asked) {
+    world.pass(20s);
+    ASSERT_EQ(keep(), Fault::none);
+  }
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(stands(1), Fault::none);
+}
+
+TEST_F(ClientLeaseTest, ALeaseNoLongerAskedForEndsThoughItsNodeRuns) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.pass(32900ms);
+  EXPECT_FALSE(first_answer);
+  world.pass(5s);
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(keep(), Fault::failed);
+}
+
+TEST_F(ClientLeaseTest, AWaitingRequestDoesNotKeepTheLeaseOfAClientThatHasGone) {
+  ASSERT_EQ(client.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(b.try_lock(1, Mode::write, 20, 29), Fault::none);
+  client.locks.lock(client.want(2, Mode::write, 20, 29), world.io.get_executor(), client.into(second_answer));
+  b.locks.lock(b.want(2, Mode::write, 0, 9), world.io.get_executor(), b.into(first_answer));
+  world.pass(40s);
+  EXPECT_FALSE(second_answer);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(ClientLeaseTest, ALeaseIsGoodFromTheAskingAndNotFromTheRenewal) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  client.registers.cut_off = true;
+  world.pass(10s);
+  client.locks.keep(60s, world.io.get_executor(), client.into(kept));
+  world.pass(15s);
+  EXPECT_FALSE(kept);
+  client.registers.cut_off = false;
+  world.pass(5s);
+  EXPECT_EQ(kept, Fault::none);
+  world.pass(9s);
+  EXPECT_EQ(stands(1), Fault::none);
+  // The period from the asking is over; from the renewal it would run for 15 s more.
+  world.pass(2s);
+  EXPECT_EQ(stands(1), Fault::timed_out);
+  EXPECT_EQ(keep(), Fault::none);
+  EXPECT_EQ(stands(1), Fault::none);
+}
+
+TEST_F(ClientLeaseTest, AskingForALockKeepsTheOthersFromThen) {
+  ASSERT_EQ(client.try_lock(1, Mode::write, 0, 9), Fault::none);
+  b.locks.lock(b.want(1, Mode::write, 0, 9), world.io.get_executor(), b.into(first_answer));
+  world.pass(15s);
+  ASSERT_EQ(client.try_lock(2, Mode::write, 200, 209), Fault::none);
+  world.pass(29s);
+  EXPECT_FALSE(first_answer);
+}
+
+TEST_F(ClientLeaseTest, AnAskingDuringARenewalIsAnsweredByOneOfItsOwn) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  const int before = client.registers.lease_changes;
+  client.locks.keep(5s, world.io.get_executor(), client.into(first_answer));
+  // The renewal is made, and its answer still on its way.
+  world.io.restart();
+  world.io.poll_one();
+  ASSERT_EQ(client.registers.lease_changes, before + 1);
+  world.time.advance(4s);
+  client.locks.keep(5s, world.io.get_executor(), client.into(second_answer));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(second_answer, Fault::none);
+  EXPECT_EQ(client.registers.lease_changes, before + 2);
+  world.pass(28s);
+  EXPECT_EQ(stands(1), Fault::none);
+}
+
+TEST_F(ClientLeaseTest, AskingWithNothingHeldTakesNoLease) {
+  EXPECT_EQ(keep(), Fault::none);
+  EXPECT_EQ(world.cluster.leases(), 0u);
+}
+
+TEST_F(ClientLeaseTest, ALeaseWithNothingLeftToKeepIsEnded) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  world.pass(15s);
+  ASSERT_EQ(client.unlock(1), Fault::none);
+  world.pass(15s);
+  EXPECT_EQ(world.cluster.leases(), 0u);
+}
+
+TEST_F(ClientLeaseTest, AskingWithNoMajorityTimesOut) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  client.registers.cut_off = true;
+  client.locks.keep(5s, world.io.get_executor(), client.into(kept));
+  world.pass(4s);
+  EXPECT_FALSE(kept);
+  world.pass(2s);
+  EXPECT_EQ(kept, Fault::timed_out);
+}
+
+TEST_F(ClientLeaseTest, EveryAskingTellsOfALostHolderUntilItIsForgotten) {
+  ASSERT_EQ(client.try_lock(1, Mode::write, 0, 9), Fault::none);
+  LeaseId id{};
+  id[0] = 3;
+  id[1] = 1;
+  ASSERT_TRUE(world.cluster.lease(id));
+  world.cluster.put_lease(id, std::nullopt);
+  EXPECT_EQ(keep(), Fault::failed);
+  // Another holder's lock is under a new lease, and the first is still lost.
+  ASSERT_EQ(client.try_lock(2, Mode::write, 20, 29), Fault::none);
+  EXPECT_EQ(keep(), Fault::failed);
+  EXPECT_EQ(stands(1), Fault::failed);
+  EXPECT_EQ(stands(2), Fault::none);
+  client.locks.forget(file, {Kind::record, 1}, 5s, world.io.get_executor(), client.into(first_answer));
+  world.drain();
+  ASSERT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(keep(), Fault::none);
+}
+
+TEST_F(ClientLeaseTest, StoppingAnswersAnAskingStillWaiting) {
+  ASSERT_EQ(client.try_lock(1, Mode::write), Fault::none);
+  client.registers.cut_off = true;
+  client.locks.keep(60s, world.io.get_executor(), client.into(kept));
+  world.drain();
+  ASSERT_FALSE(kept);
+  client.locks.stop(5s, world.io.get_executor(), client.into(first_answer));
+  world.drain();
+  EXPECT_EQ(kept, Fault::cancelled);
+  EXPECT_EQ(keep(), Fault::cancelled);
 }
 
 }  // namespace

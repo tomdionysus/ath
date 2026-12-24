@@ -5,7 +5,7 @@
 // Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
 //
 
-#include "ath/lock/locks.h"
+#include "ath/lock/register_locks.h"
 
 #include <algorithm>
 #include <boost/asio/post.hpp>
@@ -46,7 +46,7 @@ bool holds_write(const Ranges& ranges) {
 
 }  // namespace
 
-struct Locks::Request {
+struct RegisterLocks::Request {
   enum class Act : uint8_t { take, give, forget, record };
 
   Act act = Act::take;
@@ -80,15 +80,22 @@ struct Locks::Request {
   std::optional<std::pair<Owner, Ranges>> confirms;
 };
 
-struct Locks::Standing {
+struct RegisterLocks::Standing {
   Place place;
   Holder holder;
   Executor executor;
   Answer done;
 };
 
-Locks::Locks(Registers& registers, Fence& fence, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw, Executor strand,
-             Timing timing, dannan::status::ScopedLogger log)
+struct RegisterLocks::Keeping {
+  Due asked;
+  Executor executor;
+  // Empty once answered.
+  Answer done;
+};
+
+RegisterLocks::RegisterLocks(Registers& registers, Fence& fence, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw,
+                             Executor strand, Timing timing, Renewal renewal, dannan::status::ScopedLogger log)
     : _registers(registers),
       _fence(fence),
       _time(time),
@@ -96,19 +103,20 @@ Locks::Locks(Registers& registers, Fence& fence, const dannan::contract::TimeSou
       _draw(std::move(draw)),
       _strand(std::move(strand)),
       _timing(timing),
+      _renewal(renewal),
       _log(std::move(log)) {
   _watch = _registers.watch(_strand, [this, alive = std::weak_ptr<int>(_alive)](const Place& place) {
     if (alive.lock()) changed(place);
   });
 }
 
-void Locks::on_strand(std::function<void()> task) {
+void RegisterLocks::on_strand(std::function<void()> task) {
   boost::asio::post(_strand, [alive = std::weak_ptr<int>(_alive), task = std::move(task)] {
     if (alive.lock()) task();
   });
 }
 
-void Locks::later(std::chrono::milliseconds after, std::function<void()> task) {
+void RegisterLocks::later(std::chrono::milliseconds after, std::function<void()> task) {
   _schedule(after, [strand = _strand, alive = std::weak_ptr<int>(_alive), task = std::move(task)] {
     boost::asio::post(strand, [alive, task] {
       if (alive.lock()) task();
@@ -117,7 +125,7 @@ void Locks::later(std::chrono::milliseconds after, std::function<void()> task) {
 }
 
 template <typename Value>
-Done<Value> Locks::step(const RequestPtr& request, std::function<void(Value)> next) {
+Done<Value> RegisterLocks::step(const RequestPtr& request, std::function<void(Value)> next) {
   const uint64_t at = ++request->step;
   return [alive = std::weak_ptr<int>(_alive), request, at, next = std::move(next)](Value value) {
     if (alive.lock() && request->step == at) next(std::move(value));
@@ -126,7 +134,7 @@ Done<Value> Locks::step(const RequestPtr& request, std::function<void(Value)> ne
 
 // The calls.
 
-Locks::RequestPtr Locks::take_of(Want want, bool waits, Executor executor, Answer done) {
+RegisterLocks::RequestPtr RegisterLocks::take_of(Want want, bool waits, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->place = std::move(want.place);
   request->holder = want.holder;
@@ -138,17 +146,17 @@ Locks::RequestPtr Locks::take_of(Want want, bool waits, Executor executor, Answe
   return request;
 }
 
-void Locks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
   auto request = take_of(std::move(want), false, std::move(executor), std::move(done));
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
-void Locks::lock_by(Want want, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::lock_by(Want want, Deadline deadline, Executor executor, Answer done) {
   auto request = take_of(std::move(want), true, std::move(executor), std::move(done));
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
-Locks::Ticket Locks::lock(Want want, Executor executor, Answer done) {
+RegisterLocks::Ticket RegisterLocks::lock(Want want, Executor executor, Answer done) {
   auto request = take_of(std::move(want), true, std::move(executor), std::move(done));
   const Ticket ticket = _next_ticket.fetch_add(1);
   request->ticket = ticket;
@@ -159,7 +167,7 @@ Locks::Ticket Locks::lock(Want want, Executor executor, Answer done) {
   return ticket;
 }
 
-void Locks::interrupt(Ticket ticket) {
+void RegisterLocks::interrupt(Ticket ticket) {
   on_strand([this, ticket] {
     const auto found = _tickets.find(ticket);
     if (found == _tickets.end()) return;
@@ -168,7 +176,7 @@ void Locks::interrupt(Ticket ticket) {
   });
 }
 
-void Locks::unlock(Place place, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::unlock(Place place, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::give;
   request->place = std::move(place);
@@ -179,7 +187,7 @@ void Locks::unlock(Place place, Holder holder, uint64_t first, uint64_t last, De
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
-void Locks::forget(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::forget(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::forget;
   request->place = std::move(place);
@@ -189,7 +197,7 @@ void Locks::forget(Place place, Holder holder, Deadline deadline, Executor execu
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
-void Locks::record(meta::InodeRef file, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::record(meta::InodeRef file, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::record;
   request->place = file;
@@ -207,7 +215,7 @@ void Locks::record(meta::InodeRef file, Deadline deadline, Executor executor, An
   });
 }
 
-void Locks::confirm(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::confirm(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::record;
   request->place = std::move(place);
@@ -228,7 +236,7 @@ void Locks::confirm(Place place, Holder holder, Deadline deadline, Executor exec
   });
 }
 
-void Locks::stands(meta::InodeRef file, Holder holder, Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::stands(meta::InodeRef file, Holder holder, Deadline deadline, Executor executor, Answer done) {
   auto standing = std::make_shared<Standing>(Standing{file, holder, std::move(executor), std::move(done)});
   on_strand([this, standing, deadline] {
     const auto found = _files.find(standing->place);
@@ -248,19 +256,57 @@ void Locks::stands(meta::InodeRef file, Holder holder, Deadline deadline, Execut
   });
 }
 
-void Locks::stood(const std::shared_ptr<Standing>& standing, Fault fault, const char* why) {
+void RegisterLocks::keep(Deadline deadline, Executor executor, Answer done) {
+  auto keeping = std::make_shared<Keeping>(Keeping{_time.now(), std::move(executor), std::move(done)});
+  on_strand([this, keeping, deadline] {
+    if (_stopped) return kept(keeping, Fault::cancelled, "the mount's locks have stopped");
+    _asked = std::max(_asked, keeping->asked);
+    // A request may be waiting for a lease that only this asking lets it take.
+    const bool wanted = _lease || !_awaiting_lease.empty();
+    if (wanted) renew();
+    if (any_lost()) return kept(keeping, Fault::failed, "a holder's locks were lost");
+    if (!wanted) return kept(keeping, Fault::none, "");
+    _keeping.push_back(keeping);
+    later(deadline, [this, keeping] {
+      std::erase(_keeping, keeping);
+      kept(keeping, Fault::timed_out, "the lease is in doubt");
+    });
+  });
+}
+
+void RegisterLocks::kept(const std::shared_ptr<Keeping>& keeping, Fault fault, const char* why) {
+  if (!keeping->done) return;
+  answer_now<Outcome<>>(keeping->executor, std::exchange(keeping->done, nullptr), fault == Fault::none ? Outcome<>::success() : Outcome<>::failure(fault, why));
+}
+
+void RegisterLocks::kept_from(Due asked) {
+  const bool gone = any_lost();
+  std::erase_if(_keeping, [&](const auto& keeping) {
+    if (keeping->asked > asked) return false;
+    kept(keeping, gone ? Fault::failed : Fault::none, "a holder's locks were lost");
+    return true;
+  });
+}
+
+bool RegisterLocks::any_lost() const {
+  return std::any_of(_files.begin(), _files.end(), [](const auto& file) {
+    return std::any_of(file.second.holders.begin(), file.second.holders.end(), [](const auto& entry) { return entry.second.lost; });
+  });
+}
+
+void RegisterLocks::stood(const std::shared_ptr<Standing>& standing, Fault fault, const char* why) {
   if (!standing->done) return;
   answer_now<Outcome<>>(standing->executor, std::exchange(standing->done, nullptr),
                         fault == Fault::none ? Outcome<>::success() : Outcome<>::failure(fault, why));
 }
 
-void Locks::test(Want want, Deadline deadline, Executor executor, Done<Outcome<std::optional<Table::Conflict>>> done) {
+void RegisterLocks::test(Want want, Deadline deadline, Executor executor, Done<Outcome<std::optional<Table::Conflict>>> done) {
   on_strand([this, want, due = _time.now() + deadline, executor = std::move(executor), done = std::move(done)]() mutable {
     test_once(want, {}, due, std::move(executor), std::move(done));
   });
 }
 
-void Locks::test_once(Want want, std::set<LeaseId> ended, Due due, Executor executor, Done<Outcome<std::optional<Table::Conflict>>> done) {
+void RegisterLocks::test_once(Want want, std::set<LeaseId> ended, Due due, Executor executor, Done<Outcome<std::optional<Table::Conflict>>> done) {
   using Found = Outcome<std::optional<Table::Conflict>>;
   const auto left = std::chrono::duration_cast<Deadline>(due - _time.now());
   if (left <= Deadline::zero()) return answer_now<Found>(executor, std::move(done), Found::failure(Fault::timed_out, "the lock table was not read in time"));
@@ -284,7 +330,7 @@ void Locks::test_once(Want want, std::set<LeaseId> ended, Due due, Executor exec
       });
 }
 
-void Locks::stop(Deadline deadline, Executor executor, Answer done) {
+void RegisterLocks::stop(Deadline deadline, Executor executor, Answer done) {
   on_strand([this, deadline, executor = std::move(executor), done = std::move(done)]() mutable {
     if (_stopped) return answer_now<Outcome<>>(executor, std::move(done), Outcome<>::failure(Fault::cancelled, "the mount's locks have stopped"));
     _stopped = true;
@@ -301,6 +347,7 @@ void Locks::stop(Deadline deadline, Executor executor, Answer done) {
         }
       }
     }
+    for (const auto& keeping : std::exchange(_keeping, {})) kept(keeping, Fault::cancelled, "the mount's locks have stopped");
     for (const RequestPtr& request : takes) give_up(request, Fault::cancelled, "the mount's locks have stopped");
     for (const auto& [place, holder] : holders) {
       auto request = std::make_shared<Request>();
@@ -318,7 +365,7 @@ void Locks::stop(Deadline deadline, Executor executor, Answer done) {
   });
 }
 
-void Locks::check_stopped() {
+void RegisterLocks::check_stopped() {
   if (!_stopped || _ending || !_on_stopped || !idle()) return;
   _ending = true;
   const auto finish = [this](bool ended) {
@@ -333,8 +380,9 @@ void Locks::check_stopped() {
 
 // A request's life.
 
-void Locks::submit(const RequestPtr& request, std::optional<Deadline> deadline) {
+void RegisterLocks::submit(const RequestPtr& request, std::optional<Deadline> deadline) {
   if (_stopped) return answer(request, Fault::cancelled, "the mount's locks have stopped");
+  if (request->act == Request::Act::take) _asked = _time.now();
   if (deadline) {
     request->due = _time.now() + *deadline;
     later(*deadline, [this, request] {
@@ -347,13 +395,13 @@ void Locks::submit(const RequestPtr& request, std::optional<Deadline> deadline) 
   if (mine.queue.size() == 1) run(request);
 }
 
-void Locks::answer(const RequestPtr& request, Fault fault, const char* why) {
+void RegisterLocks::answer(const RequestPtr& request, Fault fault, const char* why) {
   if (request->ticket != 0) _tickets.erase(request->ticket);
   if (!request->done) return;
   answer_now<Outcome<>>(request->executor, std::exchange(request->done, nullptr), fault == Fault::none ? Outcome<>::success() : Outcome<>::failure(fault, why));
 }
 
-void Locks::give_up(const RequestPtr& request, Fault fault, const char* why) {
+void RegisterLocks::give_up(const RequestPtr& request, Fault fault, const char* why) {
   if (!request->done) return;
   answer(request, fault, why);
   // A lock being given up still is.
@@ -377,7 +425,7 @@ void Locks::give_up(const RequestPtr& request, Fault fault, const char* why) {
   if (!request->changing) run(request);
 }
 
-void Locks::run(const RequestPtr& request) {
+void RegisterLocks::run(const RequestPtr& request) {
   ++request->step;
   Mine& mine = _files[request->place].holders[request->holder];
   if (request->act == Request::Act::take) {
@@ -387,7 +435,7 @@ void Locks::run(const RequestPtr& request) {
   }
 }
 
-void Locks::run_take(const RequestPtr& request, Mine& mine) {
+void RegisterLocks::run_take(const RequestPtr& request, Mine& mine) {
   // What was written under a lease that has ended went with it.
   if (request->written && (!_lease || _lease->id != request->under)) request->written = false;
   if (mine.lost) {
@@ -439,13 +487,13 @@ void Locks::run_take(const RequestPtr& request, Mine& mine) {
       }));
 }
 
-void Locks::taken(const RequestPtr& request) {
+void RegisterLocks::taken(const RequestPtr& request) {
   // The change may have been made after the lease ran out: the lock stands only if the lease does.
   if (!good()) return await_lease(request);
   grant(request);
 }
 
-void Locks::grant(const RequestPtr& request) {
+void RegisterLocks::grant(const RequestPtr& request) {
   Mine& mine = _files[request->place].holders[request->holder];
   mine.held = lay(mine.held, request->range.first, request->range.last, request->range.mode);
   mine.pid = request->pid;
@@ -453,7 +501,7 @@ void Locks::grant(const RequestPtr& request) {
   leave(request);
 }
 
-void Locks::conflicted(const RequestPtr& request, const Table& table) {
+void RegisterLocks::conflicted(const RequestPtr& request, const Table& table) {
   if (request->over) return leave(request);
   const auto conflict = table.conflict(owner_of(request->holder), request->range);
   // The change's own answer named none only if an ended lease's locks were all there was.
@@ -472,7 +520,7 @@ void Locks::conflicted(const RequestPtr& request, const Table& table) {
           }));
 }
 
-void Locks::give_back(const RequestPtr& request, bool wait_again) {
+void RegisterLocks::give_back(const RequestPtr& request, bool wait_again) {
   const Mine& mine = _files[request->place].holders[request->holder];
   const Owner owner = owner_of(request->holder);
   const Ranges back = weaker(mine.held, request->range);
@@ -501,7 +549,7 @@ void Locks::give_back(const RequestPtr& request, bool wait_again) {
       }));
 }
 
-void Locks::run_give(const RequestPtr& request, Mine& mine) {
+void RegisterLocks::run_give(const RequestPtr& request, Mine& mine) {
   const bool all = request->act == Request::Act::forget;
   if (all && mine.lost) mine.lost = false;
   const Ranges target = all ? Ranges{} : lay(mine.held, request->range.first, request->range.last, std::nullopt);
@@ -531,7 +579,7 @@ void Locks::run_give(const RequestPtr& request, Mine& mine) {
       }));
 }
 
-void Locks::run_record(const RequestPtr& request) {
+void RegisterLocks::run_record(const RequestPtr& request) {
   if (request->over) return;
   const auto retry = [this, request] { later(_timing.look, [this, request] { run_record(request); }); };
   if (!request->raise) {
@@ -557,7 +605,7 @@ void Locks::run_record(const RequestPtr& request) {
       }));
 }
 
-void Locks::publish(const RequestPtr& request) {
+void RegisterLocks::publish(const RequestPtr& request) {
   _fence.publish(_timing.call, _strand, step<Outcome<HeadClock>>(request, [this, request](Outcome<HeadClock> outcome) {
                    if (!outcome.ok()) return again(request);
                    request->raise = std::move(outcome.value);
@@ -565,14 +613,14 @@ void Locks::publish(const RequestPtr& request) {
                  }));
 }
 
-void Locks::again(const RequestPtr& request) {
+void RegisterLocks::again(const RequestPtr& request) {
   const uint64_t at = ++request->step;
   later(_timing.look, [this, request, at] {
     if (request->step == at) run(request);
   });
 }
 
-void Locks::park(const RequestPtr& request) {
+void RegisterLocks::park(const RequestPtr& request) {
   _files[request->place].waiting.insert(request);
   leave(request);
   // A holder that died changes nothing, so the wait is looked at again without a notice too.
@@ -581,7 +629,7 @@ void Locks::park(const RequestPtr& request) {
   });
 }
 
-void Locks::unpark(const RequestPtr& request) {
+void RegisterLocks::unpark(const RequestPtr& request) {
   File& file = _files[request->place];
   if (file.waiting.erase(request) == 0) return;
   ++request->step;
@@ -591,14 +639,14 @@ void Locks::unpark(const RequestPtr& request) {
   if (mine.queue.size() == 1) run(request);
 }
 
-void Locks::changed(const Place& place) {
+void RegisterLocks::changed(const Place& place) {
   const auto found = _files.find(place);
   if (found == _files.end()) return;
   const std::set<RequestPtr> waiting = found->second.waiting;
   for (const RequestPtr& request : waiting) unpark(request);
 }
 
-void Locks::leave(const RequestPtr& request) {
+void RegisterLocks::leave(const RequestPtr& request) {
   ++request->step;
   Mine& mine = _files[request->place].holders[request->holder];
   std::erase(mine.queue, request);
@@ -613,7 +661,7 @@ void Locks::leave(const RequestPtr& request) {
   check_stopped();
 }
 
-void Locks::tidy(const Place& place) {
+void RegisterLocks::tidy(const Place& place) {
   const auto file = _files.find(place);
   if (file == _files.end()) return;
   std::erase_if(file->second.holders, [](const auto& entry) { return entry.second.held.empty() && entry.second.queue.empty() && !entry.second.lost; });
@@ -622,24 +670,26 @@ void Locks::tidy(const Place& place) {
 
 // The lease.
 
-bool Locks::good() const { return _lease && _lease->good_until && _time.now() < *_lease->good_until; }
+bool RegisterLocks::good() const { return _lease && _lease->good_until && _time.now() < *_lease->good_until; }
 
-bool Locks::idle() const {
+bool RegisterLocks::idle() const {
   return std::all_of(_files.begin(), _files.end(), [](const auto& file) {
     return file.second.waiting.empty() && std::all_of(file.second.holders.begin(), file.second.holders.end(),
                                                       [](const auto& entry) { return entry.second.held.empty() && entry.second.queue.empty(); });
   });
 }
 
-Owner Locks::owner_of(const Holder& holder) const { return {_lease ? _lease->id : LeaseId{}, holder.kind, holder.id}; }
+Owner RegisterLocks::owner_of(const Holder& holder) const { return {_lease ? _lease->id : LeaseId{}, holder.kind, holder.id}; }
 
-void Locks::await_lease(const RequestPtr& request) {
+void RegisterLocks::await_lease(const RequestPtr& request) {
   ++request->step;
   _awaiting_lease.push_back(request);
   renew();
 }
 
-void Locks::renew() {
+void RegisterLocks::renew() {
+  const Due asked = _renewal == Renewal::by_timer ? _time.now() : _asked;
+  if (_time.now() >= asked + _timing.period) return;
   if (!_lease) {
     _lease = Lease{};
     _lease->id = _draw();
@@ -648,7 +698,6 @@ void Locks::renew() {
   _lease->renewing = true;
   const bool begins = !_lease->good_until;
   const uint64_t next = _lease->count + 1;
-  const Due asked = _time.now();
   _registers.change_lease(
       _lease->id,
       [begins, next](const LeaseCount& now) -> std::optional<LeaseCount> {
@@ -671,20 +720,26 @@ void Locks::renew() {
         _lease->count = next;
         _lease->good_until = asked + _timing.period;
         renew_later();
+        // One that took longer than the asking had left leaves every waiter waiting.
+        if (!good()) return renew();
+        kept_from(asked);
         settled();
+        if (_lease && !_keeping.empty()) renew();
       });
 }
 
-void Locks::renew_later() {
+void RegisterLocks::renew_later() {
   later(_timing.renew, [this, lease = _lease->id, count = _lease->count] {
     if (!_lease || _lease->id != lease || _lease->count != count || _lease->renewing) return;
-    if (!idle()) return renew();
+    // A client that has not asked since the last renewal has nothing to renew it with.
+    const bool asked = _renewal == Renewal::by_timer || *_lease->good_until < _asked + _timing.period;
+    if (!idle()) return asked ? renew() : renew_later();
     _lease.reset();
     end_lease(lease, [](bool) {});
   });
 }
 
-void Locks::settled() {
+void RegisterLocks::settled() {
   for (const auto& standing : std::exchange(_standing, {})) {
     const auto file = _files.find(standing->place);
     const bool gone = file != _files.end() && file->second.holders.count(standing->holder) != 0 && file->second.holders.at(standing->holder).lost;
@@ -699,7 +754,7 @@ void Locks::settled() {
   }
 }
 
-void Locks::lost() {
+void RegisterLocks::lost() {
   _log.warn("this mount's lock lease was ended by another node; the locks it held are lost");
   _lease.reset();
   for (auto& [place, file] : _files) {
@@ -709,10 +764,11 @@ void Locks::lost() {
       mine.lost = true;
     }
   }
+  kept_from(_time.now());
   settled();
 }
 
-void Locks::end_lease(LeaseId lease, std::function<void(bool ended)> done) {
+void RegisterLocks::end_lease(LeaseId lease, std::function<void(bool ended)> done) {
   _registers.change_lease(
       lease,
       [](const LeaseCount& now) -> std::optional<LeaseCount> {
@@ -728,7 +784,7 @@ void Locks::end_lease(LeaseId lease, std::function<void(bool ended)> done) {
       });
 }
 
-void Locks::look_at(const LeaseId& lease, std::function<void(bool ended)> done) {
+void RegisterLocks::look_at(const LeaseId& lease, std::function<void(bool ended)> done) {
   _registers.read_lease(lease, _timing.call, _strand, [this, alive = std::weak_ptr<int>(_alive), lease, done = std::move(done)](Outcome<LeaseCount> read) {
     if (!alive.lock()) return;
     if (!read.ok()) return done(false);

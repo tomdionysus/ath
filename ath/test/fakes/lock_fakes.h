@@ -10,8 +10,8 @@
 // Fakes of the lock ports (ath/lock/ports.h). LockCluster is the registers as the cluster's majority
 // holds them, tables in their stored form so that every change crosses it; RegistersFake is one node's
 // way to them, which a test may cut off, or make lose an answer after the change was made. FenceFake
-// is one node's head clock, moved by the test. MountLocks is a mount's real lock::Locks over them, its
-// timers run by TasksFake.
+// is one node's head clock, moved by the test. MountLocks is a mount's real RegisterLocks over them,
+// its timers run by TasksFake.
 //
 // Single-threaded: a test drives them and its io_context from one thread. Every answer and every
 // notice is posted to the executor given, as the real ones are.
@@ -29,8 +29,8 @@
 #include <utility>
 #include <vector>
 
-#include "ath/lock/locks.h"
 #include "ath/lock/ports.h"
+#include "ath/lock/register_locks.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "dannan/contract/time_source.h"
 #include "dannan/status/log.h"
@@ -255,7 +255,7 @@ struct MountLocks {
         mount(tag),
         registers(in),
         locks(
-            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{},
+            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{}, lock::Renewal::by_timer,
             dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   lock::LeaseId lease_id(uint8_t number) const {
@@ -272,7 +272,7 @@ struct MountLocks {
   RegistersFake registers;
   FenceFake fence;
   uint8_t drawn = 0;
-  lock::Locks locks;
+  lock::RegisterLocks locks;
 };
 
 }  // namespace ath::test
