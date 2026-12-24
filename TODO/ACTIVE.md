@@ -69,15 +69,25 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
-        `COMPLETED.md`). Next 3 (the store node's service), where `lock::Locks` gets an interface. Its repeated
-        write waits on the coordinator: `Ranges::fix` restamps appends it did not write, so a repeat could be lost in
-        silence; Ath proposes that a fixed range keeps the stamp that laid it (a field in the stored form). Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
+        `COMPLETED.md`). Step 3, the store node's service, is in hand, in three parts:
+        - Now, in the working tree, not built or run yet: `lock::Locks` is the interface (`ath/lock/locks.h`) and
+          `RegisterLocks` the class on the registers (`ath/lock/register_locks`). It takes a `Renewal`: `by_timer` for
+          the node's own mount, `when_asked` for a client's session. Under `when_asked` only `keep()` and asking for a
+          lock renew the lease, and it is good for a period from that asking, so a dead client's waiting request
+          cannot keep its locks. Next: `keep()` as a stub, its tests in `lock_locks_test.cpp` seen red, then the code.
+        - The repeated write waits on the coordinator's yes or no: `Ranges::fix` restamps appends it did not write, so a
+          repeat could be lost in silence. Ath proposes that a fixed range keeps the stamp that laid it (a field in the
+          stored form).
+        - Then the service: sessions, request numbers, the capability's checks as a value.
+        Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
+        Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
         Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
      are on neptune in `next/dagda-31dd`. When an upstream moves in it, touch its installed headers: they keep the commit's
      date, older than Ath's objects, and ninja then rebuilds too little (a first run crashed on that).
+     Aonbharr builds against this prefix too, read only: tell that session before changing or removing it.
      A register space founded from 0.9.0 keeps both by default; one founded earlier stays later-write-wins until its
      owner reforms it (Dagda).
   1a. Done (2026-12-24): a joiner is not told the founders (decision 81; `COMPLETED.md`).
