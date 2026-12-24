@@ -355,3 +355,9 @@ P.1 and P.5, and these additions.
   what holds more: equal states stay, differing ones become `filling`, and the copies are the larger number. Heads of
   which one holds no placement, or whose placements differ with no change made to either, are of two volumes and never
   merge.
+- **M.29** Under `whole` a volume holds no more metadata than its smallest store node has room for. Each store node
+  judges its own room, the less of what its metadata limit and its device leave, and logs a warning when that would fit
+  fewer files than `storage.metadata.warn_files` (1,000,000 unless set; 0 never warns), once until the room has risen an
+  eighth above it. The count of files is an estimate: a file of one piece measures about 710 bytes in the volume's
+  tree, which leaves out what the store adds to each tree node and the superseded nodes not yet collected, so it is
+  doubled to allow for them. The placement is never changed for this reason.

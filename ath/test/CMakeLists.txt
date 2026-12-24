@@ -29,6 +29,7 @@ add_executable(ath_tests
   meta_namespace_test.cpp
   mount_mount_test.cpp
   mount_mount_table_test.cpp
+  node_metadata_room_test.cpp
   node_settings_test.cpp
   node_space_test.cpp
   packaging_unit_test.cpp

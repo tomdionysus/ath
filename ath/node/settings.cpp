@@ -81,6 +81,10 @@ void add_settings(config::Reader& reader) {
            setting("storage.data.path", Kind::value, "the store's DATA directory, where file pieces live"),
            setting("storage.data.limit", Kind::value, "the most bytes the DATA directory holds"),
            setting("storage.data.reserve_free", Kind::value, "free bytes the DATA directory's filesystem keeps"),
+           setting("storage.metadata.path", Kind::value, "where the store keeps metadata; default metadata-objects in the store's state"),
+           setting("storage.metadata.limit", Kind::value, "the most bytes of metadata the node holds; default 4294967296"),
+           setting("storage.metadata.reserve_free", Kind::value, "free bytes the metadata's filesystem keeps; default 268435456"),
+           setting("storage.metadata.warn_files", Kind::value, "warn when metadata has room for about fewer files than this; default 1000000, 0 never"),
            setting("storage.blocking_threads", Kind::value, "threads for the store's blocking calls, 1 to 64; default 4"),
        })
     reader.settings.push_back(std::move(s));
@@ -156,6 +160,7 @@ VolumeSettings volume_settings(const config::Settings& settings) {
     out.mount = std::filesystem::path(mount_root) / out.name;
 
   if (const auto threads = settings.number("storage.blocking_threads", 1, blocking_threads_max)) out.blocking_threads = static_cast<size_t>(*threads);
+  if (const auto files = settings.number("storage.metadata.warn_files", 0, metadata_warn_files_max)) out.metadata_warn_files = static_cast<uint64_t>(*files);
   return out;
 }
 
@@ -176,6 +181,9 @@ dagda::NodeOptions store_options(const config::Settings& settings, const dannan:
   if (!path) throw config::ConfigError("storage.data.path is required: file pieces live in the store's DATA directory");
   if (!limit) throw config::ConfigError("storage.data.limit is required with storage.data.path");
   out.pool.backends.push_back({*path, static_cast<uint64_t>(*limit), static_cast<uint64_t>(reserve.value_or(0))});
+  if (const auto metadata = settings.path_of("storage.metadata.path")) out.control.path = *metadata;
+  if (const auto bytes = settings.number("storage.metadata.limit", 1, most)) out.control.limit = static_cast<uint64_t>(*bytes);
+  if (const auto bytes = settings.number("storage.metadata.reserve_free", 0, most)) out.control.reserve_free = static_cast<uint64_t>(*bytes);
   // M.26: one extent size, the volume's, for the store, the server and repair.
   const auto extent = static_cast<size_t>(volume.extent_size);
   out.store.extent_size = extent;

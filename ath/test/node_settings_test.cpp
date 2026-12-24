@@ -19,7 +19,8 @@
 //                 mount is /srv/ath/<volume> unless set.
 //   The store     its DATA directory and limit are required; its state is under the node's, its key
 //                 derived from the cluster key, heads on; a node needs its state and the key.
-//   Bounds        the blocking threads are 1 to 64.
+//                 Its metadata store's directory, limit and reserve are Dagda's unless set.
+//   Bounds        the blocking threads are 1 to 64, and the metadata warning's files at most 10^12.
 
 #include <gtest/gtest.h>
 
@@ -232,6 +233,30 @@ TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsTheVolumes)
   EXPECT_EQ(options.store.extent_size, size_t{4} << 20);
   EXPECT_EQ(options.server.extent_size, size_t{4} << 20);
   EXPECT_EQ(options.repair.extent_size, size_t{4} << 20);
+}
+
+TEST(NodeSettings, TheMetadataStoresRoomIsDagdasUnlessSet) {
+  const auto options = [](std::vector<std::string> more) {
+    std::vector<std::string> all{"--storage-data-path", "/srv/data", "--storage-data-limit", "1000000"};
+    all.insert(all.end(), more.begin(), more.end());
+    return store_options(read(with(all)), a_node(), VolumeSettings{});
+  };
+  const dagda::store::ControlStoreOptions defaults;
+  EXPECT_EQ(options({}).control.path, defaults.path);
+  EXPECT_EQ(options({}).control.limit, defaults.limit);
+  EXPECT_EQ(options({}).control.reserve_free, defaults.reserve_free);
+  const auto set = options({"--storage-metadata-path", "/srv/metadata", "--storage-metadata-limit", "9000000000", "--storage-metadata-reserve-free", "0"});
+  EXPECT_EQ(set.control.path, std::filesystem::path("/srv/metadata"));
+  EXPECT_EQ(set.control.limit, 9000000000u);
+  EXPECT_EQ(set.control.reserve_free, 0u);
+  EXPECT_THROW((void)options({"--storage-metadata-limit", "0"}), config::ConfigError);
+}
+
+TEST(NodeSettings, TheMetadataWarningIsForAMillionFilesUnlessSet) {
+  EXPECT_EQ(volume_settings(read(volume())).metadata_warn_files, 1'000'000u);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-metadata-warn-files", "0"}))).metadata_warn_files, 0u);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-metadata-warn-files", "1000000000000"}))).metadata_warn_files, metadata_warn_files_max);
+  EXPECT_THROW((void)volume_settings(read(volume({"--storage-metadata-warn-files", "1000000000001"}))), config::ConfigError);
 }
 
 }  // namespace

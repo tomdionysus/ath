@@ -53,8 +53,8 @@ Next, in order:
      collected with the files'.
   Five-point audit (Tom's order, relayed by the coordinator, 2026-12-24: any number of nodes, nodes come and go, each
      adds redundancy and capacity, no node and no permanent role special). Done and accepted by the coordinator, who
-     takes A, D and E to Tom in one round and sequences every fix: no code for any of them until then, but the
-     founders setting (1a). In order:
+     takes A, D and E to Tom in one round and sequences every fix. Released to Ath: the founders setting (1a, done),
+     E's first two steps (1b) and F (done). In order:
      C. A joiner is read-only until the root serves the claims' space and hands the engine 7b's `AgreedPrefixClaim`:
         the adapter is done, the wiring is step 3's. In 0.1.0.
      F. The fence's fixed majority: done, on `feature/dagda-0.9` (below).
@@ -67,8 +67,7 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node. The founders
-     setting is in progress (1a).
+     Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node (not released).
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
@@ -81,8 +80,10 @@ Next, in order:
      first view). Two parts are released to Ath, after 1a, one commit each:
      - Done: the placement entry is reserved (decision 82; `COMPLETED.md`).
      - Metadata per file is measured (2026-12-24; `COMPLETED.md`): about 510 bytes for an empty file, 710 with one
-       piece, and 190 to 200 for each piece, in proportion to the files. Next: the warning, its threshold from
-       these figures. Not in them: what Dagda's store adds to a tree node, and nodes superseded and not yet collected.
+       piece, and 190 to 200 for each piece, in proportion to the files.
+     - Done: the warning (M.29, decision 83; `COMPLETED.md`), `ath/node/metadata_room` and the `storage.metadata.*` settings.
+       Left to the root (step 3): make `MetadataRoom` over `dagda::Node::control()`'s `used()` and `limit()` and
+       Dannan's `FileSystem::space`, and look, on a blocking executor, when the volume's head has moved.
      Tom's two questions (`whole` the default; EIO as the price of `spread` in a split) are in the coordinator's round.
      The spread half's code waits for Dagda, after placement with transfer; no version set.
      Not Ath's to start: A goes to Tom in the coordinator's next round; D waits for Admission and the claims transfer.
@@ -858,3 +859,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     `whole` is declared again only once every member reports a full copy. Reason: the later change could be `spread` or a
     stale `whole`, and either would let copies be dropped or trusted that are not there. Reserved now because the format
     can still change at no cost before the first volume is deployed.
+83. Each store node warns of its own room for metadata, below room for a million files (2026-12-24, within E's step 2).
+    Under `whole` the smallest node fills first, so it warns first and no node needs the others' figures. The room is the
+    store's own count; only its reading as files uses the measurement (710 bytes a file), doubled for what that leaves
+    out: the store's cost for each tree node, and superseded nodes not yet collected. The doubling is an allowance,
+    not measured, and the million is a choice, about 1.4 GB, so both are named as such and the million can be set.
+    With it the metadata store's limit, until now Dagda's 4 GiB with no way to raise it, becomes a setting.

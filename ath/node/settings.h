@@ -32,6 +32,11 @@
 //   mount.path: where the volume is mounted, default /srv/ath/<volume.name>.
 //   storage.data.path, storage.data.limit, storage.data.reserve_free: the node's Dagda store's DATA
 //     backend, where file pieces live. Required.
+//   storage.metadata.path, storage.metadata.limit, storage.metadata.reserve_free: the store's
+//     metadata, Dagda's defaults unless set (metadata-objects in its state, 4 GiB, 256 MiB). Every
+//     store node holds all of the volume's metadata, so the smallest limit bounds the volume.
+//   storage.metadata.warn_files: warn when metadata has room for about fewer files than this
+//     (metadata_room.h), 0 to 10^12, default 1,000,000; 0 never warns.
 //   storage.blocking_threads: the threads the store's blocking calls run on, 1 to 64, default 4.
 //
 // The Dagda store's state is "dagda" under the node's state directory and its key is derived from
@@ -48,6 +53,7 @@
 
 #include "ath/merged/edit.h"
 #include "ath/merged/format.h"
+#include "ath/node/metadata_room.h"
 #include "dagda/domain/storage_key.h"
 #include "dagda/node.h"
 #include "dannan/config/config.h"
@@ -73,6 +79,7 @@ struct VolumeSettings {
   merged::Edit::Root root;
   std::filesystem::path mount;
   size_t blocking_threads = 4;
+  uint64_t metadata_warn_files = default_metadata_warn_files;
 };
 
 // Adds Ath's own settings to the helper's reader.

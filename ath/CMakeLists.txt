@@ -37,6 +37,7 @@ add_library(ath STATIC
   mount/errno.cpp
   mount/mount.cpp
   mount/mount_table.cpp
+  node/metadata_room.cpp
   node/settings.cpp
   node/space.cpp
   version.cpp

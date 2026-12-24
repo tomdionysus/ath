@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## The warning that metadata runs out of room (E, step 2's second half, M.29, decision 83, 2026-12-24)
+
+`node::MetadataRoom` warns when a node's own room for metadata would fit fewer than `storage.metadata.warn_files` files, and
+`storage.metadata.path`, `.limit` and `.reserve_free` set the metadata store's directory and room, which had been fixed at
+Dagda's 4 GiB. Nine tests, red on stubs, then on neptune with Dannan 0.15.0 and Dagda 31dd64440: 607 of 607, once (597, the
+measurement and these nine), `check` clean. Not wired: `athd` serves nothing yet, so nothing logs it until step 3's root.
+
 ## Metadata per file, measured (E, step 2's first half, 2026-12-24)
 
 `MergedEditTest.MetadataGrowsInProportionToTheFiles`: files of a 24-byte name, a hundred to a directory, no attributes; the
