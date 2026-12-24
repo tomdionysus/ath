@@ -10,10 +10,12 @@
 // The real fence (ath/lock/ports.h) on the volume's space: this node's own head, the one its reads are
 // of (Space::local), against the clock asked for, and against what the other nodes hold.
 //
-// publish confirms this node's own head with the others, and answers its clock once `majority` nodes,
-// this one counted, hold it. The majority is of the volume's whole roster, given by the composition
-// root, never of the nodes that happen to be up: a node cut off alone is no majority (decision 75).
-// Confirming waits on the network, so one runs at a time, and the calls made meanwhile share the next.
+// publish confirms this node's own head with the others, and answers its clock once a majority, this
+// node counted, holds it. The majority is of the cluster's agreed members at the time of the publish,
+// as Dagda counts them (Space::confirm_majority), never of the nodes that happen to be up: a node cut
+// off alone is no majority (decision 75), a node that joined counts and a retired one does not
+// (decision 78). Confirming waits on the network, so one runs at a time, and the calls made meanwhile
+// share the next.
 //
 // reach is looked at when it is asked and again whenever the space's head moves.
 //
@@ -21,7 +23,6 @@
 // waiting on the network holds up no reach.
 
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -35,7 +36,7 @@ class HeadFence final : public lock::Fence {
  public:
   // `space` outlives this. The owner stops and joins `work` before it destroys this. `schedule` keeps
   // the deadlines, and is called only within publish and reach.
-  HeadFence(dagda::heads::Space& space, size_t majority, lock::Executor work, dannan::contract::Schedule schedule);
+  HeadFence(dagda::heads::Space& space, lock::Executor work, dannan::contract::Schedule schedule);
   ~HeadFence() override;
   HeadFence(const HeadFence&) = delete;
   HeadFence& operator=(const HeadFence&) = delete;

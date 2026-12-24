@@ -39,7 +39,7 @@ Next, in order:
      f. The adapters are done: `ath/adapters/agreed_lock_registers`, `ath/adapters/head_fence` and the stored forms in
         `ath/lock/register_form`, `release` 538 of 538 (`TODO/COMPLETED.md`). What is left is the root's (step 3): it
         serves the registers' space and hands its `on_committed` notices to `AgreedLockRegisters`; it gives `HeadFence`
-        the roster's majority (decision 75) and an executor of its own of two threads, joined before the fence goes.
+        an executor of its own of two threads, joined before the fence goes.
         The registers' space needs acceptors that keep their votes across a restart, as 7b's does: on Dannan's
         MemoryStore two nodes restarted could forget a lock or its fence. So the root serves locks across nodes only
         with Dagda's DurableStore (Dagda 0.9.0); until then a mount's locks stay local to it.
@@ -57,10 +57,7 @@ Next, in order:
      founders setting (1a). In order:
      C. A joiner is read-only until the root serves the claims' space and hands the engine 7b's `AgreedPrefixClaim`:
         the adapter is done, the wiring is step 3's. In 0.1.0.
-     F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
-        unlock is then acknowledged on a minority, and the lock is stuck if those nodes are lost. It grants no lock
-        twice: the register's own majority stops that. First, with C (decision 77). The red tests are designed in
-        `TODO/2026-12-24-fence-majority-tests.md`; the mend (decision 78) is released, below.
+     F. The fence's fixed majority: done, on `feature/dagda-0.9` (below).
      B. No locks on four nodes or more before the 0.9.0 pin (decision 75).
      D. No retire or drain. Dagda has no drain call and no safe-to-remove signal, and a node's claims do not move
         (Dagda's reading of its code, 0.8.5 and develop alike). After Admission's roster removal and claims transfer,
@@ -72,28 +69,26 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node. The founders
      setting is in progress (1a).
-  F is released (the coordinator, 2026-12-24): keep-both is on Dagda develop at 31dd64440 (its suite 1644 of 1644). Straight
-     after the placement entry (done), now in hand: `HeadFence` drops its `majority` and calls `confirm_majority()`
-     (decision 78), red first on `TODO/2026-12-24-fence-majority-tests.md`. A register space founded from
-     0.9.0 keeps both by default; one founded earlier stays later-write-wins until its owner reforms it (Dagda).
-     Its prefix is Ath's own (the coordinator, 2026-12-24; a shared one from Louhi was offered and withdrawn): Dagda 31dd64440
-     against Dannan 0.15.0, built once when no run uses `next/prefix`, copied to `/home/tom/ath/next/prefix` on all four
-     nodes, and its path sent to the coordinator.
-     Tests 1 to 3 are written (`GrownFenceTest` in `merged_nodes_test.cpp`, uncommitted, never built; copy in
-     `build/snap-fence-red/`, also on neptune); test 4 needs the registers' root and goes with step 3. They are run
-     red against the prefix at bbad838c9 before it moves: from 31dd64440 Dagda itself refuses the minority, so test 1
-     could no longer be red. Then the prefix, the mend, the suite once, `check`, one commit.
+  F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
+     `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
+     The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
+     are on neptune in `next/dagda-31dd`. When an upstream moves in it, touch its installed headers: they keep the commit's
+     date, older than Ath's objects, and ninja then rebuilds too little (a first run crashed on that).
+     A register space founded from 0.9.0 keeps both by default; one founded earlier stays later-write-wins until its
+     owner reforms it (Dagda).
   1a. Done (2026-12-24): a joiner is not told the founders (decision 81; `COMPLETED.md`).
   1b. E's paper is accepted (`TODO/2026-12-24-metadata-placement.md`, draft 2 with the coordinator's mends and Dagda's
      first view). Two parts are released to Ath, after 1a, one commit each:
      - Done: the placement entry is reserved (decision 82; `COMPLETED.md`).
-     - Measure metadata per file (tree node bytes for a known tree), then a warning whose threshold comes from it.
+     - Metadata per file is measured (2026-12-24; `COMPLETED.md`): about 510 bytes for an empty file, 710 with one
+       piece, and 190 to 200 for each piece, in proportion to the files. Next: the warning, its threshold from
+       these figures. Not in them: what Dagda's store adds to a tree node, and nodes superseded and not yet collected.
      Tom's two questions (`whole` the default; EIO as the price of `spread` in a split) are in the coordinator's round.
      The spread half's code waits for Dagda, after placement with transfer; no version set.
      Not Ath's to start: A goes to Tom in the coordinator's next round; D waits for Admission and the claims transfer.
   2. Done but for the tag: the build-ahead for the 0.9.0 pin (2026-12-24), on `feature/dagda-0.9`, local, off
      `feature/athd-node`; this plan is current there. Ath builds and passes against Dannan 0.15.0 and Dagda's develop
-     (bbad838c9), 7b's adapter included (`TODO/COMPLETED.md`). At the tag: the pin becomes 0.9.0 in `CMakeLists.txt`
+     (31dd64440), 7b's adapter included (`TODO/COMPLETED.md`). At the tag: the pin becomes 0.9.0 in `CMakeLists.txt`
      (now 0.8.6, the number that develop still carries) and in `.github/workflows/ci.yml`, the gate runs against the
      tag, and the branch merges.
      To build against a later develop before then: the sources are laid out on all four nodes in `/home/tom/ath/next`.
@@ -824,9 +819,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     once, and in a cluster that has grown since, a side of a split could reach that number without being a majority:
     `fsync` or an unlock would be acknowledged on a minority, and the lock stuck if those nodes were lost (no lock is
     granted twice). A joiner's `PrefixClaim` (7b) stays in 0.1.0.
-78. The fence's majority is mended by Dagda's count, not one of Ath's (2026-12-24, a design, no code yet): `HeadFence`
+78. The fence's majority is mended by Dagda's count, not one of Ath's (2026-12-24, done): `HeadFence`
     loses its `majority` parameter, and `Space::confirm_majority` counts the agreed members, in every space, from Dagda's
-    keep-both (833c0e0c2, on its `feature/keep-both`, to ship in 0.9.0). Reason: a second count here could only disagree
+    keep-both (on its develop at 31dd64440, to ship in 0.9.0; read in its code there, where no setting changes the count). Reason: a second count here could only disagree
     with it.
     - `SpaceSpec::majority` stays off. Reason: it makes every commit wait for a majority, and the merged engine takes
       writes on both sides of a split. `confirm_majority` does not depend on it.

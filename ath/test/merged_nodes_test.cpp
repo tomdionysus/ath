@@ -37,6 +37,8 @@
 //                 covers what was committed there before the call, a node that reached it reads all
 //                 of that at once, and one that cannot is told so at the deadline.
 //   Decision 75   a node cut off alone publishes nothing.
+//   Decision 78   the majority is of the cluster's members at the publish: a node that joined and one
+//                 that is down count, a retired one does not.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -734,28 +736,35 @@ class HeadFenceTest : public MergedNodesTest {
 
   struct Fenced {
     Fenced(dagda::heads::Space& space, dannan::Time& time)
-        : fence(space, node_count / 2 + 1, pool.get_executor(),
-                [&time](std::chrono::milliseconds after, std::function<void()> task) { time.after(after, std::move(task)); }) {}
+        : fence(space, pool.get_executor(), [&time](std::chrono::milliseconds after, std::function<void()> task) { time.after(after, std::move(task)); }) {}
     boost::asio::thread_pool pool{2};
     adapters::HeadFence fence;
   };
 
+  explicit HeadFenceTest(size_t total = node_count) : MergedNodesTest(total) {}
+
   ~HeadFenceTest() override {
     nodes.network().heal();
-    // The pool's work may wait on the network, which moves only while the world is stepped.
-    std::atomic<bool> finished{false};
-    std::thread joiner([&] {
-      for (const auto& one : fenced) one->pool.join();
-      finished = true;
-    });
-    (void)run_paced(world, [&] { return finished.load(); }, std::chrono::minutes(2));
-    joiner.join();
-    fenced.clear();
+    for (size_t i = 0; i < fenced.size(); ++i) drop_fence(i);
   }
 
   void start_fenced() {
     start();
     for (size_t i = 0; i < node_count; ++i) fenced.push_back(std::make_unique<Fenced>(*space_of(i), nodes.node(i).context().time()));
+  }
+
+  // Drops node `i`'s fence, which its space outlives. The pool's work may wait on the network, which
+  // moves only while the world is stepped.
+  void drop_fence(size_t i) {
+    if (!fenced.at(i)) return;
+    std::atomic<bool> finished{false};
+    std::thread joiner([&] {
+      fenced.at(i)->pool.join();
+      finished = true;
+    });
+    (void)run_paced(world, [&] { return finished.load(); }, std::chrono::minutes(2));
+    joiner.join();
+    fenced.at(i).reset();
   }
 
   template <typename T>
@@ -883,6 +892,84 @@ TEST_F(HeadFenceTest, APublishAskedDuringAnotherCoversWhatWasCommittedBetween) {
   const auto published = answer(later);
   ASSERT_TRUE(published.ok()) << published.message;
   EXPECT_TRUE(covers(published.value, between));
+}
+
+// Three founders with their fences, as running nodes hold them, and two nodes that join after.
+class GrownFenceTest : public HeadFenceTest {
+ protected:
+  GrownFenceTest() : HeadFenceTest(node_count + 2) {}
+
+  void grow() {
+    ASSERT_NO_FATAL_FAILURE(start_fenced());
+    ASSERT_TRUE(make(0, root_ino, "first"));
+    for (size_t n = node_count; n < nodes.size(); ++n) ASSERT_NO_FATAL_FAILURE(bring_back(n, Wipe::nothing));
+    ASSERT_TRUE(eventually([&] { return one_head() && !own_clock(nodes.size() - 1).empty(); })) << "the joiners never held the head";
+  }
+
+  // Whether the nodes node `n` sees as present are `others` and itself. Asserted before a publish on
+  // a minority: while it still counts the rest as present, it is refused for that alone.
+  bool sees_only(size_t n, const std::set<size_t>& others) {
+    std::set<NodeId> seen;
+    for (const auto& record : nodes.node(n).context().nodes().active())
+      if (record.id != nodes.id(n)) seen.insert(record.id);
+    std::set<NodeId> wanted;
+    for (const size_t other : others) wanted.insert(nodes.id(other));
+    return seen == wanted;
+  }
+
+  size_t holders(const Clock& clock) {
+    size_t out = 0;
+    for (size_t n = 0; n < nodes.size(); ++n) out += stores.up(n) && covers(own_clock(n), clock) ? 1 : 0;
+    return out;
+  }
+};
+
+TEST_F(GrownFenceTest, AGrownClusterPublishesOnlyOnAMajorityOfItsMembers) {
+  ASSERT_NO_FATAL_FAILURE(grow());
+  nodes.network().partition({{0, 1}, {2, 3, 4}});
+  ASSERT_TRUE(run_paced(world, [&] { return sees_only(0, {1}) && sees_only(2, {3, 4}); })) << "the sides never saw each other go";
+  ASSERT_TRUE(make(0, root_ino, "minority"));
+  const auto refused = answer(publish(0));
+  EXPECT_EQ(refused.fault, dannan::contract::Fault::unavailable) << "published with " << holders(own_clock(0)) << " of five holding it";
+
+  ASSERT_TRUE(make(2, root_ino, "majority"));
+  const auto published = answer(publish(2));
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_GE(holders(published.value), 3u);
+
+  nodes.network().heal();
+  EXPECT_TRUE(eventually([&] { return answer(publish(0)).ok(); })) << "it never published once back";
+}
+
+TEST_F(GrownFenceTest, AShrunkClusterPublishesOnAMajorityOfThoseLeft) {
+  ASSERT_NO_FATAL_FAILURE(grow());
+  for (size_t n : {size_t{3}, size_t{4}}) stop(n);
+  ASSERT_TRUE(run_paced(world, [&] { return sees_only(0, {1, 2}) && sees_only(1, {0, 2}) && sees_only(2, {0, 1}); }));
+  for (size_t n = 0; n < node_count; ++n)
+    for (size_t gone : {size_t{3}, size_t{4}}) EXPECT_TRUE(nodes.node(n).context().nodes().retire(nodes.id(gone)));
+  nodes.network().partition({{0, 1}, {2, 3, 4}});
+  ASSERT_TRUE(run_paced(world, [&] { return sees_only(0, {1}); }));
+  ASSERT_TRUE(make(0, root_ino, "made"));
+  const auto published = answer(publish(0));
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_EQ(holders(published.value), 2u);
+}
+
+TEST_F(GrownFenceTest, AMemberThatIsDownStillCounts) {
+  ASSERT_NO_FATAL_FAILURE(grow());
+  for (size_t n : {size_t{3}, size_t{4}}) stop(n);
+  ASSERT_TRUE(run_paced(world, [&] { return sees_only(0, {1, 2}); }));
+  ASSERT_TRUE(make(0, root_ino, "three"));
+  const auto published = answer(publish(0));
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_EQ(holders(published.value), 3u);
+
+  drop_fence(2);
+  stop(2);
+  ASSERT_TRUE(run_paced(world, [&] { return sees_only(0, {1}); }));
+  ASSERT_TRUE(make(0, root_ino, "two"));
+  const auto refused = answer(publish(0));
+  EXPECT_EQ(refused.fault, dannan::contract::Fault::unavailable) << "published with two of five holding it";
 }
 
 // rpc_cluster's replacement node, its first half: a new node, not a founder, adopts the volume the

@@ -11,7 +11,6 @@
 #include <boost/asio/post.hpp>
 #include <exception>
 #include <iterator>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -39,7 +38,7 @@ struct HeadFence::State : std::enable_shared_from_this<State> {
     std::shared_ptr<Completion<Outcome<>>> completion;
   };
 
-  State(dagda::heads::Space& of, size_t wanted, lock::Executor on) : space(of), majority(wanted), work(std::move(on)) {}
+  State(dagda::heads::Space& of, lock::Executor on) : space(of), work(std::move(on)) {}
 
   // Confirms the own head once for every caller waiting by now, and goes on while more have come.
   void confirm() DANNAN_EXCLUDES(mutex) {
@@ -68,9 +67,8 @@ struct HeadFence::State : std::enable_shared_from_this<State> {
       if (heads.empty()) return Answer::failure(Fault::unavailable, "this node holds no head");
       const auto own = space.own_head(heads);
       auto clock = space.fields(space.view_of({own.generation, own.hash})).clock;
-      const size_t held = space.confirm_majority(own);
-      if (held < majority)
-        return Answer::failure(Fault::unavailable, "the head is held by " + std::to_string(held) + " nodes of the " + std::to_string(majority) + " wanted");
+      // Throws when the nodes that answer make no majority of the members.
+      (void)space.confirm_majority(own);
       return Answer::success(std::move(clock));
     } catch (const std::exception& error) {
       return Answer::failure(Fault::unavailable, error.what());
@@ -101,7 +99,6 @@ struct HeadFence::State : std::enable_shared_from_this<State> {
   }
 
   dagda::heads::Space& space;
-  const size_t majority;
   const lock::Executor work;
   dannan::contract::Mutex mutex;
   std::vector<Publishing> publishing DANNAN_GUARDED_BY(mutex);
@@ -109,11 +106,11 @@ struct HeadFence::State : std::enable_shared_from_this<State> {
   std::vector<Reaching> reaching DANNAN_GUARDED_BY(mutex);
 };
 
-HeadFence::HeadFence(dagda::heads::Space& space, size_t majority, lock::Executor work, dannan::contract::Schedule schedule)
+HeadFence::HeadFence(dagda::heads::Space& space, lock::Executor work, dannan::contract::Schedule schedule)
     : _space(space),
       _work(std::move(work)),
       _schedule(std::move(schedule)),
-      _state(std::make_shared<State>(space, majority, _work)),
+      _state(std::make_shared<State>(space, _work)),
       _watch(space.watch(_work, [state = _state](const dagda::heads::HeadMoved&) { state->look(); })) {}
 
 HeadFence::~HeadFence() { _space.unwatch(_watch); }

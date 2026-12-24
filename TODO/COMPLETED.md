@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## The fence counts the cluster's members (F, decision 78, 2026-12-24)
+
+On `feature/dagda-0.9`. `HeadFence` was given its majority once, so in a cluster that had grown a minority could pass it. It
+now has no number of its own: `Space::confirm_majority` counts the agreed members at each publish. Three tests, red on the
+old fence and Dagda bbad838c9: two of five published, with the rest cut off and with the rest down, and two of the three
+members left after two retired were refused. Then on neptune, Dannan 0.15.0 and Dagda 31dd64440: `release` 597 of 597 (3
+more than the last gate), `check` clean.
+
+- The first green run crashed and does not count: Ath's objects were stale against Dagda's new headers.
+- The mend rests on Dagda's count as of 31dd64440: against an earlier Dagda this fence counts only the active nodes.
+
 ## The placement entry is reserved (decision 82, M.28, 2026-12-24)
 
 E's paper, step 1. On `feature/dagda-0.9`. A volume's tree holds where its metadata lives; founding writes `whole`, and the
