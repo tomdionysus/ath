@@ -1,0 +1,574 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#include "ath/client/message.h"
+
+#include <algorithm>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+#include "ath/meta/rules.h"
+#include "dannan/net/codec.h"
+
+// Each message's fields are listed once, in carry(), for both directions: Writing puts them out and
+// Reading takes them in, checking each against its bound.
+
+namespace ath::client {
+namespace {
+
+using dannan::net::DecodeError;
+using data::Bytes;
+
+class Writing {
+ public:
+  template <typename T>
+  using Of = const T;
+
+  template <typename T>
+  void number(T value) {
+    if constexpr (std::is_same_v<T, uint32_t>) {
+      _out.u32(value);
+    } else {
+      static_assert(sizeof(T) == sizeof(uint64_t));
+      _out.u64(static_cast<uint64_t>(value));
+    }
+  }
+  void flag(bool value) { _out.u8(value ? 1 : 0); }
+  template <typename E>
+  void kind(E value, E, E) {
+    _out.u8(static_cast<uint8_t>(value));
+  }
+  void text(const std::string& value, size_t) { _out.string(value); }
+  void blob(const Bytes& value, size_t, size_t) { _out.bytes(value); }
+  void token(const SessionToken& value) { _out.fixed(value); }
+  void clock(const HeadClock& value) { dagda::heads::encode_clock(_out, value); }
+  template <typename T, typename One>
+  void maybe(const std::optional<T>& value, One one) {
+    flag(value.has_value());
+    if (value) one(*value);
+  }
+  template <typename T, typename One>
+  void list(const std::vector<T>& values, size_t, One one) {
+    _out.u32(static_cast<uint32_t>(values.size()));
+    for (const T& value : values) one(value);
+  }
+  template <typename... Kinds>
+  void either(const std::variant<Kinds...>& value) {
+    _out.u8(static_cast<uint8_t>(value.index()));
+    std::visit([this](const auto& chosen) { carry(*this, chosen); }, value);
+  }
+  void require(bool, const char*) {}
+
+  Bytes take() { return _out.take(); }
+
+ private:
+  dannan::net::Writer _out;
+};
+
+class Reading {
+ public:
+  template <typename T>
+  using Of = T;
+
+  explicit Reading(std::span<const uint8_t> bytes) : _bytes(bytes), _in(bytes) {}
+
+  template <typename T>
+  void number(T& value) {
+    if constexpr (std::is_same_v<T, uint32_t>) {
+      value = _in.u32();
+    } else {
+      static_assert(sizeof(T) == sizeof(uint64_t));
+      value = static_cast<T>(_in.u64());
+    }
+  }
+  void flag(bool& value) {
+    const uint8_t got = _in.u8();
+    require(got <= 1, "a flag neither set nor clear");
+    value = got == 1;
+  }
+  template <typename E>
+  void kind(E& value, E first, E last) {
+    const uint8_t got = _in.u8();
+    require(got >= static_cast<uint8_t>(first) && got <= static_cast<uint8_t>(last), "a value of no known kind");
+    value = static_cast<E>(got);
+  }
+  void text(std::string& value, size_t most) { value = _in.string(most); }
+  void blob(Bytes& value, size_t least, size_t most) {
+    const auto got = _in.view_bytes(most);
+    require(got.size() >= least, "bytes too few");
+    value.assign(got.begin(), got.end());
+  }
+  void token(SessionToken& value) { value = _in.fixed<std::tuple_size_v<SessionToken>>(); }
+  // A clock is read in any order of its authors, so its bytes are compared with the one order written.
+  // All else has one form by how it is read, and a piece's bytes are not written again to learn it.
+  void clock(HeadClock& value) {
+    const auto from = _bytes.last(_in.remaining());
+    value = dagda::heads::decode_clock(_in);
+    dannan::net::Writer again;
+    dagda::heads::encode_clock(again, value);
+    require(std::ranges::equal(again.data(), from.first(from.size() - _in.remaining())), "a clock out of order");
+  }
+  template <typename T, typename One>
+  void maybe(std::optional<T>& value, One one) {
+    bool there = false;
+    flag(there);
+    if (there) one(value.emplace());
+  }
+  // Grows with what is read, never by the count alone.
+  template <typename T, typename One>
+  void list(std::vector<T>& values, size_t most, One one) {
+    const uint32_t count = _in.u32();
+    require(count <= most, "a list too long");
+    for (uint32_t i = 0; i < count; ++i) one(values.emplace_back());
+  }
+  template <typename... Kinds>
+  void either(std::variant<Kinds...>& value) {
+    choose(value, _in.u8());
+    std::visit([this](auto& chosen) { carry(*this, chosen); }, value);
+  }
+  void require(bool holds, const char* why) {
+    if (!holds) throw DecodeError(why);
+  }
+
+  void finish() { _in.finish(); }
+
+ private:
+  template <size_t Index = 0, typename... Kinds>
+  void choose(std::variant<Kinds...>& value, size_t index) {
+    if constexpr (Index < sizeof...(Kinds)) {
+      if (index == Index) {
+        value.template emplace<Index>();
+      } else {
+        choose<Index + 1>(value, index);
+      }
+    } else {
+      throw DecodeError("a message of no known kind");
+    }
+  }
+
+  std::span<const uint8_t> _bytes;
+  dannan::net::Reader _in;
+};
+
+// `T`, as the direction `C` has it.
+template <typename C, typename T>
+using Of = typename C::template Of<T>;
+
+template <typename C>
+void carry(C& c, Of<C, meta::InodeRef>& v) {
+  c.number(v.ino);
+  c.number(v.generation);
+}
+
+template <typename C>
+void carry(C& c, Of<C, meta::Caller>& v) {
+  c.number(v.uid);
+  c.number(v.gid);
+  c.list(v.groups, groups_max, [&](auto& group) { c.number(group); });
+}
+
+template <typename C>
+void carry(C& c, Of<C, meta::Attr>& v) {
+  c.number(v.ino);
+  c.number(v.generation);
+  c.kind(v.type, meta::Type::regular, meta::Type::block_device);
+  c.number(v.mode);
+  c.number(v.uid);
+  c.number(v.gid);
+  c.number(v.nlink);
+  c.number(v.size);
+  c.number(v.blocks);
+  c.number(v.rdev);
+  c.number(v.atime);
+  c.number(v.mtime);
+  c.number(v.ctime);
+}
+
+template <typename C>
+void carry(C& c, Of<C, meta::NewNode>& v) {
+  c.kind(v.type, meta::Type::regular, meta::Type::block_device);
+  c.number(v.mode);
+  c.number(v.rdev);
+  c.text(v.target, text_max);
+}
+
+template <typename C>
+void carry(C& c, Of<C, meta::TimeSet>& v) {
+  using Kind = meta::TimeSet::Kind;
+  c.kind(v.kind, Kind::omit, Kind::given);
+  if (v.kind == Kind::given) c.number(v.ns);
+}
+
+template <typename C>
+void carry(C& c, Of<C, meta::SetAttr>& v) {
+  const auto number = [&](auto& value) { c.number(value); };
+  c.maybe(v.mode, number);
+  c.maybe(v.uid, number);
+  c.maybe(v.gid, number);
+  c.maybe(v.size, number);
+  carry(c, v.atime);
+  carry(c, v.mtime);
+}
+
+template <typename C>
+void carry_object(C& c, Of<C, Bytes>& v) {
+  c.blob(v, 1, data::max_object_id_size);
+}
+
+template <typename C>
+void carry(C& c, Of<C, data::PieceRef>& v) {
+  c.blob(v.name, data::piece_name_size, data::piece_name_size);
+  carry_object(c, v.object);
+  c.number(v.size);
+  c.require(v.size > 0, "a piece of no bytes");
+}
+
+template <typename C>
+void carry(C& c, Of<C, lock::Range>& v) {
+  c.number(v.first);
+  c.number(v.last);
+  c.require(v.first <= v.last && v.last <= lock::last_byte, "a lock of no range");
+  c.kind(v.mode, lock::Mode::read, lock::Mode::write);
+}
+
+// A file a lock is on: its register is named by the generation too, so none may be left out.
+template <typename C>
+void carry_locked(C& c, Of<C, meta::InodeRef>& v) {
+  carry(c, v);
+  c.require(v.generation != 0, "a lock on no one file");
+}
+
+template <typename C>
+void carry(C& c, Of<C, lock::Place>& v) {
+  carry_locked(c, v.inode);
+  c.text(v.name, meta::name_max);
+  c.require(v.name.empty() || meta::check_name(v.name, meta::Limits{}) == meta::Error::none, "a lock on no name");
+}
+
+template <typename C>
+void carry(C& c, Of<C, lock::Holder>& v) {
+  c.kind(v.kind, lock::Kind::record, lock::Kind::flock);
+  c.number(v.id);
+}
+
+template <typename C>
+void carry(C& c, Of<C, lock::Want>& v) {
+  carry(c, v.place);
+  carry(c, v.holder);
+  c.number(v.pid);
+  carry(c, v.range);
+}
+
+template <typename C>
+void carry(C& c, Of<C, Begin>& v) {
+  c.token(v.session);
+  c.clock(v.seen);
+}
+template <typename C>
+void carry(C&, Of<C, Renew>&) {}
+template <typename C>
+void carry(C&, Of<C, End>&) {}
+
+template <typename C>
+void carry(C& c, Of<C, Getattr>& v) {
+  carry(c, v.ino);
+}
+template <typename C>
+void carry(C& c, Of<C, Lookup>& v) {
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+}
+template <typename C>
+void carry(C& c, Of<C, Readdir>& v) {
+  carry(c, v.dir);
+  c.number(v.after);
+  c.number(v.max);
+}
+template <typename C>
+void carry(C& c, Of<C, Readlink>& v) {
+  carry(c, v.ino);
+}
+template <typename C>
+void carry(C& c, Of<C, Make>& v) {
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+  carry(c, v.node);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Link>& v) {
+  carry(c, v.ino);
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Unlink>& v) {
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Rmdir>& v) {
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Rename>& v) {
+  carry(c, v.parent);
+  c.text(v.name, text_max);
+  carry(c, v.new_parent);
+  c.text(v.new_name, text_max);
+  c.kind(v.flag, meta::RenameFlag::none, meta::RenameFlag::whiteout);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Setattr>& v) {
+  carry(c, v.ino);
+  carry(c, v.set);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Getxattr>& v) {
+  carry(c, v.ino);
+  c.text(v.name, text_max);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Listxattr>& v) {
+  carry(c, v.ino);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Setxattr>& v) {
+  carry(c, v.ino);
+  c.text(v.name, text_max);
+  c.blob(v.value, 0, meta::xattr_value_max);
+  c.kind(v.flag, meta::XattrFlag::either, meta::XattrFlag::replace);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Removexattr>& v) {
+  carry(c, v.ino);
+  c.text(v.name, text_max);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Hold>& v) {
+  carry(c, v.ino);
+}
+template <typename C>
+void carry(C& c, Of<C, Release>& v) {
+  carry(c, v.ino);
+}
+template <typename C>
+void carry(C&, Of<C, Statfs>&) {}
+
+template <typename C>
+void carry(C& c, Of<C, Extents>& v) {
+  carry(c, v.ino);
+  c.number(v.offset);
+  c.number(v.length);
+}
+template <typename C>
+void carry(C& c, Of<C, Get>& v) {
+  carry(c, v.file);
+  c.number(v.at);
+  carry_object(c, v.object);
+  c.number(v.offset);
+  c.number(v.length);
+  c.require(v.length <= piece_max, "more than a piece asked for");
+}
+template <typename C>
+void carry(C& c, Of<C, Put>& v) {
+  c.blob(v.bytes, 1, piece_max);
+}
+template <typename C>
+void carry(C& c, Of<C, Unstage>& v) {
+  carry_object(c, v.object);
+}
+template <typename C>
+void carry(C& c, Of<C, Write>& v) {
+  carry(c, v.ino);
+  c.number(v.offset);
+  carry(c, v.piece);
+  c.number(v.piece_offset);
+  c.number(v.length);
+  carry(c, v.caller);
+  c.maybe(v.first_sent, [&](auto& clock) { c.clock(clock); });
+}
+template <typename C>
+void carry(C& c, Of<C, Append>& v) {
+  carry(c, v.ino);
+  c.number(v.sequence);
+  c.blob(v.group, 0, group_max);
+  carry(c, v.piece);
+  c.number(v.piece_offset);
+  c.number(v.length);
+  carry(c, v.caller);
+}
+template <typename C>
+void carry(C& c, Of<C, Punch>& v) {
+  carry(c, v.ino);
+  c.number(v.offset);
+  c.number(v.length);
+  carry(c, v.caller);
+}
+
+template <typename C>
+void carry(C& c, Of<C, TakeLock>& v) {
+  carry(c, v.want);
+  c.kind(v.waits, Waits::no, Waits::for_ever);
+}
+template <typename C>
+void carry(C& c, Of<C, InterruptLock>& v) {
+  c.number(v.request);
+}
+template <typename C>
+void carry(C& c, Of<C, Unlock>& v) {
+  carry(c, v.place);
+  carry(c, v.holder);
+  c.number(v.first);
+  c.number(v.last);
+  c.require(v.first <= v.last && v.last <= lock::last_byte, "a lock of no range");
+}
+template <typename C>
+void carry(C& c, Of<C, ForgetHolder>& v) {
+  carry(c, v.place);
+  carry(c, v.holder);
+}
+template <typename C>
+void carry(C& c, Of<C, TestLock>& v) {
+  carry(c, v.want);
+}
+template <typename C>
+void carry(C& c, Of<C, RecordFlush>& v) {
+  carry_locked(c, v.file);
+}
+template <typename C>
+void carry(C& c, Of<C, ConfirmChange>& v) {
+  carry(c, v.place);
+  carry(c, v.holder);
+}
+template <typename C>
+void carry(C& c, Of<C, LockStands>& v) {
+  carry_locked(c, v.file);
+  carry(c, v.holder);
+}
+
+template <typename C>
+void carry(C&, Of<C, Nothing>&) {}
+template <typename C>
+void carry(C& c, Of<C, meta::DirPage>& v) {
+  c.list(v.entries, meta::readdir_page_max, [&](auto& entry) {
+    c.text(entry.name, meta::name_max);
+    carry(c, entry.attr);
+    c.number(entry.cookie);
+  });
+  c.flag(v.end);
+}
+template <typename C>
+void carry(C& c, Of<C, std::string>& v) {
+  c.text(v, text_max);
+}
+template <typename C>
+void carry(C& c, Of<C, Bytes>& v) {
+  c.blob(v, 0, piece_max);
+}
+template <typename C>
+void carry(C& c, Of<C, std::vector<std::string>>& v) {
+  size_t listed = 0;
+  c.list(v, meta::xattr_list_max, [&](auto& name) {
+    c.text(name, meta::xattr_name_max);
+    listed += name.size() + 1;
+    c.require(listed <= meta::xattr_list_max, "an attribute listing too long");
+  });
+}
+template <typename C>
+void carry(C& c, Of<C, meta::StatFs>& v) {
+  c.number(v.inodes);
+  c.number(v.bytes);
+  c.number(v.max_name);
+}
+template <typename C>
+void carry(C& c, Of<C, data::ExtentRange>& v) {
+  c.number(v.size);
+  c.require(v.size <= data::max_file_size, "a file too large");
+  uint64_t end = 0;
+  c.list(v.extents, meta::extents_range_max, [&](auto& extent) {
+    c.number(extent.offset);
+    c.number(extent.length);
+    carry(c, extent.piece);
+    c.number(extent.piece_offset);
+    c.require(extent.length > 0 && extent.offset >= end && extent.offset <= data::max_file_size && extent.length <= data::max_file_size - extent.offset,
+              "an extent out of its place");
+    c.require(extent.piece_offset <= extent.piece.size && extent.length <= extent.piece.size - extent.piece_offset, "an extent past its piece");
+    end = extent.offset + extent.length;
+  });
+}
+template <typename C>
+void carry(C& c, Of<C, meta::Appended>& v) {
+  carry(c, v.attr);
+  c.blob(v.group, 0, group_max);
+}
+template <typename C>
+void carry(C& c, Of<C, Tested>& v) {
+  c.maybe(v.blocking, [&](auto& blocking) {
+    c.number(blocking.pid);
+    carry(c, blocking.range);
+  });
+}
+
+template <typename C>
+void carry(C& c, Of<C, Request>& v) {
+  c.number(v.number);
+  c.number(v.within_ms);
+  c.either(v.operation);
+}
+
+template <typename C>
+void carry(C& c, Of<C, Response>& v) {
+  c.number(v.number);
+  c.kind(v.fault, Fault::none, Fault::cancelled);
+  if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::Error::bad_handle);
+  c.clock(v.seen);
+  if (v.fault == Fault::none && v.error == meta::Error::none) c.either(v.result);
+}
+
+template <typename Message>
+Bytes write(const Message& message) {
+  Writing out;
+  out.kind(protocol_version, protocol_version, protocol_version);
+  carry(out, message);
+  return out.take();
+}
+
+template <typename Message>
+std::optional<Message> read(std::span<const uint8_t> bytes) {
+  try {
+    Reading in(bytes);
+    uint8_t version = 0;
+    in.kind(version, protocol_version, protocol_version);
+    Message message;
+    carry(in, message);
+    in.finish();
+    return message;
+  } catch (const DecodeError&) {
+    return std::nullopt;
+  }
+}
+
+}  // namespace
+
+Bytes encode(const Request& request) { return write(request); }
+Bytes encode(const Response& response) { return write(response); }
+std::optional<Request> decode_request(std::span<const uint8_t> bytes) { return read<Request>(bytes); }
+std::optional<Response> decode_response(std::span<const uint8_t> bytes) { return read<Response>(bytes); }
+
+}  // namespace ath::client

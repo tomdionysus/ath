@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## The client protocol's messages (mount-only machine, step 2, decision 84, 2026-12-24)
+
+`ath/client/message.h`: version 1 of what a machine that mounts and stores nothing asks of a store node, and is answered, as
+values with one stored form, and the fuzz target `client_message`. No message names a session but `Begin`, a lock register
+or another mount's lease; a piece is read as part of a file; a write sent again carries the clock of its first sending.
+Seventeen tests, red on stubs, then on saturn with Dannan 0.15.0 and Dagda 31dd64440: 624 of 624, once; `check` clean. The
+fuzz target ran on its seeds in the suite; it has not been run as a fuzzer. Nothing serves or sends the messages yet.
+
 ## The warning that metadata runs out of room (E, step 2's second half, M.29, decision 83, 2026-12-24)
 
 `node::MetadataRoom` warns when a node's own room for metadata would fit fewer than `storage.metadata.warn_files` files, and

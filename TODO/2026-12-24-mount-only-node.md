@@ -1,7 +1,8 @@
 # A machine that mounts a volume and stores nothing
 
 Draft 2 (2026-12-24), with the coordinator's three mends. The coordinator accepted draft 1: a client, not a member, and
-the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the code; nothing was run.
+the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the
+code; nothing was run.
 
 **Proposal.** A mount-only machine is a client, as design 4.1 has it: `athd` with a mount and no store, connected to
 any one store node, under a capability. It is not a member of the Dannan cluster. "Mount-only node" is therefore a
@@ -140,10 +141,11 @@ enough to start.
 5. Capabilities: issued, checked, expired, revoked. Post-quantum on both ends through Dannan's listener and connector.
 6. The root's wiring and the settings. Then one run on the nodes: a client with no store, its store node stopped.
 
-Steps 2 to 4 are released, over fakes, red first. Step 1 follows Tom's `fsync` answer. Steps 1 to 4 need nothing from upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge
-for the Dagda 0.9.0 tag. Decision 4 asks for full capabilities from the start, so no client connects before step 5.
-Kernel caching and delegations (design 4.6) are left out: without them every lookup is a round trip, which is right
-but slow, and they come after a measurement.
+Steps 2 to 4 are released, over fakes, red first. Step 1 follows Tom's `fsync` answer. Steps 1 to 4 need nothing from
+upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge for the Dagda 0.9.0 tag. Decision 4
+asks for full capabilities from the start, so no client connects before step 5. Kernel caching and delegations (design
+4.6) are left out: without them every lookup is a round trip, which is right but slow, and they come after a
+measurement.
 
 ## Decisions
 

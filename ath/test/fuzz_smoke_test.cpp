@@ -21,6 +21,7 @@ namespace {
 TEST(FuzzSmoke, EveryFormatHasATarget) {
   std::set<std::string> names;
   for (const auto& target : dannan::fuzz::targets()) names.insert(target.name);
+  EXPECT_TRUE(names.count("client_message"));
   EXPECT_TRUE(names.count("extent_map"));
   EXPECT_TRUE(names.count("lock_register"));
   EXPECT_TRUE(names.count("lock_table"));
