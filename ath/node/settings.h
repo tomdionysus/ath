@@ -10,7 +10,8 @@
 // athd's own settings. Its main is Dannan's node-program helper, which reads cluster.*, log.* and
 // node.* for every node program of the stack, in the stack's pattern: defaults, the YAML file
 // (--config, $ATH_CONFIG, else /etc/ath/config.yaml if it exists), secrets.yaml beside it, ATH_*
-// variables, then flags. Ath adds the volume, identical on every node of its cluster:
+// variables, then flags. Ath adds the volume. What founds it is given to the nodes that may found
+// it, alike on each; a node that joins needs the volume's name alone of it (decision 81):
 //
 //   volume.name: the volume, 1 to 63 of a-z, 0-9 and '-', not starting or ending with '-'. Its
 //     metadata is the Dagda heads space `ath/volume/<name>`. Required.
@@ -19,11 +20,15 @@
 //   volume.name_max (14 to 255, default 255), volume.symlink_max (255 to 4,095, default 4,095),
 //     volume.xattr_value_max (1 to 65,536, default 65,536) and volume.link_max (8 to 2^32 - 1,
 //     default 65,000): the filesystem's limits, written in the volume's record at founding (M.26).
+//     Refused without volume.founders.
 //   volume.founders: the founding nodes' Dannan node ids, 32 hex digits each, at most prefix_max.
-//     Each takes an inode prefix in node id order (decision 29). Required.
-//   volume.founded: the founding time, Unix seconds, the root directory's times. Required.
+//     Each takes an inode prefix in node id order (decision 29). Without them the node founds
+//     nothing: it waits for a node that holds the volume and takes it from there.
+//   volume.founded: the founding time, Unix seconds, the root directory's times. Set with
+//     volume.founders, neither without the other.
 //   volume.root.uid, volume.root.gid (default 0) and volume.root.mode (octal permission bits,
-//     default 0755): the root directory's owner and mode at founding.
+//     default 0755): the root directory's owner and mode at founding. Refused without
+//     volume.founders.
 //   mount.path: where the volume is mounted, default /srv/ath/<volume.name>.
 //   storage.data.path, storage.data.limit, storage.data.reserve_free: the node's Dagda store's DATA
 //     backend, where file pieces live. Required.
@@ -62,7 +67,7 @@ struct VolumeSettings {
   std::string name;
   uint64_t extent_size = default_extent_size;
   meta::Limits limits;
-  // In the order given; founding orders them.
+  // In the order given; founding orders them. Empty on a node that joins.
   std::vector<merged::NodeId> founders;
   int64_t founded_ns = 0;
   merged::Edit::Root root;

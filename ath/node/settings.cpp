@@ -41,6 +41,9 @@ constexpr uint32_t mode_bits = 07777;
 // Unix seconds that fit in an int64_t of nanoseconds.
 constexpr int64_t founded_most = std::numeric_limits<int64_t>::max() / 1'000'000'000;
 constexpr int64_t id_most = std::numeric_limits<uint32_t>::max();
+// The settings only a founding reads, beside the founders and the time.
+constexpr const char* founding_only[] = {"volume.name_max", "volume.symlink_max", "volume.xattr_value_max", "volume.link_max",
+                                         "volume.root.uid", "volume.root.gid",    "volume.root.mode"};
 
 // Octal permission bits, 1 to 5 digits, or nothing.
 std::optional<uint32_t> octal_mode(const std::string& text) {
@@ -69,8 +72,8 @@ void add_settings(config::Reader& reader) {
            setting("volume.symlink_max", Kind::value, "the longest symbolic link target, bytes, 255 to 4095; default 4095"),
            setting("volume.xattr_value_max", Kind::value, "the largest extended attribute value, bytes, 1 to 65536; default 65536"),
            setting("volume.link_max", Kind::value, "the most links to one file, 8 to 4294967295; default 65000"),
-           setting("volume.founders", Kind::list, "the founding nodes' node ids, 32 hex digits each"),
-           setting("volume.founded", Kind::value, "the founding time, Unix seconds, the root directory's times"),
+           setting("volume.founders", Kind::list, "the founding nodes' node ids, 32 hex digits each; not set on a node that joins"),
+           setting("volume.founded", Kind::value, "the founding time, Unix seconds, the root directory's times; set with volume.founders"),
            setting("volume.root.uid", Kind::value, "the root directory's owner at founding; default 0"),
            setting("volume.root.gid", Kind::value, "the root directory's group at founding; default 0"),
            setting("volume.root.mode", Kind::value, "the root directory's permission bits at founding, octal; default 0755"),
@@ -118,8 +121,17 @@ VolumeSettings volume_settings(const config::Settings& settings) {
     out.limits.xattr_value_max = static_cast<size_t>(*most);
   if (const auto most = settings.number("volume.link_max", meta::link_max_least, meta::link_max_most)) out.limits.link_max = static_cast<uint32_t>(*most);
 
+  // Decision 81: a node told neither joins a volume others found, so what only a founding reads is refused.
   const auto founders = settings.list("volume.founders");
-  if (founders.empty()) throw config::ConfigError("volume.founders is required: the founding nodes' node ids");
+  const auto founded = settings.number("volume.founded", 0, founded_most);
+  if (founders.empty()) {
+    if (founded) throw config::ConfigError("volume.founders is required with volume.founded: the founding nodes' node ids");
+    for (const char* key : founding_only) {
+      if (settings.find(key)) throw settings.refuse(key, "set only with volume.founders: a node that joins takes it from the volume");
+    }
+  } else if (!founded) {
+    throw config::ConfigError("volume.founded is required with volume.founders: the founding time, Unix seconds");
+  }
   for (const auto& text : founders) {
     const auto id = dannan::identity::NodeId::parse(text);
     if (!id) throw settings.refuse("volume.founders", "node ids of 32 hex digits");
@@ -128,9 +140,7 @@ VolumeSettings volume_settings(const config::Settings& settings) {
   }
   if (out.founders.size() > merged::prefix_max) throw settings.refuse("volume.founders", "at most " + std::to_string(merged::prefix_max) + " nodes");
 
-  const auto founded = settings.number("volume.founded", 0, founded_most);
-  if (!founded) throw config::ConfigError("volume.founded is required: the founding time, Unix seconds");
-  out.founded_ns = static_cast<int64_t>(*founded) * 1'000'000'000;
+  if (founded) out.founded_ns = static_cast<int64_t>(*founded) * 1'000'000'000;
 
   if (const auto uid = settings.number("volume.root.uid", 0, id_most)) out.root.uid = static_cast<uint32_t>(*uid);
   if (const auto gid = settings.number("volume.root.gid", 0, id_most)) out.root.gid = static_cast<uint32_t>(*gid);

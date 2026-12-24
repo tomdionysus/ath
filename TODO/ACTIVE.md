@@ -60,7 +60,7 @@ Next, in order:
      F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
         unlock is then acknowledged on a minority, and the lock is stuck if those nodes are lost. It grants no lock
         twice: the register's own majority stops that. First, with C (decision 77). The red tests are designed in
-        `TODO/2026-12-24-fence-majority-tests.md`; the mend (decision 78) waits for keep-both on Dagda's develop.
+        `TODO/2026-12-24-fence-majority-tests.md`; the mend (decision 78) is released, below.
      B. No locks on four nodes or more before the 0.9.0 pin (decision 75).
      D. No retire or drain. Dagda has no drain call and no safe-to-remove signal, and a node's claims do not move
         (Dagda's reading of its code, 0.8.5 and develop alike). After Admission's roster removal and claims transfer,
@@ -72,10 +72,14 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node. The founders
      setting is in progress (1a).
-  1a. In progress, on the coordinator's word (2026-12-24): a joiner is not told the founders (decision 81). Tests first,
-     red, then `ath/node/settings.{h,cpp}` and `ath/node/space.{h,cpp}`, then the suite once and `check`; a 1-core claim
-     from `claim-board wait --any`, built in `/home/tom/ath/next` (item 2's way). Tests: `node_settings_test.cpp`,
-     `node_space_test.cpp`, and `MergedJoinerTest` in `merged_nodes_test.cpp`.
+  F is released (the coordinator, 2026-12-24): keep-both is on Dagda develop at 31dd64440 (its suite 1644 of 1644). Straight
+     after the placement entry now in hand: `HeadFence` drops its `majority` and calls `confirm_majority()`
+     (decision 78), red first on `TODO/2026-12-24-fence-majority-tests.md`. A register space founded from
+     0.9.0 keeps both by default; one founded earlier stays later-write-wins until its owner reforms it (Dagda).
+     Its prefix is Ath's own (the coordinator, 2026-12-24; a shared one from Louhi was offered and withdrawn): Dagda 31dd64440
+     against Dannan 0.15.0, built once when no run uses `next/prefix`, copied to `/home/tom/ath/next/prefix` on all four
+     nodes, and its path sent to the coordinator.
+  1a. Done (2026-12-24): a joiner is not told the founders (decision 81; `COMPLETED.md`).
   1b. E's paper is accepted (`TODO/2026-12-24-metadata-placement.md`, draft 2 with the coordinator's mends and Dagda's
      first view). Two parts are released to Ath, after 1a, one commit each:
      - Reserve the placement entry (decision 82): a value of `whole`, `filling` or `spread`, k and the stamps of
@@ -83,6 +87,13 @@ Next, in order:
        merge rule is a plain function over all three ("had seen" is the head's clock covering the change, never a time or
        arrival order, and the test forces both orders: the coordinator's condition), tested red first (`merged_format_test.cpp`, `merged_merge_test.cpp`).
        It cannot go in the 'v' record, which a merge refuses to see differ.
+       State (2026-12-24, uncommitted): the form is written in `format.{h,cpp}`, `merge.{h,cpp}`
+       (`Placement`, 'p', tag 9, `placement_key`, `placement_fault`, `merge_placement`, taken in `Merging::run`). The tests,
+       the code, the fuzz seeds and M.28 are written and none is built yet: `build/snap-placement-red/` holds the tests with
+       stubs, `build/snap-placement-green/` the whole. Running on neptune: `build/placement-run.sh`
+       (red, then green with the suite once), format, `check`, one commit.
+       Where both sides have seen the other and nothing is left of the stamps,
+       the join keeps them all, so it is never taken for a placement as founded.
      - Measure metadata per file (tree node bytes for a known tree), then a warning whose threshold comes from it.
      Tom's two questions (`whole` the default; EIO as the price of `spread` in a split) are in the coordinator's round.
      The spread half's code waits for Dagda, after placement with transfer; no version set.
@@ -98,7 +109,7 @@ Next, in order:
      `build/next-build.sh`). It builds each upstream into `next/prefix` once, until its `next/<name>.installed` is
      removed, then Ath's `release`, and writes `build.log` and `build.exit`. Jupiter has both upstreams built.
      `check` needs a git tree: `sh build/remote.sh <ip> 2 check <log>`, new files staged first.
-     F goes first with C, before locks are served (the coordinator, 2026-12-24); its mend needs keep-both on Dagda's develop.
+     F goes first with C, before locks are served (the coordinator, 2026-12-24).
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that

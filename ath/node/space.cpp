@@ -26,10 +26,13 @@ dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, con
   spec.magics = merged::replica_magics();
   // M.1: a commit is acknowledged once this node holds it; the merge converges the rest.
   spec.majority = false;
-  spec.founding = [parts, founders = volume.founders, root = volume.root, volume_record = merged::Volume{volume.extent_size, volume.limits},
-                   founded = volume.founded_ns](dagda::heads::TreeNodeStore& nodes) {
-    return merged::founding(parts->tree, nodes, founders, root, volume_record, founded);
-  };
+  // Decision 81: a node not told the founders founds nothing, and takes the head from a peer.
+  if (!volume.founders.empty()) {
+    spec.founding = [parts, founders = volume.founders, root = volume.root, volume_record = merged::Volume{volume.extent_size, volume.limits},
+                     founded = volume.founded_ns](dagda::heads::TreeNodeStore& nodes) {
+      return merged::founding(parts->tree, nodes, founders, root, volume_record, founded);
+    };
+  }
   // A node adds the prefixes it claimed to the head it stands on: a policy commit (decisions 48, 64).
   spec.reconfigure = [&joining](const dagda::heads::State& head) { return joining.reconfigure(head); };
   return spec;

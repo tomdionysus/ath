@@ -8,9 +8,10 @@
 // athd's own settings (ath/node/settings.h), read as the node-program helper reads them. What it
 // proves:
 //
-//   The volume    its name, founders and founding time are required, identical on every node; a
-//                 name is a short lowercase label; the founders are node ids, each named once and at
-//                 most prefix_max (decision 29); the founding time is Unix seconds.
+//   The volume    its name is required, a short lowercase label; the founders are node ids, each
+//                 named once and at most prefix_max (decision 29); the founding time is Unix seconds.
+//   Decision 81   a joiner is given neither founders nor founding time, and one without the other is
+//                 refused, as is a setting only a founding reads where there are no founders.
 //   M.26          the extent size defaults to 1 MiB (decision 39) and is a power of two from 4 KiB
 //                 to 64 MiB, and it is the store's extent size; the filesystem's limits default to
 //                 Part 1's and are set within their least and most.
@@ -26,6 +27,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ath/node/settings.h"
@@ -73,7 +75,7 @@ merged::NodeId id_of(char digit) {
   return out;
 }
 
-TEST(NodeSettings, AVolumesNameFoundersAndFoundingTimeAreRequired) {
+TEST(NodeSettings, AVolumesNameIsRequiredAndItsFoundersAndFoundingTimeGoTogether) {
   EXPECT_THROW((void)volume_settings(read({})), config::ConfigError);
   EXPECT_THROW((void)volume_settings(read({"--volume-founders", first, "--volume-founded", "1"})), config::ConfigError);
   EXPECT_THROW((void)volume_settings(read({"--volume-name", "shared", "--volume-founded", "1"})), config::ConfigError);
@@ -82,6 +84,38 @@ TEST(NodeSettings, AVolumesNameFoundersAndFoundingTimeAreRequired) {
   EXPECT_EQ(got.name, "shared");
   EXPECT_EQ(got.founders, (std::vector<merged::NodeId>{id_of('b'), id_of('1')}));
   EXPECT_EQ(got.founded_ns, int64_t{1765000000} * 1'000'000'000);
+}
+
+TEST(NodeSettings, AJoinerNeedsTheVolumesNameAlone) {
+  VolumeSettings got;
+  ASSERT_NO_THROW(got = volume_settings(read({"--volume-name", "shared"})));
+  EXPECT_EQ(got.name, "shared");
+  EXPECT_TRUE(got.founders.empty());
+  EXPECT_EQ(got.extent_size, default_extent_size);
+  EXPECT_EQ(got.mount, "/srv/ath/shared");
+  // The extent size is the store's too, so a joiner of a volume founded with another sets it.
+  ASSERT_NO_THROW(got = volume_settings(read({"--volume-name", "shared", "--volume-extent-size", "4096"})));
+  EXPECT_EQ(got.extent_size, 4096u);
+}
+
+// What only a founding reads would do nothing on a joiner: refused, naming the setting.
+TEST(NodeSettings, ASettingOnlyAFoundingReadsIsRefusedWithoutFounders) {
+  const std::vector<std::pair<std::string, std::string>> founding{
+      {"volume.name_max", "200"}, {"volume.symlink_max", "1000"}, {"volume.xattr_value_max", "4096"}, {"volume.link_max", "100"},
+      {"volume.root.uid", "990"}, {"volume.root.gid", "991"},     {"volume.root.mode", "0750"}};
+  for (const auto& [key, value] : founding) {
+    SCOPED_TRACE(key);
+    std::string flag = "--" + key;
+    for (auto& c : flag)
+      if (c == '.' || c == '_') c = '-';
+    EXPECT_NO_THROW((void)volume_settings(read(volume({flag, value}))));
+    try {
+      (void)volume_settings(read({"--volume-name", "shared", flag, value}));
+      ADD_FAILURE() << "accepted";
+    } catch (const config::ConfigError& refused) {
+      EXPECT_NE(std::string(refused.what()).find(key), std::string::npos) << refused.what();
+    }
+  }
 }
 
 TEST(NodeSettings, AVolumeNameIsAShortLowercaseLabel) {

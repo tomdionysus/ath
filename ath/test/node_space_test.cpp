@@ -12,7 +12,8 @@
 //                 this node holds it (M.1).
 //   Decision 29   founding is a function of the settings alone: founders named in any order found
 //                 one head, their prefixes in node id order.
-//   Decision 45   the founded head carries the volume's extent size and limits (M.26), which the
+//   Decision 81   a volume with no founders, a joiner's, founds nothing.
+//   Decision 45  the founded head carries the volume's extent size and limits (M.26), which the
 //                 engine reads back, and the root's owner, mode and times are the settings'.
 
 #include <gtest/gtest.h>
@@ -100,6 +101,18 @@ TEST(NodeSpace, TheSpecsReconfigureAddsAJoinersClaimedPrefix) {
   ASSERT_TRUE(joined.has_value());
   EXPECT_EQ(Codec::head_of(*joined).prefixes.at(4), node(9));
   EXPECT_EQ(founder.claim.claims(), 0u);
+}
+
+// Dagda founds nothing in a space whose spec has no founding.
+TEST(NodeSpace, AVolumeWithNoFoundersFoundsNothing) {
+  const auto parts = std::make_shared<const MergedParts>();
+  auto volume = a_volume();
+  volume.founders.clear();
+  Joined joiner(node(9));
+  const auto spec = space_spec(parts, volume, joiner.joining);
+  EXPECT_FALSE(spec.founding);
+  EXPECT_EQ(spec.name, "ath/volume/shared");
+  EXPECT_TRUE(spec.reconfigure);
 }
 
 TEST(NodeSpace, TheSpecHoldsItsPartsAlive) {

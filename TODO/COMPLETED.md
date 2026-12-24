@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## A node joins without being told the founders (decision 81, 2026-12-24)
+
+Audit gap C. On `feature/dagda-0.9`. A node given neither `founders` nor the founding time founds nothing and adopts the
+volume it finds; the two settings go together, and a setting only a founding reads is refused without them. Tests first,
+on neptune against Dannan 0.15.0 and Dagda bbad838c9: three of the six named tests red for the missing code, the other
+three green before it as guards; then `release` 584 of 584, once (5 more than the last gate), and `check` clean.
+
+- The joiner started first, with the lowest node id, founds nothing and does not hold the founders up.
+
 ## The build-ahead for Dagda 0.9.0, and a node's prefix claims (7b, decisions 79 and 80, 2026-12-24)
 
 On `feature/dagda-0.9`, local, unmerged until the tag: 6ead52d and 8394492. Ath builds against Dannan 0.15.0 and Dagda's

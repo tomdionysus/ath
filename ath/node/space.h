@@ -9,7 +9,8 @@
 
 // A volume's Dagda heads space (decision 28): the SpaceSpec athd opens it with, its codec, merge,
 // magics and tree the merged engine's, every node of every volume alike, and its founding the
-// volume's settings, so founders configured alike build one head (decision 29). Plain values: the
+// volume's settings, so founders configured alike build one head (decision 29); a node not told the founders has no
+// founding and takes the head from a peer (decision 81). Plain values: the
 // parts are held together, since the codec and the merge read through the tree and the tree through
 // its values, and the spec keeps them alive as long as Dagda holds it.
 
@@ -40,7 +41,8 @@ struct MergedParts {
 std::string space_name(const std::string& volume);
 
 // The space of `volume`, its parts `parts`. Every node of a cluster is given the same spec but its
-// reconfigure, this node's `joining` (decision 48), which outlives every space opened with it.
+// founding, which only a node told the founders has, and its reconfigure, this node's `joining`
+// (decision 48), which outlives every space opened with it.
 dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume, merged::Joining& joining);
 
 }  // namespace ath::node
