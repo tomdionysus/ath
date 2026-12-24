@@ -55,7 +55,8 @@ Next, in order:
      adds redundancy and capacity, no node and no permanent role special). Done and accepted by the coordinator, who
      takes A, D and E to Tom in one round and sequences every fix: no code for any of them, the founders setting
      included, until then. In order:
-     C. A joiner is read-only without 7b's real `PrefixClaim` (Dagda 0.9.0). In 0.1.0.
+     C. A joiner is read-only until the root serves the claims' space and hands the engine 7b's `AgreedPrefixClaim`:
+        the adapter is done, the wiring is step 3's. In 0.1.0.
      F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
         unlock is then acknowledged on a minority, and the lock is stuck if those nodes are lost. It grants no lock
         twice: the register's own majority stops that. First, with C (decision 77). The red tests are designed in
@@ -71,29 +72,22 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
      of every node, so there is no mount-only node.
-  2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on `feature/dagda-0.9`,
-     local, off `feature/athd-node`; this plan is current there. `CMakeLists.txt` names Dannan 0.15.0 and Dagda 0.8.6,
-     the number Dagda's develop (bbad838c9) still carries; the pin becomes 0.9.0, in `.github/workflows/ci.yml` too,
-     before the merge, which waits for the tag. The first build started on jupiter at 18:05Z on
-     2026-12-24 (cores by `claim-board wait --any`; never prefer a node). The sources are laid out on all four in
-     `/home/tom/ath/next`; `ssh root@<node> nice -n 19 sh /home/tom/ath/next/next-build.sh` (the original is
-     `build/next-build.sh`) builds both upstreams into `next/prefix`, then Ath's `release` from `next/ath`, and writes
-     `build.log` and `build.exit`. rsync Ath's tree to `next/ath` there first if it changed (without `build`, `.git`,
-     `.basemind`).
-     The known breaks are mended, uncommitted until they build: the null sinks, the root's `StandardSuite`, and the
-     store's key (decision 79). Three stubs stand on purpose, their tests to be seen red in that first build, and only
-     then written:
-       - `node::storage_key` (`TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused`): refuse a node without a key
-         as a ConfigError, else `StorageKey(node.key->derive(storage_key_label_v2, 32))`;
-       - the claims' stored form, `ath/merged/claim_form.cpp` (`PrefixClaimForm.*`): version 1, then the prefix as u32,
-         refusing 0, past `prefix_max`, another version or any other length;
-       - 7b's `ath/adapters/agreed_prefix_claim` (`AgreedPrefixClaimTest.*`), in the form of decision 80.
-     Mend what else shows, get the suite green once, release the cores, commit the pin's mends and 7b apart.
+  2. Done but for the tag: the build-ahead for the 0.9.0 pin (2026-12-24), on `feature/dagda-0.9`, local, off
+     `feature/athd-node`; this plan is current there. Ath builds and passes against Dannan 0.15.0 and Dagda's develop
+     (bbad838c9), 7b's adapter included (`TODO/COMPLETED.md`). At the tag: the pin becomes 0.9.0 in `CMakeLists.txt`
+     (now 0.8.6, the number that develop still carries) and in `.github/workflows/ci.yml`, the gate runs against the
+     tag, and the branch merges.
+     To build against a later develop before then: the sources are laid out on all four nodes in `/home/tom/ath/next`.
+     Claim cores (`claim-board wait --any`; never prefer a node), rsync Ath's tree to `next/ath` (without `build`,
+     `.git`, `.basemind`), then `ssh root@<node> nice -n 19 sh /home/tom/ath/next/next-build.sh` (the original is
+     `build/next-build.sh`). It builds each upstream into `next/prefix` once, until its `next/<name>.installed` is
+     removed, then Ath's `release`, and writes `build.log` and `build.exit`. Jupiter has both upstreams built.
+     `check` needs a git tree: `sh build/remote.sh <ip> 2 check <log>`, new files staged first.
      F goes first with C, before locks are served (the coordinator, 2026-12-24); its mend needs keep-both on Dagda's develop.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
-is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter (item 2 above).
+is both pins' move to Dagda 0.9.0 with 7b's adapter (item 2 above, done but for the tag).
 It merges to Ath's develop only after the upstream tag; nothing is packaged, released or deployed on an untagged
 pin; an integration fault goes to the upstream session and the coordinator at once.
 
@@ -113,7 +107,7 @@ Who waits on what, in order:
    The 0.9.0 tag is held (Tom's ruling, relayed by the coordinator, 2026-12-23) until Dagda keeps both sides of a
    register write when a split heals: about one stage longer, no date. Ath has no register space, so only the tag
    moves; the coordinator says when it lands.
-3. The same Dagda 0.9.0 (DurableStore): step 7b, the real `PrefixClaim` adapter, and locks served across nodes.
+3. The same Dagda 0.9.0 (DurableStore): serving the claims' space and the locks' in the root.
 4. Dannan's signed-char mend (decision 53): the deploy, and any amd64 package.
 5. Tom's word: the deb, and the install on the three volume nodes.
 
@@ -140,11 +134,10 @@ one disabled, the restore test of step 8) `ath/merged/joining.{h,cpp}`:
 the `PrefixClaim` port and `Joining`; the engine given a `Joining&`; `node::space_spec` given the reconfigure;
 `PrefixClaimFake` over a shared register in `ath/test/fakes/merged_fakes.h`, and HeadsFake running a reconfigure;
 engine tests (a joiner numbers under the prefix after the highest, claims once, a failed claim makes nothing), and
-`DISABLED_ANewNodeTakesAGoneFoundersPlace` enabled on the fake. (7b, later) the real adapter: one agreement
-register per volume, keyed by NodeId and the claim's index (decision 64) so a retry or a restart finds the same
-answer. The acceptors must keep the
-claim durably: Dannan's MemoryStore forgets its votes on a restart and
-could then grant one prefix twice. So 7b waits on Dagda's DurableStore (Dagda 0.9.0). Dannan 0.14.1's agreement
+`DISABLED_ANewNodeTakesAGoneFoundersPlace` enabled on the fake. (7b, the adapter done, 2026-12-24)
+`ath/adapters/agreed_prefix_claim.{h,cpp}` and `ath/merged/claim_form.{h,cpp}`, in the form of decision 80. Left for
+the root (step 3): serve the claims' space on Dagda's DurableStore, since Dannan's MemoryStore forgets its votes on a
+restart and could then grant one prefix twice; and give the adapter an executor whose thread never claims. Dannan's agreement
 offers what the claim needs (`serve` a space with an AcceptorStore, `change` a register by name with a deadline and
 an executor), so nothing is asked of Dannan. Macha's rpc_cluster file-data cases (`macha/docs/ath-map.md` on
 main) wait for G1.

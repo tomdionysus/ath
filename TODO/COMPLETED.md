@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## The build-ahead for Dagda 0.9.0, and a node's prefix claims (7b, decisions 79 and 80, 2026-12-24)
+
+On `feature/dagda-0.9`, local, unmerged until the tag: 6ead52d and 8394492. Ath builds against Dannan 0.15.0 and Dagda's
+develop (bbad838c9) with three mends: the null sinks, the root's `StandardSuite`, and the store's key, derived from the
+cluster key. `AgreedPrefixClaim` is the real `PrefixClaim`, on Dannan's agreement, proved over its simulated cluster;
+its stored form has a fuzz target. No root serves it yet. Green on jupiter: `check` clean, `release` 579 of 579 (11 more
+than the last gate). The first build, with stubs, failed on the ten tests of the new rules and no other.
+
+- Known and left: when two calls for one claim race for the very last prefix, one may be told that none is left; asked
+  again, it is answered.
+
 ## Dependency refresh: the checkout action (2026-12-24)
 
 Tom's dependency order of 2026-12-23. `actions/checkout` v5 to v7, Ath's only own pin: develop 2456369, pushed to origin
