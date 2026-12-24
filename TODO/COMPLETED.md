@@ -2,6 +2,18 @@
 
 The record, newest first, with the gate counts.
 
+## The locks' real registers and fence (M.16, decision 75, 2026-12-24)
+
+Step f. `AgreedLockRegisters` keeps the lock tables and the leases in a space of Dannan's agreement, and `HeadFence`
+publishes and awaits this node's own head on Dagda's space; the names and the lease's stored form are
+`ath/lock/register_form`, with the fuzz target `lock_register`. No mount uses them yet: the root wires them (step 3).
+Green on neptune, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 538 of 538 (12 more than the last gate): eight
+on Dannan's simulated agreement, four on three real Dagda nodes.
+
+- A lease change that answers absent, made or declined, forgets the lease, so an end whose first answer was in doubt is
+  forgotten too when it is asked again. A lease's beginning never answers absent, so none in use is forgotten.
+- The code was written before its tests ran, so each rule was broken once by a mutant: 17 of 17 caught.
+
 ## Locks through the mount (M.16, P.1 to P.5, 2026-12-24)
 
 Step e. The kernel's record locks, open file description locks and `flock` go through `Mount` to the cluster's locks; a

@@ -1,0 +1,267 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+// The lock registers on Dannan's real agreement, three nodes in its simulated world (M.16, decision 73;
+// the port's contract, ath/lock/ports.h):
+//
+//   - a change made on one node is what every node reads, and one that declines answers what it declined;
+//   - with no majority nothing is written, and the answer says so; a change that may have been made
+//     answers `failed`, and asking again settles it;
+//   - bytes that do not read back are refused, and never written over;
+//   - a lease that ended reads as none, and no node keeps anything of it;
+//   - a watcher hears of a file's table changed on another node, and of nothing else.
+
+#include <gtest/gtest.h>
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "ath/adapters/agreed_lock_registers.h"
+#include "ath/lock/register_form.h"
+#include "dannan/test/fixtures/sim/agreement.h"
+
+namespace ath::adapters {
+namespace {
+
+using namespace std::chrono_literals;
+using dannan::contract::Fault;
+using dannan::test::sim::Cluster;
+using dannan::test::sim::NetworkFaults;
+using dannan::test::sim::World;
+using lock::LeaseCount;
+using lock::Outcome;
+using lock::Stands;
+using lock::Table;
+
+constexpr lock::Deadline deadline = 2s;
+constexpr uint64_t many_steps = 100000;
+const meta::InodeRef file{7, 9};
+const lock::LeaseId lease{1, 2, 3};
+
+class AgreedLockRegistersTest : public ::testing::Test {
+ protected:
+  AgreedLockRegistersTest() : cluster(world, 3, NetworkFaults{}) {
+    // Every node asks for the notices, as the composition root does.
+    cluster.options_for = [this](size_t i) {
+      dannan::agree::ServeOptions out;
+      out.on_committed = [this, i](const dannan::agree::Notice& notice) { nodes.at(i)->locks.on_committed(notice); };
+      return out;
+    };
+    for (size_t i = 0; i < cluster.size(); ++i) {
+      cluster.crash(i);
+      cluster.restart(i);
+      nodes.push_back(std::make_unique<Node>(cluster, i));
+    }
+  }
+
+  struct Node {
+    Node(Cluster& cluster, size_t i) : registers(cluster.agreement(i), Cluster::space, cluster.time()), locks(registers) {}
+    dannan::agree::Registers registers;
+    AgreedLockRegisters locks;
+  };
+
+  template <typename T, typename Call>
+  Outcome<T> ask(Call call) {
+    auto got = std::make_shared<std::optional<Outcome<T>>>();
+    call(world.io.get_executor(), [got](Outcome<T> answer) {
+      EXPECT_FALSE(got->has_value()) << "answered twice";
+      *got = std::move(answer);
+    });
+    EXPECT_FALSE(got->has_value()) << "answered inline";
+    if (!world.run_until([&] { return got->has_value(); }, many_steps)) return Outcome<T>::failure(Fault::cancelled, "never answered");
+    return **got;
+  }
+
+  Outcome<Stands<Table>> change(size_t node, lock::Registers::TableEdit edit) {
+    return ask<Stands<Table>>([&](auto executor, auto done) { nodes.at(node)->locks.change(file, edit, deadline, executor, done); });
+  }
+  Outcome<Table> read(size_t node) {
+    return ask<Table>([&](auto executor, auto done) { nodes.at(node)->locks.read(file, deadline, executor, done); });
+  }
+  Outcome<Stands<LeaseCount>> change_lease(size_t node, lock::Registers::LeaseEdit edit) {
+    return ask<Stands<LeaseCount>>([&](auto executor, auto done) { nodes.at(node)->locks.change_lease(lease, edit, deadline, executor, done); });
+  }
+  Outcome<LeaseCount> read_lease(size_t node) {
+    return ask<LeaseCount>([&](auto executor, auto done) { nodes.at(node)->locks.read_lease(lease, deadline, executor, done); });
+  }
+
+  // Writes `bytes` as `name`'s value, beneath the adapter.
+  void put_raw(const data::Bytes& name, const data::Bytes& bytes) {
+    std::optional<bool> made;
+    nodes.at(0)->registers.change(
+        name,
+        [bytes](const auto&) {
+          dannan::agree::Changed out;
+          out.values = {bytes};
+          return out;
+        },
+        deadline, world.io.get_executor(), [&](const dannan::agree::Outcome& outcome) { made = outcome.committed; });
+    ASSERT_TRUE(world.run_until([&] { return made.has_value(); }, many_steps));
+    ASSERT_TRUE(*made);
+  }
+  std::optional<data::Bytes> raw(const data::Bytes& name) {
+    std::optional<dannan::agree::Outcome> got;
+    nodes.at(0)->registers.read(name, deadline, world.io.get_executor(), [&](const dannan::agree::Outcome& outcome) { got = outcome; });
+    if (!world.run_until([&] { return got.has_value(); }, many_steps) || !got->committed) {
+      ADD_FAILURE() << "the register was not read";
+      return std::nullopt;
+    }
+    return got->values.at(0);
+  }
+  // Lets the world run for `ms` more.
+  void pass(uint64_t ms) {
+    bool over = false;
+    world.after(ms, [&] { over = true; });
+    ASSERT_TRUE(world.run_until([&] { return over; }, many_steps));
+  }
+  // How many nodes keep anything under `name`.
+  size_t keeping(const data::Bytes& name) {
+    size_t out = 0;
+    const auto slot = dannan::agree::slot_of(name, Cluster::slots);
+    for (size_t i = 0; i < cluster.size(); ++i) out += cluster.store(i).state(slot, name) ? 1 : 0;
+    return out;
+  }
+
+  static std::optional<Table> lock_it(const Table& now) {
+    Table next = now;
+    next.set({lease, lock::Kind::record, 5}, 50, {{0, 9, lock::Mode::write}});
+    return next;
+  }
+  static std::optional<LeaseCount> begin(const LeaseCount&) { return std::optional<LeaseCount>(std::in_place, 1); }
+  static std::optional<LeaseCount> end(const LeaseCount& now) {
+    if (!now) return std::nullopt;
+    return std::optional<LeaseCount>(std::in_place, std::nullopt);
+  }
+
+  World world{61};
+  std::vector<std::unique_ptr<Node>> nodes;
+  Cluster cluster;
+};
+
+TEST_F(AgreedLockRegistersTest, AChangeOnOneNodeIsReadOnEveryNode) {
+  const auto empty = read(1);
+  ASSERT_TRUE(empty.ok()) << empty.message;
+  EXPECT_EQ(empty.value, Table());
+
+  const auto made = change(0, lock_it);
+  ASSERT_TRUE(made.ok()) << made.message;
+  EXPECT_TRUE(made.value.changed);
+  EXPECT_EQ(made.value.value, *lock_it(Table()));
+  for (size_t n = 0; n < nodes.size(); ++n) {
+    const auto seen = read(n);
+    ASSERT_TRUE(seen.ok()) << seen.message;
+    EXPECT_EQ(seen.value, made.value.value) << "node " << n;
+  }
+}
+
+TEST_F(AgreedLockRegistersTest, ADeclineAnswersWhatItDeclined) {
+  ASSERT_TRUE(change(0, lock_it).ok());
+  const auto declined = change(1, [](const Table&) { return std::nullopt; });
+  ASSERT_TRUE(declined.ok()) << declined.message;
+  EXPECT_FALSE(declined.value.changed);
+  EXPECT_EQ(declined.value.value, *lock_it(Table()));
+}
+
+TEST_F(AgreedLockRegistersTest, WithNoMajorityNothingIsWritten) {
+  // Node 0 reaches nobody.
+  for (size_t other : {size_t{1}, size_t{2}}) cluster.block(0, other);
+  EXPECT_EQ(change(0, lock_it).fault, Fault::unavailable);
+  EXPECT_EQ(read(0).fault, Fault::unavailable);
+  EXPECT_EQ(read_lease(0).fault, Fault::unavailable);
+  cluster.unblock_all();
+  const auto seen = read(1);
+  ASSERT_TRUE(seen.ok()) << seen.message;
+  EXPECT_EQ(seen.value, Table());
+}
+
+TEST_F(AgreedLockRegistersTest, AChangeInDoubtSaysSoAndIsSettledByAskingAgain) {
+  // The others hear node 0's accept and their answers are lost: cut off once the edit has run, which is
+  // after the promises came and before the accepts go.
+  const auto doubted = change(0, [this](const Table& now) {
+    for (size_t other : {size_t{1}, size_t{2}}) cluster.block(other, 0);
+    return lock_it(now);
+  });
+  EXPECT_EQ(doubted.fault, Fault::failed) << doubted.message;
+  cluster.unblock_all();
+  const auto settled = change(0, lock_it);
+  ASSERT_TRUE(settled.ok()) << settled.message;
+  const auto seen = read(2);
+  ASSERT_TRUE(seen.ok()) << seen.message;
+  EXPECT_EQ(seen.value, *lock_it(Table()));
+}
+
+TEST_F(AgreedLockRegistersTest, BytesThatDoNotReadBackAreRefusedAndKept) {
+  const data::Bytes strange{99, 1, 2};
+  put_raw(lock::table_name(file), strange);
+  put_raw(lock::lease_name(lease), strange);
+  EXPECT_EQ(read(1).fault, Fault::invalid);
+  EXPECT_EQ(change(1, lock_it).fault, Fault::invalid);
+  EXPECT_EQ(read_lease(1).fault, Fault::invalid);
+  EXPECT_EQ(change_lease(1, begin).fault, Fault::invalid);
+  EXPECT_EQ(raw(lock::table_name(file)), strange);
+  EXPECT_EQ(raw(lock::lease_name(lease)), strange);
+}
+
+TEST_F(AgreedLockRegistersTest, ALeaseThatEndedIsForgottenOnEveryNode) {
+  const auto begun = change_lease(0, begin);
+  ASSERT_TRUE(begun.ok()) << begun.message;
+  EXPECT_TRUE(begun.value.changed);
+  EXPECT_EQ(begun.value.value, LeaseCount(1));
+  const auto seen = read_lease(1);
+  ASSERT_TRUE(seen.ok()) << seen.message;
+  EXPECT_EQ(seen.value, LeaseCount(1));
+  pass(1000);
+  EXPECT_EQ(keeping(lock::lease_name(lease)), 3u) << "a lease in use was forgotten";
+
+  const auto ended = change_lease(1, end);
+  ASSERT_TRUE(ended.ok()) << ended.message;
+  EXPECT_TRUE(ended.value.changed);
+  EXPECT_FALSE(ended.value.value);
+  EXPECT_TRUE(world.run_until([&] { return keeping(lock::lease_name(lease)) == 0; }, many_steps)) << "the ended lease was kept";
+  const auto gone = read_lease(0);
+  ASSERT_TRUE(gone.ok()) << gone.message;
+  EXPECT_FALSE(gone.value);
+}
+
+TEST_F(AgreedLockRegistersTest, ALeaseEndedInDoubtIsForgottenWhenTheEndIsAskedAgain) {
+  ASSERT_TRUE(change_lease(0, begin).ok());
+  const auto doubted = change_lease(0, [this](const LeaseCount& now) {
+    for (size_t other : {size_t{1}, size_t{2}}) cluster.block(other, 0);
+    return end(now);
+  });
+  EXPECT_EQ(doubted.fault, Fault::failed) << doubted.message;
+  cluster.unblock_all();
+  const auto again = change_lease(0, end);
+  ASSERT_TRUE(again.ok()) << again.message;
+  EXPECT_FALSE(again.value.value);
+  EXPECT_TRUE(world.run_until([&] { return keeping(lock::lease_name(lease)) == 0; }, many_steps)) << "the ended lease was kept";
+}
+
+TEST_F(AgreedLockRegistersTest, AWatcherHearsOfATableChangedElsewhere) {
+  std::vector<meta::InodeRef> heard;
+  const auto token = nodes.at(2)->locks.watch(world.io.get_executor(), [&](const meta::InodeRef& changed) { heard.push_back(changed); });
+  ASSERT_TRUE(change_lease(0, begin).ok());
+  pass(1000);
+  EXPECT_TRUE(heard.empty()) << "a lease was told as a file's table";
+
+  ASSERT_TRUE(change(0, lock_it).ok());
+  ASSERT_TRUE(world.run_until([&] { return !heard.empty(); }, many_steps)) << "the change was never heard of";
+  EXPECT_EQ(heard.front().ino, file.ino);
+  EXPECT_EQ(heard.front().generation, file.generation);
+
+  nodes.at(2)->locks.unwatch(token);
+  pass(1000);
+  heard.clear();
+  ASSERT_TRUE(change(0, [](const Table&) { return std::optional<Table>(std::in_place); }).ok());
+  pass(1000);
+  EXPECT_TRUE(heard.empty()) << "told after unwatch";
+}
+
+}  // namespace
+}  // namespace ath::adapters

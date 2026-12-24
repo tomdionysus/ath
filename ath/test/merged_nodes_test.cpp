@@ -31,6 +31,10 @@
 //                 prefix, and commits once it has claimed one.
 //   Decision 48   that node claims the prefix after the founders' once, a policy commit puts it in
 //                 the head, and no founder claims.
+//   M.16          the locks' fence on the real heads (HeadFence): a clock published on one node
+//                 covers what was committed there before the call, a node that reached it reads all
+//                 of that at once, and one that cannot is told so at the deadline.
+//   Decision 75   a node cut off alone publishes nothing.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -49,6 +53,7 @@
 #include <thread>
 #include <vector>
 
+#include "ath/adapters/head_fence.h"
 #include "ath/merged/engine.h"
 #include "ath/merged/space_heads.h"
 #include "ath/node/space.h"
@@ -696,6 +701,141 @@ class MergedReplacementTest : public MergedNodesTest {
   std::optional<Attr> dir;
   std::optional<Attr> inner;
 };
+
+// The locks' fence on each founder's space, its work on a pool of its own, as athd gives it.
+class HeadFenceTest : public MergedNodesTest {
+ protected:
+  using Clock = dagda::heads::HeadClock;
+
+  struct Fenced {
+    Fenced(dagda::heads::Space& space, dannan::Time& time)
+        : fence(space, node_count / 2 + 1, pool.get_executor(),
+                [&time](std::chrono::milliseconds after, std::function<void()> task) { time.after(after, std::move(task)); }) {}
+    boost::asio::thread_pool pool{2};
+    adapters::HeadFence fence;
+  };
+
+  ~HeadFenceTest() override {
+    nodes.network().heal();
+    // The pool's work may wait on the network, which moves only while the world is stepped.
+    std::atomic<bool> finished{false};
+    std::thread joiner([&] {
+      for (const auto& one : fenced) one->pool.join();
+      finished = true;
+    });
+    (void)run_paced(world, [&] { return finished.load(); }, std::chrono::minutes(2));
+    joiner.join();
+    fenced.clear();
+  }
+
+  void start_fenced() {
+    start();
+    for (size_t i = 0; i < node_count; ++i) fenced.push_back(std::make_unique<Fenced>(*space_of(i), nodes.node(i).context().time()));
+  }
+
+  template <typename T>
+  using Got = std::shared_ptr<std::optional<Outcome<T>>>;
+
+  Got<Clock> publish(size_t n, std::chrono::milliseconds within = 10s) {
+    auto got = std::make_shared<std::optional<Outcome<Clock>>>();
+    fenced.at(n)->fence.publish(within, world.io.get_executor(), [got](Outcome<Clock> answer) { *got = std::move(answer); });
+    return got;
+  }
+  Got<Nothing> reach(size_t n, const Clock& clock, std::chrono::milliseconds within = 10s) {
+    auto got = std::make_shared<std::optional<Outcome<Nothing>>>();
+    fenced.at(n)->fence.reach(clock, within, world.io.get_executor(), [got](Outcome<Nothing> answer) { *got = std::move(answer); });
+    return got;
+  }
+  template <typename T>
+  Outcome<T> answer(const Got<T>& got) {
+    if (!run_paced(world, [&] { return got->has_value(); })) return Outcome<T>::failure(dannan::contract::Fault::cancelled, "never answered");
+    return **got;
+  }
+
+  Clock own_clock(size_t n) { return space_of(n)->fields(space_of(n)->local()).clock; }
+  static bool covers(const Clock& clock, const Clock& asked) {
+    return std::all_of(asked.begin(), asked.end(), [&](const auto& entry) { return dagda::heads::clock_covers(clock, {entry.first, entry.second}); });
+  }
+
+  std::vector<std::unique_ptr<Fenced>> fenced;
+};
+
+TEST_F(HeadFenceTest, ANodeThatReachedThePublishedClockReadsWhatWasCommittedBeforeIt) {
+  start_fenced();
+  const auto made = make(0, root_ino, "made");
+  ASSERT_TRUE(made);
+  const auto before = own_clock(0);
+  const auto published = answer(publish(0));
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_FALSE(published.value.empty());
+  EXPECT_TRUE(covers(published.value, before));
+  size_t holding = 0;
+  for (size_t n = 0; n < node_count; ++n) holding += covers(own_clock(n), before) ? 1 : 0;
+  EXPECT_GE(holding, 2u) << "no majority held what was published";
+  for (size_t n = 1; n < node_count; ++n) {
+    const auto reached = answer(reach(n, published.value));
+    ASSERT_TRUE(reached.ok()) << reached.message;
+    EXPECT_TRUE(names(n, root_ino, "made", made->ino)) << "node " << n << " reached the clock and reads without the change";
+  }
+}
+
+TEST_F(HeadFenceTest, AReachWaitsForTheHeadAndIsToldWhenItComes) {
+  start_fenced();
+  ASSERT_TRUE(make(0, root_ino, "first"));
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  nodes.network().partition({{0, 1}, {2}});
+  const auto missed = make(0, root_ino, "missed");
+  ASSERT_TRUE(missed);
+  const auto published = answer(publish(0));
+  ASSERT_TRUE(published.ok()) << published.message;
+
+  const auto late = answer(reach(2, published.value, 1s));
+  EXPECT_EQ(late.fault, dannan::contract::Fault::timed_out);
+  const auto waiting = reach(2, published.value, 60s);
+  (void)run_paced(world, [] { return false; }, 1000ms);
+  ASSERT_FALSE(waiting->has_value()) << "answered while the node was cut off";
+
+  nodes.network().heal();
+  const auto reached = answer(waiting);
+  ASSERT_TRUE(reached.ok()) << reached.message;
+  EXPECT_TRUE(names(2, root_ino, "missed", missed->ino));
+}
+
+TEST_F(HeadFenceTest, ANodeCutOffAlonePublishesNothing) {
+  start_fenced();
+  ASSERT_TRUE(make(0, root_ino, "first"));
+  nodes.network().partition({{0}, {1, 2}});
+  ASSERT_TRUE(run_paced(world, [&] { return alone(0); })) << "node 0 never saw its peers go";
+  ASSERT_TRUE(make(0, root_ino, "unheard"));
+  const auto refused = answer(publish(0));
+  EXPECT_EQ(refused.fault, dannan::contract::Fault::unavailable) << refused.message;
+
+  nodes.network().heal();
+  EXPECT_TRUE(eventually([&] { return answer(publish(0)).ok(); })) << "it never published once back";
+}
+
+// A publish asked while an earlier one is still confirming is answered by a later look at the head.
+TEST_F(HeadFenceTest, APublishAskedDuringAnotherCoversWhatWasCommittedBetween) {
+  start_fenced();
+  ASSERT_TRUE(make(0, root_ino, "first"));
+  ASSERT_TRUE(eventually([&] { return one_head(); }));
+  ASSERT_TRUE(answer(publish(0)).ok());
+
+  // Nobody hears node 0, so the first one's confirming waits.
+  for (size_t other : {size_t{1}, size_t{2}}) nodes.network().block(0, other);
+  const auto unheard = make(0, root_ino, "unheard");
+  ASSERT_TRUE(unheard);
+  const auto earlier = publish(0);
+  (void)run_paced(world, [] { return false; }, 100ms);
+  ASSERT_FALSE(earlier->has_value()) << "the first was not waiting";
+  ASSERT_TRUE(make(0, root_ino, "between"));
+  const auto between = own_clock(0);
+  const auto later = publish(0);
+  nodes.network().heal();
+  const auto published = answer(later);
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_TRUE(covers(published.value, between));
+}
 
 // rpc_cluster's replacement node, its first half: a new node, not a founder, adopts the volume the
 // founders made and recovers the namespace, and until it holds a prefix of its own (here its claim

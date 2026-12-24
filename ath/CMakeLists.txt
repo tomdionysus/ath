@@ -12,12 +12,15 @@
 # gains an install and export target (find_package(ath), ath::ath) with its public interface
 # (TODO/ACTIVE.md, step 3).
 add_library(ath STATIC
+  adapters/agreed_lock_registers.cpp
+  adapters/head_fence.cpp
   adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
   data/extent_map.cpp
   fs/filesystem.cpp
   fs/write_buffer.cpp
   lock/locks.cpp
+  lock/register_form.cpp
   lock/table.cpp
   merged/edit.cpp
   merged/engine.cpp

@@ -31,12 +31,19 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
-     Fencing locks: the rule (M.16), the form (decision 73) and steps a to e are done: `ath/lock/`,
-     `fs::Filesystem` over it (decision 74), and the mount and its FUSE session, `release` 526 of 526
-     (`TODO/COMPLETED.md`). What is left, red first:
-     f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
+     Fencing locks: the rule (M.16), the form (decision 73) and steps a to f are done: `ath/lock/`,
+     `fs::Filesystem` over it (decision 74), the mount and its FUSE session, and the real adapters.
+     f. The adapters are done: `ath/adapters/agreed_lock_registers`, `ath/adapters/head_fence` and the stored forms in
+        `ath/lock/register_form`, `release` 538 of 538 (`TODO/COMPLETED.md`). What is left is the root's (step 3): it
+        serves the registers' space and hands its `on_committed` notices to `AgreedLockRegisters`; it gives `HeadFence`
+        the roster's majority (decision 75) and an executor of its own of two threads, joined before the fence goes.
+        The registers' space needs acceptors that keep their votes across a restart, as 7b's does: on Dannan's
+        MemoryStore two nodes restarted could forget a lock or its fence. So the root serves locks across nodes only
+        with Dagda's DurableStore (Dagda 0.9.0); until then a mount's locks stay local to it.
+        The pinned Dannan and Dagda sources are on mars in `/home/tom/ath/ref`.
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
-     (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
+     (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
+     replica missed. LLMS.yaml says locks are local today: change it when they are not.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
@@ -71,7 +78,7 @@ Who waits on what, in order:
    The 0.9.0 tag is held (Tom's ruling, relayed by the coordinator, 2026-12-23) until Dagda keeps both sides of a
    register write when a split heals: about one stage longer, no date. Ath has no register space, so only the tag
    moves; the coordinator says when it lands.
-3. The same Dagda 0.9.0 (DurableStore): step 7b, the real `PrefixClaim` adapter.
+3. The same Dagda 0.9.0 (DurableStore): step 7b, the real `PrefixClaim` adapter, and locks served across nodes.
 4. Dannan's signed-char mend (decision 53): the deploy, and any amd64 package.
 5. Tom's word: the deb, and the install on the three volume nodes.
 
@@ -739,3 +746,12 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - A close interrupted while the cluster is out of reach answers `EINTR` and leaves its process's record locks to
       the release of the descriptor. Reason: made later, it could give up a lock the process had taken since. Its
       price: a killed process's record lock lasts until a child that inherited the descriptor closes it.
+75. The fence counts its majority over the whole roster, not over the active nodes (2026-12-24, within decision 73).
+    `Space::confirm_majority` needs half of the active nodes and one, so a node cut off alone confirms its own head as
+    one of one. M.16 says a majority of the nodes: a lock given up on such a head, and the node then lost, would leave a
+    clock in the register that no head ever covers. `HeadFence` is given the majority wanted and refuses fewer holders
+    as `unavailable`, which `lock::Locks` tries again.
+    - Dagda 0.9.0 counts over the agreed roster itself and waits for that many holders (Dagda's answer, 2026-12-24), so
+      the check is then only a second one, and no overload is made. Until then a volume of five nodes with two down may
+      stop at two holders where three are wanted, and the lock is not given up. The first volume has three nodes, where
+      the two counts agree. Serve no locks on four nodes or more before the 0.9.0 pin.
