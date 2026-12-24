@@ -2,6 +2,21 @@
 
 The record, newest first, with the gate counts.
 
+## Metadata per file, measured (E, step 2's first half, 2026-12-24)
+
+`MergedEditTest.MetadataGrowsInProportionToTheFiles`: files of a 24-byte name, a hundred to a directory, no attributes; the
+bytes are the tree's nodes, the directories' share included, on one node holding the whole tree. It passed on neptune, run
+once alone, since the suite's last run (597); `check` clean. It records figures and has no code to be red for.
+
+| Pieces a file | Bytes a file |
+|---|---|
+| 0 | 511 |
+| 1 | 708 |
+| 64 | 12870 |
+
+- 500 files and 2000 cost the same each, within a tenth: the cost follows the files and their pieces.
+- Not in it: what Dagda's store adds to a tree node, and nodes superseded and not yet collected.
+
 ## The fence counts the cluster's members (F, decision 78, 2026-12-24)
 
 On `feature/dagda-0.9`. `HeadFence` was given its majority once, so in a cluster that had grown a minority could pass it. It

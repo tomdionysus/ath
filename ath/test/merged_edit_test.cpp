@@ -229,6 +229,45 @@ TEST_F(MergedEditTest, FoundingAVolumePlacesItsMetadataWhole) {  // Decision 82,
   EXPECT_EQ(written->second, std::optional<Item>(Placement{Placement::State::whole, 3, {}}));
 }
 
+// What a file's metadata costs a node that holds the whole tree: the bytes of the tree's nodes, over
+// its files. In proportion to the files, whatever each one holds, so a volume's metadata can be
+// foretold from its count of files and pieces. The figures are kept as the test's properties.
+TEST_F(MergedEditTest, MetadataGrowsInProportionToTheFiles) {
+  constexpr size_t in_directory = 100;
+  uint32_t piece_number = 0;
+  // Makes `count` files of `pieces` pieces each, a directory's worth to a change; the bytes each cost.
+  const auto cost = [&](const std::string& under, size_t count, size_t pieces) {
+    const uint64_t before = tree.stats(*root, store).bytes;
+    for (size_t made = 0; made < count; made += in_directory) {
+      const Attr dir = make(root_ino, under + std::to_string(made), directory());
+      const auto filled = run([&](Edit& e) {
+        for (size_t i = 0; i < in_directory; ++i) {
+          const auto file = e.make(dir.ino, "a-name-of-24-bytes-" + std::to_string(10000 + i), regular(), owner);
+          if (!file.ok()) return meta::Reply<>::refusal(file.error);
+          for (size_t n = 0; n < pieces; ++n) {
+            data::PieceRef laid = piece(0, 1 << 20);
+            ++piece_number;
+            for (size_t byte = 0; byte < 4; ++byte) laid.name[byte] = laid.object[byte] = static_cast<uint8_t>(piece_number >> (8 * byte));
+            const auto wrote = e.write(file.value.ino, uint64_t{n} << 20, laid, 0, 1 << 20, owner);
+            if (!wrote.ok()) return meta::Reply<>::refusal(wrote.error);
+          }
+        }
+        return meta::Reply<>::success();
+      });
+      EXPECT_TRUE(filled.ok()) << meta::error_name(filled.error);
+    }
+    return static_cast<double>(tree.stats(*root, store).bytes - before) / static_cast<double>(count);
+  };
+  for (const size_t pieces : {size_t{0}, size_t{1}, size_t{64}}) {
+    SCOPED_TRACE(std::to_string(pieces) + " pieces a file");
+    const std::string under = "d" + std::to_string(pieces) + "-";
+    const double few = cost(under + "few-", 500, pieces);
+    const double many = cost(under + "many-", 2000, pieces);
+    RecordProperty("bytes_a_file_of_" + std::to_string(pieces) + "_pieces", std::to_string(many));
+    EXPECT_NEAR(many / few, 1.0, 0.1) << few << " bytes a file, then " << many;
+  }
+}
+
 TEST_F(MergedEditTest, TheVolumesLimitsJudgeEveryOperation) {  // M.26, C.1, K.6, X.3, T.1, F.1
   // Before the record, the defaults.
   EXPECT_EQ(edit().make(root_ino, std::string(256, 'n'), regular(), owner).error, Error::name_too_long);
