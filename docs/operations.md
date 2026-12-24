@@ -262,6 +262,17 @@ P.1 and P.5, and these additions.
   - A file the merge leaves with no name is removed, as an unlink of its last name would.
 - **M.15** `O_EXCL`, `RENAME_NOREPLACE`, `RENAME_EXCHANGE` and every other "fails if it exists" check is decided
   on the node making the change only; two sides may each succeed, and the merge then follows M.7.
+  - A mount may be set to decide `O_EXCL` and `RENAME_NOREPLACE` across the cluster. Each then holds a lock on the
+    name, its directory and the name in it, taken as M.16 takes one: it is granted once this node's head has come as
+    far as the last holder's, so a name made under the lock on any node gives `EEXIST` here.
+  - It succeeds only when a majority of the nodes hold this node's head with the change in it, and the lock was still
+    held then. So of two such requests for one name, on any two nodes, at most one is told it made the name.
+  - Without a majority it waits to the mount's deadline, then gives `EIO`; when the lock was never granted, nothing
+    was made. When the lock was lost, or the majority went, after the change was made, it gives `EIO` too, and the
+    name may exist, as after any change that timed out.
+  - Nothing else takes this lock: not `mkdir`, `mknod`, `symlink`, `link`, an `O_CREAT` without `O_EXCL` or another
+    rename, and no request on a mount without the option. One of these on another node may make the same name at the
+    same moment, and the merge then follows M.7.
 - **M.16** Locks follow P.1 to P.6 across every node of the cluster, and a lock is a fence: what was written under a
   write lock is read by whoever holds the range next, on any node.
   - A lock is taken and given up through Dannan's agreement, so on a side of a split without a majority none is

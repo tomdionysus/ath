@@ -44,11 +44,17 @@ Next, in order:
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
      replica missed. LLMS.yaml says locks are local today: change it when they are not.
-     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress, designed, nothing written yet.
-     a. `docs/operations.md` M.15 rewritten to decision 76, saying plainly what does not take the lock.
-     b. `ath/lock/`: the lock on a name, its register's tagged name beside `table_name` and `lease_name` (with the
-        fuzz smoke), "held by another" told apart from "no majority" (`Locks::try_lock` answers `conflict` for both),
-        and a release that says whether the lock was still there. Check first whether `Locks::unlock` already does.
+     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress; the rule is written, no code yet.
+     a. Done: `docs/operations.md` M.15.
+     b. `ath/lock/`: what a register is for becomes a file or a name in a directory (a small value type that an
+        `InodeRef` converts to, in `ports.h`, `locks.*`, `register_form.*`, the adapter and the fakes), its stored name
+        with a tag of its own beside `table_name` and `lease_name`, and the fuzz smoke. `Locks` gains one operation,
+        confirm: publish this node's head, then raise the fence only if the holder still has its lock in the table,
+        else answer `failed`. `unlock` cannot serve: it answers success for a lost lock, and asked again it cannot tell
+        a lock lost from one it gave up already. Confirm asked again is the same as asked once.
+        The lock is taken with the blocking `lock`, interrupted at the deadline: nothing needs telling "held" from "no
+        majority", as both end in `EIO`. A name found taken once the lock is granted is `EEXIST`.
+        Order: lock, make, confirm, answer; then the lock is given up with nobody waiting (`forget`).
      c. `fs::Filesystem`: `make` and `rename` take the lock when asked. `make` has no exclusive flag today, and
         `Mount::create` (`ath/mount/mount.cpp:472`) drops `O_EXCL` from the kernel's flags: carry it through.
      d. The mount option, off by default, in `mount::Options`, and LLMS.yaml.
@@ -770,10 +776,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       NOREPLACE"); a node without a majority waits to the mount's deadline, then answers `EIO`, with nothing created.
     - The form put to Tom: a short lock on the name (directory and name). Take it, wait until this node's head covers
       the last holder's fence, make the change, wait until a majority holds the head, then raise the fence and drop
-      the lock in one change of the register. It costs several round trips for each create.
+      the lock. The fence is raised first, only while the lock still stands, and the lock given up after the answer.
+      It costs several round trips for each create.
     - So `mkdir`, `mknod`, `symlink`, `link`, a plain `O_CREAT` and a plain rename do not take it, nor does a mount
       without the option: any of them can still make the same name on another node, and the merge follows M.7.
-    - Proposed here, not asked of Tom: success is answered only when the last change finds the lock still held. A
+    - Proposed here, not asked of Tom: success is answered only when raising the fence finds the lock still held. A
       holder whose lease lapsed, or whose publish reached no majority by the deadline, answers `EIO`, and its file may
       exist, as with any change that timed out. So two nodes are never both told they made the name. "Nothing created"
       holds whenever the lock was not taken.
