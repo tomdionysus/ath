@@ -62,7 +62,7 @@ The store node checks uid, gid, subtree, read-only and expiry. Within those limi
 bits (C.4). A client whose capability allows any uid is trusted to say who is asking, as with NFS `sys`: such a
 capability is equal to root within its subtree. The docs say so, and issuing one needs a setting of its own.
 
-## How an inode is named (new in draft 3, proposed)
+## How an inode is named (accepted, decision 87)
 
 Step 2's messages name an inode by its number and generation alone. A client can guess those, and so reach a file outside
 its subtree. Design 4.3 already asks for more: a handle, given only for an inode the client reached from its root, which a
@@ -82,7 +82,7 @@ store node can authenticate.
 
 It changes the messages' form, which nothing uses yet. Dannan 0.15.0 has what it needs: `crypto::Mac`, and
 `Identity::derive_key(label)`, the same key on every node, derived from the cluster key. A store node that holds no
-cluster key (joined by certificate alone) has no such key: `derive_key` throws there. Proposed: such a node serves no
+cluster key (joined by certificate alone) has no such key: `derive_key` throws there. Such a node serves no
 clients, and says so at its start. A new cluster key ends every handle: the client is told `ESTALE` and looks up again.
 
 ## What it promises while connected
@@ -90,16 +90,8 @@ clients, and says so at its start. A new cluster key ends every handle: the clie
 - **write** returns once the bytes are in the client's memory, within its bound (M.5's wait when full).
 - **Its own changes** are seen at once (M.2), and other nodes' as the store node it uses sees them.
 - **Locks and cluster-wide `O_EXCL`** are as on a store node (M.15, M.16).
-- **fsync** needs a decision. M.4 has the pieces in Dagda to quorum but the namespace change on one node's disk only,
-  and does not wait for others. On a store node that is sound, since losing the node loses the program too. A client's
-  program outlives the store node, and would see an fsynced change vanish.
-
-  | A client's `fsync` answers when | Cost | If the store node is then lost for good |
-  |---|---|---|
-  | The store node has it (M.4) | None | The change may be lost after success |
-  | A majority of members has it (**recommended**) | One exchange between nodes; no `fsync` on the smaller side of a split | Kept |
-
-  The second needs only `Fence::publish`, which exists. The first could be offered as a setting.
+- **fsync** answers once the store node has the change (M.4), as on a store node (Tom, decision 86). A client's program
+  outlives its store node, so a store node lost for good can lose a change the client was told was saved.
 
 ## What it promises when cut off
 
@@ -127,7 +119,7 @@ bytes. Say a client's write over the first of two appends is lost before it land
 the second. The first now carries the newer stamp too, so the repeat would leave it, answer success, and the client's
 bytes would be nowhere.
 
-- **Mend (recommended):** a fixed range also keeps the stamp of the change that laid its bytes. A repeat compares that
+- **Mend (accepted, decision 88):** a fixed range also keeps the stamp of the change that laid its bytes. A repeat compares that
   one; a merge goes on using the other, so M.7b does not change. It adds a field to the stored form of a range, which
   costs least now, before any release.
 - **Without it:** a repeat that meets any newer range not of its own piece answers `EIO`. Nothing is lost in silence,
@@ -158,7 +150,7 @@ under them are dropped, and those descriptors give `EIO` until closed (P.5, M.16
 margin later, on its own clocks.
 
 **With the smaller side of a split.** The client has what a store node there has: reads and changes go on, locks and
-cluster-wide `O_EXCL` do not, and `fsync` waits if the recommendation above is taken.
+cluster-wide `O_EXCL` do not, and `fsync` answers from the store node it uses.
 
 ## Settings
 
@@ -179,11 +171,11 @@ enough to start.
    did not write.
 4. The client's ports over a fake connection. Tests: a move carries the clock and no read is older than it; a lost
    append gives `EIO` and is not sent twice; a lease renewed through a second node keeps its locks, and one renewed
-   too late does not. The `fsync` tests wait for Tom's answer.
+   too late does not. `fsync` answers once the store node has the change.
 5. Capabilities: issued, checked, expired, revoked. Post-quantum on both ends through Dannan's listener and connector.
 6. The root's wiring and the settings. Then one run on the nodes: a client with no store, its store node stopped.
 
-Steps 2 to 4 are released, over fakes, red first. Step 1 follows Tom's `fsync` answer. Steps 1 to 4 need nothing from
+Steps 2 to 4 are released, over fakes, red first. Steps 1 to 4 need nothing from
 upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge for the Dagda 0.9.0 tag. Decision 4
 asks for full capabilities from the start, so no client connects before step 5. Kernel caching and delegations (design
 4.6) are left out: without them every lookup is a round trip, which is right but slow, and they come after a
@@ -191,9 +183,12 @@ measurement.
 
 ## Decisions
 
+All answered; the reasons are in `TODO/ACTIVE.md`.
+
 Taken by the coordinator (2026-12-24): a client rather than a member, and the line as cut; it goes after 0.1.0; steps
 2 to 4 start now.
 
-For Tom, in the coordinator's round:
-1. Does a client's `fsync` wait for a majority (recommended), or answer as M.4 does on a store node?
-2. Should a store node's own `fsync` wait for a majority too, as CephFS's does? (Added by the coordinator.)
+1. A client's `fsync` answers once its store node has the change, as M.4 does (Tom, decision 86). A store node's own
+   does not change.
+2. Inodes are named by authenticated handles (decision 87).
+3. A range fixed in place keeps the stamp of the change that laid its bytes (decision 88).

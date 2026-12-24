@@ -80,22 +80,28 @@ Next, in order:
         - Done: the capability as a value and what a request alone shows it to break, `client::Capability` and
           `client::refusal`, 650 of 650 (`TODO/COMPLETED.md`). Left to the service: whether an inode lies in the
           subtree. Left to step 5: the client's certificate, the quota, issuing and revoking.
-        - Next, nothing of it written yet: the service, all but that write, red first over the existing fakes
+        - Next, in this order: the handles (decision 87), the repeated write (decision 88), the session's service
+          below, and step 1 with the `fsync` tests (decision 86), which may go at any time.
+          The handles' form, chosen from the code, nothing of it written yet: the operations keep their `InodeRef`s,
+          and `Request` and `Response` gain a list of proofs beside them, one for each inode the operation names or the
+          answer's attributes give, in their order. So one function lists an operation's inodes, naming every
+          operation so that a new one does not compile until it is decided, and one place checks them all. The
+          count follows from the message and is not carried. A proof is the 48-byte tag of Dannan's `crypto::Mac`
+          (`compute`, and `verify` in constant time) over the capability's id, the inode and its generation, each of
+          fixed width. A generation of 0 names any file, so it is never proved and never accepted. The key is
+          `derive_key` under a label that names the volume (Ath has no volume id type), given to the class by the
+          root. `Capability` gains an `id`. Files: `ath/client/handles.h`, `.cpp`, `ath/test/client_handles_test.cpp`,
+          with the message tests and the fuzz seeds. Also `Begin`'s answer is the root's `Attr` with its proof.
+          Tests to see red: a proof for another inode, generation, capability or key is refused, as is a changed or
+          missing one; every operation that names an inode is refused without its proof.
+        - Then, nothing of it written yet: the service, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
           `StagePins` and a `RegisterLocks` made `when_asked`. Its tests are step 3's in the client paper.
-          Found by reading (2026-12-24): design 4.3 gives a client authenticated handles, only for inodes it reached
-          from its root, but step 2's messages carry a bare `InodeRef`, which a client can guess. A set of reached
-          inodes kept by the session would do on one store node, but not after a move to another, which has no such
-          set. So the messages need the handle's authenticator, made with a cluster key through Dannan's crypto
-          ports; version 1 is unreleased, so the form may still change. Proposed in the
-          client paper's draft 3, "How an inode is named"; Dannan 0.15.0 has the Mac and the cluster-wide key it
-          needs. It waits on the coordinator's yes, as the repeated write does, before the messages change.
           Also to state there: a `Write` or `Append` may name only a piece this session staged, or a client could
           read any piece whose id it knew by writing it into its own file.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
-        Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
-        Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
+        Then 4 (the client's ports). Step 1 and the `fsync` tests are released (decision 86).
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
@@ -903,3 +909,14 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     last answer of each slot, for changes only, until the slot's next request. Rejected: a fixed window of numbers, and
     a client's "oldest unanswered number", since one lock waited for without end would keep every later answer. Reads
     are run again, since their answers can be 64 MiB. An operation not listed as a read is kept as a change.
+86. A client's `fsync` answers once its store node has the change (Tom, 2026-12-24, through the coordinator: "One node,
+    as now"). It is M.4, the same as on a store node. A store node lost for good can lose a change that a client was
+    told was saved, and `docs/operations.md` says so plainly. A majority was recommended and not taken.
+87. A client names an inode by an authenticated handle (the coordinator, 2026-12-24; the client paper, "How an inode is
+    named"). The key comes from the cluster's, so any store node can check another's handle, and a move needs no
+    table. A directory's chain of parents is checked on each use. A file once reached stays reachable until the
+    capability ends, and the docs say so. `Write` and `Append` name only a piece the session staged. A store node with no
+    cluster key serves no clients and says so at its start. Built before the session.
+88. A range fixed in place (M.7b) also keeps the stamp of the change that laid its bytes (the coordinator, 2026-12-24),
+    in the stored form, before 0.1.0. Without it, a write sent again that meets a newer range not of its own piece
+    could only give `EIO`. Red first, with the lost write over append 1 as a forced test.
