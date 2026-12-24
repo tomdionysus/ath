@@ -54,6 +54,10 @@ Next, in order:
         - `flock` is a lock of the whole file by the open file description. `Filesystem::release` gives up all that was
           taken through the handle, so `op_release` needs no lock call. To check on a node: that an
           open-file-description lock reaches the daemon as a record lock with an owner of its own, and goes at release.
+        - Two faults already in `Mount`, to mend with it, each with a red test: an interrupt that comes during an engine
+          call is forgotten if the request then waits for the cluster (it should answer `EINTR` there); and a `release`
+          past `in_flight` is refused `EAGAIN`, which the kernel ignores, so the handle and its locks would stay. What
+          gives something up (release, close, unlock) is never refused by the bound.
         - Tests: `mount_mount_test.cpp` for the rules, with a second `MountLocks` on the same `LockCluster` as the other
           node; `adapters_fuse_session_test.cpp` for `fcntl`, `flock` and an interrupted wait on a real mount.
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
