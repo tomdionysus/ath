@@ -262,7 +262,26 @@ P.1 and P.5, and these additions.
   - A file the merge leaves with no name is removed, as an unlink of its last name would.
 - **M.15** `O_EXCL`, `RENAME_NOREPLACE`, `RENAME_EXCHANGE` and every other "fails if it exists" check is decided
   on the node making the change only; two sides may each succeed, and the merge then follows M.7.
-- **M.16** Locks exclude only among clients of one node.
+- **M.16** Locks follow P.1 to P.6 across every node of the cluster, and a lock is a fence: what was written under a
+  write lock is read by whoever holds the range next, on any node.
+  - A lock is taken and given up through Dannan's agreement, so on a side of a split without a majority none is
+    granted. A blocking request there waits until it is granted or interrupted. A non-blocking one waits to the
+    mount's deadline, then gives `EAGAIN`.
+  - Giving up a write lock, or turning it into a read lock, first commits what the file has buffered, waits until a
+    majority of the nodes hold this node's head, and records with the lock how far that head goes. A request is
+    granted only once its own node's head has come that far.
+  - `fsync` of a file on which the mount holds a write lock does and records the same before it returns, so what it
+    made durable is read by the next holder even if this one dies.
+  - A mount holds its locks by a lease it renews while it has any. A lease not renewed for its period, and a margin,
+    on the clock of the node waiting for the lock, is ended through the agreement, and its locks go (P.5). The
+    holder counts its period from before it asked for the renewal, so it always stops first.
+  - A mount whose lease has run out does not know whether its locks stand. Every operation on a descriptor that
+    holds one waits, by C.7, until the lease is renewed, and then goes on, or is found ended, and then gives `EIO`.
+  - What a holder committed on its own node and had neither released nor made durable by `fsync` when its lease ended
+    reaches the others later, and merges as any change made on another side of a split does.
+  - `flock` locks and record locks do not exclude each other, as on a local Linux filesystem. No order is promised
+    among requests waiting for one lock. `F_GETLK` gives the holder's process id when it is on the same mount, and 0
+    when it is not.
 - **M.17** Quota is enforced on each side of a split. After a merge the total may be over; further writes then give
   `EDQUOT` until it is under.
 - **M.18** Inode numbers follow C.2. A number is a 24-bit prefix the making node holds above a 40-bit counter

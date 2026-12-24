@@ -31,23 +31,16 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
-     Fencing locks are at the design: nothing is written. What was read, 2026-12-24, in the pinned 0.14.2 / 0.8.5
-     headers, is that nothing is missing upstream:
-     - The lock register: `dannan::agree::Registers` (`agree/registers.h`): `change` with a pure function that may
-       decline, a strict `read`, `forget`, each with a deadline; a minority side is refused. An unknown outcome is
-       asked again under an `OperationId` kept in the value's `AppliedWindow` (`agree/operations.h`). A waiter is
-       woken by `ServeOptions::on_committed`, not by polling.
-     - Release's half of the fence: flush the file, then `dagda::heads::Space::confirm_majority()` (throws
-       `CommitNotReplicated` when a majority do not hold the head); the head's clock (`HeadClock`, `encode_clock`)
-       goes in the register.
-     - Acquire's half: wait on `Space::watch` until this node's own head covers that clock (`clock_covers`).
-     To settle in the rules, before code: how long a lease runs and how it is renewed; the order when a holder's lease
-     lapses (P.5's `EIO`, decision 18, must hold on the old holder before another is granted); what a lapsed holder's
-     missing clock means for the next one; what the acquirer waits for of the pieces, which `confirm_majority` does
-     not cover (M.4 publishes them to quorum first). Then, each red first: the range table as plain code (P.3; its
-     bytes a parser with a fuzz target), the register and head ports with fakes, the lock service, FUSE's getlk, setlk,
-     flock and interrupt in `ath/mount` and `ath/adapters/fuse_session`. LLMS.yaml says locks are local today: change
-     it when they are not.
+     Fencing locks: the rule (M.16) and the form (decision 73) are written, no code yet. In order, each red first:
+     a. `ath/lock/table.{h,cpp}`: a file's lock register as a value (P.3's ranges, conflicts, the fence clock) and
+        its bytes, version 1, a bounded parser with a fuzz target.
+     b. `ath/lock/ports.h`: the register port and the fence port, with fakes in `ath/test/fakes/`.
+     c. `ath/lock/locks.{h,cpp}`: the mount's locks and its lease.
+     d. `fs::Filesystem`: publish on release and `fsync`, and P.5's wait and `EIO` on a handle holding a lock.
+     e. `ath/mount` and `ath/adapters/fuse_session`: getlk, setlk, flock, interrupt.
+     f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
+     Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
+     (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
@@ -692,3 +685,28 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - The rest of decision 70 stands. A size kept in the record without its appends was considered and is not needed:
       a write that grows a file sets the size.
     - Reason: a log appended on two nodes is the common case, and each merge should cost the new appends.
+
+73. The form of the fencing locks (M.16, 2026-12-24, within decision 61). Nothing is missing in Dannan 0.14.2 or
+    Dagda 0.8.5.
+    - One register per file, named by inode number and generation, holding every owner's ranges and the fence, a head
+      clock joined over releases. A change sets one owner's whole list of ranges, so it may be asked again after an
+      unknown outcome without harm, and needs no `AppliedWindow`: an owner's changes go one at a time, and a later
+      committed one orders any earlier one left in doubt.
+    - The fence is the clock in the register, not Dagda's `caught_up` answer: that counts the nodes this one thinks
+      active, and two nodes may think differently. Release uses `Space::confirm_majority`; acquire waits on
+      `Space::watch` until `clock_covers`. The register is taken first and the wait comes after, as the fence is
+      only fixed once no one else can move it; a wait that fails gives the lock back.
+    - `fsync` under a write lock records the fence too. Reason: a database's commit must be seen by the node that
+      takes over when its holder dies, and a dead holder records nothing.
+    - A read lock given up records nothing: nothing was written under it.
+    - One lease register per mount, only while it holds a lock: a counter, no time. The waiter times it on its own
+      monotonic clock from when it first read that count, and ends it by a change that holds only if the count has
+      not moved. Reason: no two clocks need agree. An absent lease is an ended one, and an ended one is never
+      renewed: later locks are taken under a new lease.
+    - 30 s period, renewed at a third of it, a tenth more as the waiter's margin, configurable. Reason: well inside
+      NFSv4's 90 s and CephFS's 60 s, at one small change per mount in 10 s.
+    - A lapsed holder waits rather than failing at once. Reason: with nobody else wanting the lock, a short cut in
+      the network costs it nothing; `EIO` comes only when the lock is truly lost (decision 18).
+    - A waiter wakes on the register's commit notice, with a timed strict read behind it, since notices are best
+      effort; the same read is what times the holder's lease.
+    - An open-file-description lock goes at its handle's release: the kernel sends no unlock for it at close.
