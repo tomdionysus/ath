@@ -17,6 +17,7 @@ add_library(ath STATIC
   adapters/head_fence.cpp
   adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
+  client/capability.cpp
   client/message.cpp
   client/requests.cpp
   data/extent_map.cpp

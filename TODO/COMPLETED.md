@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## What a client's capability allows (mount-only machine, step 3's third part, decision 84, 2026-12-24)
+
+`client::Capability` is a subtree's root, read-only or not, the users and groups the client may act as, and an expiry.
+`client::refusal` gives `EROFS` for a change under a read-only one and `EACCES` for another user or group, or once it has
+expired, when only `End` is allowed. Under a read-only one an `flock` of either kind is allowed, as on a descriptor open
+for reading; a record lock for writing and the lock on a name are not. Every operation is named, so a new one does not
+compile until it is decided. Six tests: five red on a stub, one (a whole capability allows all) already true. On saturn
+with Dannan 0.15.0 and Dagda 31dd64440: 650 of 650, once; `check` clean. No session uses it yet.
+
 ## A client's request numbers, in slots (mount-only machine, step 3's second part, decision 85, 2026-12-24)
 
 `client::Requests` says whether a request is to be run, is under way, was answered, is past, or finds its slot busy, and

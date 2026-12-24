@@ -77,6 +77,9 @@ Next, in order:
         - Done: the request numbers, `client::Requests` (decision 85), 644 of 644 (`TODO/COMPLETED.md`).
           Left for step 4: a client whose every slot waits for a lock could not send the unlock, so its side
           must keep some slots back.
+        - Done: the capability as a value and what a request alone shows it to break, `client::Capability` and
+          `client::refusal`, 650 of 650 (`TODO/COMPLETED.md`). Left to the service: whether an inode lies in the
+          subtree. Left to step 5: the client's certificate, the quota, issuing and revoking.
         - Next, nothing of it written yet: the service, all but that write, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
