@@ -53,8 +53,8 @@ Next, in order:
      collected with the files'.
   Five-point audit (Tom's order, relayed by the coordinator, 2026-12-24: any number of nodes, nodes come and go, each
      adds redundancy and capacity, no node and no permanent role special). Done and accepted by the coordinator, who
-     takes A, D and E to Tom in one round and sequences every fix: no code for any of them, the founders setting
-     included, until then. In order:
+     takes A, D and E to Tom in one round and sequences every fix: no code for any of them until then, but the
+     founders setting (1a). In order:
      C. A joiner is read-only until the root serves the claims' space and hands the engine 7b's `AgreedPrefixClaim`:
         the adapter is done, the wiring is step 3's. In 0.1.0.
      F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
@@ -70,8 +70,17 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
-     of every node, so there is no mount-only node.
+     Ath's own, small: `storage.data.path` is required of every node, so there is no mount-only node. The founders
+     setting is in progress (1a).
+  1a. In progress, on the coordinator's word (2026-12-24): a joiner is not told the founders (decision 81). Tests first,
+     red, then `ath/node/settings.{h,cpp}` and `ath/node/space.{h,cpp}`, then the suite once and `check`; a 1-core claim
+     from `claim-board wait --any`, built in `/home/tom/ath/next` (item 2's way). Tests: `node_settings_test.cpp`,
+     `node_space_test.cpp`, and `MergedJoinerTest` in `merged_nodes_test.cpp`.
+  1b. Next, no cores: E's design paper, to the coordinator before any code (`TODO/2026-12-24-metadata-placement.md`): a
+     choice per volume, whole on every node (small) or spread (large); the default, how a volume moves from one to the
+     other, and what that needs of Dagda. Dagda refuses `Policy::replicas` until its holders exist, so the spread half's
+     code waits for its placement, and the paper says so.
+     Not Ath's to start: A goes to Tom in the coordinator's next round; D waits for Admission and the claims transfer.
   2. Done but for the tag: the build-ahead for the 0.9.0 pin (2026-12-24), on `feature/dagda-0.9`, local, off
      `feature/athd-node`; this plan is current there. Ath builds and passes against Dannan 0.15.0 and Dagda's develop
      (bbad838c9), 7b's adapter included (`TODO/COMPLETED.md`). At the tag: the pin becomes 0.9.0 in `CMakeLists.txt`
@@ -831,3 +840,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     five bytes however many nodes come, and a claim cut short skips a number and never gives one twice. The space is
     apart from the locks', so that collecting their registers never meets a claim, and claims can be served before locks.
     The adapter blocks, as the port says: its round trips run on an executor of the root's whose thread never claims.
+81. A joiner is not told the founders (2026-12-24, the coordinator's word). A node given neither `volume.founders` nor
+    `volume.founded` joins: its space has no founding, so Dagda founds nothing there and it waits for the volume its
+    peers hold. One of the two without the other is refused, and so are the settings only a founding reads (the root's
+    owner and mode, the filesystem's limits) without founders. Reason: who founded a volume is history, and a node that
+    comes later should need the volume's name alone; a joiner that founds nothing can also never make a volume of its own
+    from a mistyped setting. A setting that would do nothing stops the start, as everywhere. A node may still be given
+    the founders without being one: the settings file can stay alike everywhere.
