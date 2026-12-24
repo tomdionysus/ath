@@ -26,6 +26,7 @@ TEST(FuzzSmoke, EveryFormatHasATarget) {
   EXPECT_TRUE(names.count("lock_table"));
   EXPECT_TRUE(names.count("merged_format"));
   EXPECT_TRUE(names.count("mount_table"));
+  EXPECT_TRUE(names.count("prefix_claim"));
 }
 
 TEST(FuzzSmoke, EveryTargetSurvivesItsSmoke) {
