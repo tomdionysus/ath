@@ -35,10 +35,10 @@ const dannan::fuzz::Registration client_message("client_message", decode_and_che
   const meta::Caller caller{1, 2, {3}};
   std::vector<data::Bytes> out;
   out.push_back(client::encode(client::Request{1, 0, 1000, client::Begin{{4}, clock}}));
-  out.push_back(client::encode(client::Request{2, 1, 1000, client::Make{{1, 1}, "name", {meta::Type::symlink, 0777, 0, "to"}, caller}}));
-  out.push_back(client::encode(client::Request{3, 2, 1000, client::Write{{5, 6}, 0, piece, 0, 4096, caller, clock}}));
-  out.push_back(client::encode(client::Request{4, 3, 1000, client::TakeLock{{lock::Place({5, 6}), {}, 7, {}}, client::Waits::no}}));
-  out.push_back(client::encode(client::Response{5, client::Fault::none, meta::Error::none, clock, meta::DirPage{{{"a", {}, 3}}, true}}));
+  out.push_back(client::encode(client::Request{2, 1, 1000, client::Make{{1, 1}, "name", {meta::Type::symlink, 0777, 0, "to"}, caller}, {{4}}}));
+  out.push_back(client::encode(client::Request{3, 2, 1000, client::Write{{5, 6}, 0, piece, 0, 4096, caller, clock}, {{5}}}));
+  out.push_back(client::encode(client::Request{4, 3, 1000, client::TakeLock{{lock::Place({5, 6}), {}, 7, {}}, client::Waits::no}, {{6}}}));
+  out.push_back(client::encode(client::Response{5, client::Fault::none, meta::Error::none, clock, meta::DirPage{{{"a", {}, 3}}, true}, {{7}}}));
   out.push_back(client::encode(client::Response{6, client::Fault::none, meta::Error::none, clock, data::ExtentRange{4096, {{0, 4096, piece, 0}}}}));
   out.push_back(client::encode(client::Response{7, client::Fault::none, meta::Error::no_entry, clock, client::Nothing{}}));
   return out;

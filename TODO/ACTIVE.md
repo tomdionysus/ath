@@ -80,20 +80,13 @@ Next, in order:
         - Done: the capability as a value and what a request alone shows it to break, `client::Capability` and
           `client::refusal`, 650 of 650 (`TODO/COMPLETED.md`). Left to the service: whether an inode lies in the
           subtree. Left to step 5: the client's certificate, the quota, issuing and revoking.
-        - Next, in this order: the handles (decision 87), the repeated write (decision 88), the session's service
+        - Next, in this order: the repeated write (decision 88), the session's service
           below, and step 1 with the `fsync` tests (decision 86), which may go at any time.
-          The handles' form, chosen from the code, nothing of it written yet: the operations keep their `InodeRef`s,
-          and `Request` and `Response` gain a list of proofs beside them, one for each inode the operation names or the
-          answer's attributes give, in their order. So one function lists an operation's inodes, naming every
-          operation so that a new one does not compile until it is decided, and one place checks them all. The
-          count follows from the message and is not carried. A proof is the 48-byte tag of Dannan's `crypto::Mac`
-          (`compute`, and `verify` in constant time) over the capability's id, the inode and its generation, each of
-          fixed width. A generation of 0 names any file, so it is never proved and never accepted. The key is
-          `derive_key` under a label that names the volume (Ath has no volume id type), given to the class by the
-          root. `Capability` gains an `id`. Files: `ath/client/handles.h`, `.cpp`, `ath/test/client_handles_test.cpp`,
-          with the message tests and the fuzz seeds. Also `Begin`'s answer is the root's `Attr` with its proof.
-          Tests to see red: a proof for another inode, generation, capability or key is refused, as is a changed or
-          missing one; every operation that names an inode is refused without its proof.
+          The proofs of decision 87 are done (`client::Handles`; `COMPLETED.md`). Left of it for the service: `ESTALE`
+          for a request not `proven`, before the engine is asked; a directory confirmed by its chain of parents at
+          each use; `..` of the client's root answered as that root, so that no answer proves an inode above it;
+          `Begin` answered with the root's `Attr`. For the composition root: the key from `derive_key` under a label
+          that names the volume, and a node with no cluster key serves no clients and says so at start.
         - Then, nothing of it written yet: the service, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,

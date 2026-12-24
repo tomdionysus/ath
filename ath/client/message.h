@@ -16,6 +16,10 @@
 // sees no lock register and no other mount's lease: a lock in its way is told as a process and a range.
 // It reads a piece as part of a file, which it names, never by the piece's id alone.
 //
+// It names an inode only with the proof a store node gave it of that inode (ath/client/handles.h). The
+// proofs of a message follow its operation or result, one for each inode that names, in order; how many
+// there are follows from what they prove, so no count is carried.
+//
 // Every answer carries the clock of the store node's head, which is what the client has seen. A client
 // that moves to another store node begins there with it, and is served once that node has seen as much.
 // A write sent again after its answer was lost carries the clock the client had when it first sent it.
@@ -70,8 +74,12 @@ inline constexpr size_t response_max = size_t{160} << 20;
 // the same certificate, so it is never logged.
 using SessionToken = std::array<uint8_t, 16>;
 
+// What shows that a store node gave a client an inode: a tag of the suite's code (HMAC-SHA384).
+using Proof = std::array<uint8_t, 48>;
+
 // The session. Begin starts one, or goes on with one begun on another store node; `seen` is what the
-// node must have seen before it serves it. Renew keeps the session, and its locks' lease: a store node
+// node must have seen before it serves it. Its answer is the attributes of the client's root, the first
+// inode it is given. Renew keeps the session, and its locks' lease: a store node
 // renews nothing of a client's by itself.
 struct Begin {
   SessionToken session{};
@@ -246,6 +254,8 @@ struct LockStands {
 using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Readlink, Make, Link, Unlink, Rmdir, Rename, Setattr, Getxattr, Listxattr, Setxattr,
                                Removexattr, Hold, Release, Statfs, Extents, Get, Put, Unstage, Write, Append, Punch, TakeLock, InterruptLock, Unlock,
                                ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands>;
+// The inodes `operation` names, in the order declared.
+std::vector<meta::InodeRef> inodes_of(const Operation& operation);
 
 struct Request {
   // The client's number for it, higher than any before it in the session, which its answer names. Sent
@@ -257,6 +267,8 @@ struct Request {
   // How long the store node has to answer, in milliseconds; nothing for a lock waited for for ever.
   uint32_t within_ms = 0;
   Operation operation;
+  // One for each of inodes_of(operation).
+  std::vector<Proof> proofs = {};
 };
 
 // A lock in the way: its process, 0 when it is another mount's, and its range.
@@ -272,6 +284,8 @@ struct Tested {
 
 using Result = std::variant<Nothing, meta::Attr, meta::DirPage, std::string, data::Bytes, std::vector<std::string>, meta::StatFs, data::ExtentRange,
                             meta::Appended, data::PieceRef, Tested>;
+// The inodes whose attributes `result` gives, in order.
+std::vector<meta::InodeRef> inodes_of(const Result& result);
 
 struct Response {
   uint64_t number = 0;
@@ -282,6 +296,8 @@ struct Response {
   HeadClock seen;
   // Nothing, and not carried, unless both above are none.
   Result result;
+  // One for each of inodes_of(result), and not carried when it is not.
+  std::vector<Proof> proofs = {};
 };
 
 data::Bytes encode(const Request& request);

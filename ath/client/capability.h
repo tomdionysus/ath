@@ -17,6 +17,7 @@
 //
 // Plain values: no I/O, and the time is given.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -26,7 +27,12 @@
 
 namespace ath::client {
 
+// A capability's name, drawn at random when it is issued. What a client is given under one is no use
+// under another (ath/client/handles.h).
+using CapabilityId = std::array<uint8_t, 16>;
+
 struct Capability {
+  CapabilityId id{};
   // The directory the client sees as its root.
   meta::InodeRef root = meta::root_ino;
   bool read_only = false;

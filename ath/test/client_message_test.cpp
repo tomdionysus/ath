@@ -33,10 +33,27 @@ data::PieceRef piece() { return {Bytes(data::piece_name_size, 7), Bytes(33, 8), 
 lock::Want want() { return {lock::Place({12, 13}, "name"), {lock::Kind::flock, 14}, 15, {16, 17, lock::Mode::write}}; }
 meta::Attr attr() { return {2, 3, meta::Type::directory, 0750, 4, 5, 6, 7, 8, 9, -10, 11, 12}; }
 
+// As many proofs, each unlike the others.
+std::vector<Proof> proofs(size_t count) {
+  std::vector<Proof> out(count);
+  for (size_t i = 0; i < count; ++i) out[i].fill(static_cast<uint8_t>(i + 1));
+  return out;
+}
+
+// A message as it is sent, with a proof for each inode it names.
+Bytes encoded(Request request) {
+  request.proofs = proofs(inodes_of(request.operation).size());
+  return encode(request);
+}
+Bytes encoded(Response response) {
+  response.proofs = proofs(inodes_of(response.result).size());
+  return encode(response);
+}
+
 // `operation` as the other side reads it.
 template <typename T>
 T sent(T operation) {
-  const auto got = decode_request(encode(Request{41, 43, 5000, std::move(operation)}));
+  const auto got = decode_request(encoded(Request{41, 43, 5000, std::move(operation)}));
   if (!got || !std::holds_alternative<T>(got->operation)) {
     ADD_FAILURE() << "the request was not taken";
     return T{};
@@ -44,22 +61,24 @@ T sent(T operation) {
   EXPECT_EQ(got->number, 41u);
   EXPECT_EQ(got->slot, 43u);
   EXPECT_EQ(got->within_ms, 5000u);
+  EXPECT_EQ(got->proofs, proofs(inodes_of(got->operation).size()));
   return std::get<T>(got->operation);
 }
 
 template <typename T>
 T answered(T result) {
-  const auto got = decode_response(encode(Response{42, Fault::none, meta::Error::none, clock_of(1, 2), std::move(result)}));
+  const auto got = decode_response(encoded(Response{42, Fault::none, meta::Error::none, clock_of(1, 2), std::move(result)}));
   if (!got || !std::holds_alternative<T>(got->result)) {
     ADD_FAILURE() << "the answer was not taken";
     return T{};
   }
   EXPECT_EQ(got->number, 42u);
   EXPECT_EQ(got->seen, clock_of(1, 2));
+  EXPECT_EQ(got->proofs, proofs(inodes_of(got->result).size()));
   return std::get<T>(got->result);
 }
 
-bool taken(Operation operation) { return decode_request(encode(Request{1, 0, 1, std::move(operation)})).has_value(); }
+bool taken(Operation operation) { return decode_request(encoded(Request{1, 0, 1, std::move(operation)})).has_value(); }
 
 void expect_caller(const meta::Caller& got) {
   EXPECT_EQ(got.uid, 1000u);
@@ -264,20 +283,20 @@ TEST(ClientMessage, AnswersArriveWhole) {
 }
 
 TEST(ClientMessage, AnAnswerThatIsNoSuccessCarriesNoResult) {
-  const auto refused = decode_response(encode(Response{1, Fault::none, meta::Error::not_empty, clock_of(1, 2), attr()}));
+  const auto refused = decode_response(encoded(Response{1, Fault::none, meta::Error::not_empty, clock_of(1, 2), attr()}));
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->error, meta::Error::not_empty);
   EXPECT_EQ(refused->seen, clock_of(1, 2));
   EXPECT_TRUE(std::holds_alternative<Nothing>(refused->result));
-  const auto undecided = decode_response(encode(Response{1, Fault::timed_out, meta::Error::none, {}, attr()}));
+  const auto undecided = decode_response(encoded(Response{1, Fault::timed_out, meta::Error::none, {}, attr()}));
   ASSERT_TRUE(undecided);
   EXPECT_EQ(undecided->fault, Fault::timed_out);
   EXPECT_TRUE(std::holds_alternative<Nothing>(undecided->result));
 }
 
 TEST(ClientMessage, AnotherVersionIsRefused) {
-  Bytes request = encode(Request{1, 0, 2, Getattr{{3, 4}}});
-  Bytes response = encode(Response{1, Fault::none, meta::Error::none, {}, attr()});
+  Bytes request = encoded(Request{1, 0, 2, Getattr{{3, 4}}});
+  Bytes response = encoded(Response{1, Fault::none, meta::Error::none, {}, attr()});
   ASSERT_TRUE(decode_request(request));
   ASSERT_TRUE(decode_response(response));
   request[0] = response[0] = protocol_version + 1;
@@ -286,8 +305,8 @@ TEST(ClientMessage, AnotherVersionIsRefused) {
 }
 
 TEST(ClientMessage, ACutMessageOrOneWithMoreAfterItIsRefused) {
-  const Bytes request = encode(Request{1, 0, 2, Write{{3, 4}, 5, piece(), 6, 7, caller(), clock_of(1, 2)}});
-  const Bytes response = encode(Response{1, Fault::none, meta::Error::none, clock_of(1, 2), data::ExtentRange{9, {{0, 9, piece(), 0}}}});
+  const Bytes request = encoded(Request{1, 0, 2, Write{{3, 4}, 5, piece(), 6, 7, caller(), clock_of(1, 2)}});
+  const Bytes response = encoded(Response{1, Fault::none, meta::Error::none, clock_of(1, 2), data::ExtentRange{9, {{0, 9, piece(), 0}}}});
   ASSERT_TRUE(decode_request(request));
   ASSERT_TRUE(decode_response(response));
   for (size_t length = 0; length < request.size(); ++length) EXPECT_FALSE(decode_request(std::span(request).first(length))) << length;
@@ -302,13 +321,13 @@ TEST(ClientMessage, ACutMessageOrOneWithMoreAfterItIsRefused) {
 
 TEST(ClientMessage, AnOperationOrAnswerOfNoKnownKindIsRefused) {
   // The kind follows the version, the number and, in a request, the slot and the time to answer in.
-  Bytes request = encode(Request{1, 0, 2, Statfs{}});
+  Bytes request = encoded(Request{1, 0, 2, Statfs{}});
   ASSERT_TRUE(decode_request(request));
   ASSERT_EQ(request.size(), 18u);
   request[17] = static_cast<uint8_t>(std::variant_size_v<Operation>);
   EXPECT_FALSE(decode_request(request));
   // And in an answer the fault, the error and the clock, here an empty one.
-  Bytes response = encode(Response{1, Fault::none, meta::Error::none, {}, Nothing{}});
+  Bytes response = encoded(Response{1, Fault::none, meta::Error::none, {}, Nothing{}});
   ASSERT_TRUE(decode_response(response));
   ASSERT_EQ(response.size(), 16u);
   response[15] = static_cast<uint8_t>(std::variant_size_v<Result>);
@@ -391,18 +410,18 @@ TEST(ClientMessage, WhatIsPastItsBoundIsRefusedAndTheLongestIsTaken) {
   EXPECT_FALSE(taken(Get{{1, 1}, 0, {1}, 0, piece_max + 1}));
   EXPECT_TRUE(taken(Put{Bytes(piece_max, 1)}));
   EXPECT_FALSE(taken(Put{Bytes(piece_max + 1, 1)}));
-  EXPECT_LE(encode(Request{1, 0, 1, Put{Bytes(piece_max, 1)}}).size(), request_max);
+  EXPECT_LE(encoded(Request{1, 0, 1, Put{Bytes(piece_max, 1)}}).size(), request_max);
 }
 
 TEST(ClientMessage, ARequestInNoSlotOfASessionsIsRefused) {
-  EXPECT_TRUE(decode_request(encode(Request{1, slots_max - 1, 1, Statfs{}})));
-  EXPECT_FALSE(decode_request(encode(Request{1, slots_max, 1, Statfs{}})));
+  EXPECT_TRUE(decode_request(encoded(Request{1, slots_max - 1, 1, Statfs{}})));
+  EXPECT_FALSE(decode_request(encoded(Request{1, slots_max, 1, Statfs{}})));
 }
 
 TEST(ClientMessage, AClockHasOneOrder) {
   HeadClock two = clock_of(1, 5);
   two.merge(clock_of(2, 6));
-  const Bytes request = encode(Request{1, 0, 1, Begin{{}, two}});
+  const Bytes request = encoded(Request{1, 0, 1, Begin{{}, two}});
   ASSERT_TRUE(decode_request(request));
   // The clock is the message's last: its two entries, each an author and a sequence, change places.
   Bytes turned = request;
@@ -415,7 +434,7 @@ TEST(ClientMessage, AClockHasOneOrder) {
 
 TEST(ClientMessage, AnExtentOutOfItsPlaceIsRefused) {
   const auto answer = [](std::vector<data::Extent> extents) {
-    return decode_response(encode(Response{1, Fault::none, meta::Error::none, {}, data::ExtentRange{100, std::move(extents)}})).has_value();
+    return decode_response(encoded(Response{1, Fault::none, meta::Error::none, {}, data::ExtentRange{100, std::move(extents)}})).has_value();
   };
   EXPECT_TRUE(answer({{0, 10, piece(), 0}, {10, 10, piece(), 4086}}));
   EXPECT_FALSE(answer({{0, 10, piece(), 0}, {9, 10, piece(), 0}}));
@@ -425,11 +444,36 @@ TEST(ClientMessage, AnExtentOutOfItsPlaceIsRefused) {
 }
 
 TEST(ClientMessage, ALengthThatClaimsMoreThanCameIsRefused) {
-  // The last four bytes of a caller with no groups are their count.
-  Bytes request = encode(Request{1, 0, 1, Listxattr{{1, 1}, {}}});
+  // The last four bytes of a caller with no groups are their count, and the file's proof follows.
+  Bytes request = encoded(Request{1, 0, 1, Listxattr{{1, 1}, {}}});
   ASSERT_TRUE(decode_request(request));
-  request[request.size() - 2] = 0xff;
+  request[request.size() - sizeof(Proof) - 2] = 0xff;
   EXPECT_FALSE(decode_request(request));
+}
+
+TEST(ClientMessage, AMessageCarriesOneProofForEachInodeItNames) {
+  const auto request = [](Operation operation, size_t count) { return decode_request(encode(Request{1, 0, 1, std::move(operation), proofs(count)})); };
+  const Rename rename{{1, 1}, "a", {2, 2}, "b", meta::RenameFlag::none, {}};
+  EXPECT_FALSE(request(rename, 1));
+  EXPECT_FALSE(request(rename, 3));
+  const auto two = request(rename, 2);
+  ASSERT_TRUE(two);
+  EXPECT_EQ(two->proofs, proofs(2));
+  EXPECT_TRUE(request(Statfs{}, 0));
+  EXPECT_FALSE(request(Statfs{}, 1));
+
+  const auto response = [](Result result, size_t count) {
+    return decode_response(encode(Response{1, Fault::none, meta::Error::none, {}, std::move(result), proofs(count)}));
+  };
+  EXPECT_FALSE(response(attr(), 0));
+  EXPECT_FALSE(response(attr(), 2));
+  const auto one = response(attr(), 1);
+  ASSERT_TRUE(one);
+  EXPECT_EQ(one->proofs, proofs(1));
+  // An answer that is no success gives no inode, and so no proof.
+  const auto refused = decode_response(encode(Response{1, Fault::none, meta::Error::stale, {}, attr(), proofs(1)}));
+  ASSERT_TRUE(refused);
+  EXPECT_TRUE(refused->proofs.empty());
 }
 
 }  // namespace

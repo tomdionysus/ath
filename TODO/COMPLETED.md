@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## The proof of each inode a client names (mount-only machine, step 3's fourth part, decision 87, 2026-12-24)
+
+`client::Handles` gives an answer the proof of each inode whose attributes it carries, and says whether a request has the
+proof of each inode it names: Dannan's 48-byte `crypto::Mac` over the capability's id, the inode and its generation. The
+messages carry the proofs after the operation or result, without a count, since `inodes_of` tells how many. An inode of no
+generation is never proven. `Capability` has an `id`. Twelve tests, all red on a stub. On jupiter with Dannan 0.15.0 and
+Dagda 31dd64440: 662 of 662, once; `check` clean. The `client_message` fuzz target ran only on its seeds. Not here, and
+the session's: `ESTALE` for a request not proven, a directory's chain of parents, `..` of the client's root, `Begin`
+answered with that root's attributes, and refusing clients on a node with no cluster key. No session uses it yet.
+
 ## What a client's capability allows (mount-only machine, step 3's third part, decision 84, 2026-12-24)
 
 `client::Capability` is a subtree's root, read-only or not, the users and groups the client may act as, and an expiry.

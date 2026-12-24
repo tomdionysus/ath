@@ -62,6 +62,10 @@ class Writing {
     _out.u8(static_cast<uint8_t>(value.index()));
     std::visit([this](const auto& chosen) { carry(*this, chosen); }, value);
   }
+  template <typename Names>
+  void proofs(const std::vector<Proof>& values, const Names&) {
+    for (const Proof& value : values) _out.fixed(value);
+  }
   void require(bool, const char*) {}
 
   Bytes take() { return _out.take(); }
@@ -130,6 +134,12 @@ class Reading {
   void either(std::variant<Kinds...>& value) {
     choose(value, _in.u8());
     std::visit([this](auto& chosen) { carry(*this, chosen); }, value);
+  }
+  // As many as `names`, already read, has inodes: too few or too many leave the message cut or too long.
+  template <typename Names>
+  void proofs(std::vector<Proof>& values, const Names& names) {
+    values.resize(inodes_of(names).size());
+    for (Proof& value : values) value = _in.fixed<std::tuple_size_v<Proof>>();
   }
   void require(bool holds, const char* why) {
     if (!holds) throw DecodeError(why);
@@ -525,6 +535,69 @@ void carry(C& c, Of<C, Tested>& v) {
   });
 }
 
+// The inodes an operation names. Each operation is named, so that a new one does not compile until it is
+// decided here.
+struct NamedBy {
+  using Inodes = std::vector<meta::InodeRef>;
+  Inodes operator()(const Begin&) const { return {}; }
+  Inodes operator()(const Renew&) const { return {}; }
+  Inodes operator()(const End&) const { return {}; }
+  Inodes operator()(const Getattr& v) const { return {v.ino}; }
+  Inodes operator()(const Lookup& v) const { return {v.parent}; }
+  Inodes operator()(const Readdir& v) const { return {v.dir}; }
+  Inodes operator()(const Readlink& v) const { return {v.ino}; }
+  Inodes operator()(const Make& v) const { return {v.parent}; }
+  Inodes operator()(const Link& v) const { return {v.ino, v.parent}; }
+  Inodes operator()(const Unlink& v) const { return {v.parent}; }
+  Inodes operator()(const Rmdir& v) const { return {v.parent}; }
+  Inodes operator()(const Rename& v) const { return {v.parent, v.new_parent}; }
+  Inodes operator()(const Setattr& v) const { return {v.ino}; }
+  Inodes operator()(const Getxattr& v) const { return {v.ino}; }
+  Inodes operator()(const Listxattr& v) const { return {v.ino}; }
+  Inodes operator()(const Setxattr& v) const { return {v.ino}; }
+  Inodes operator()(const Removexattr& v) const { return {v.ino}; }
+  Inodes operator()(const Hold& v) const { return {v.ino}; }
+  Inodes operator()(const Release& v) const { return {v.ino}; }
+  Inodes operator()(const Statfs&) const { return {}; }
+  Inodes operator()(const Extents& v) const { return {v.ino}; }
+  Inodes operator()(const Get& v) const { return {v.file}; }
+  Inodes operator()(const Put&) const { return {}; }
+  Inodes operator()(const Unstage&) const { return {}; }
+  Inodes operator()(const Write& v) const { return {v.ino}; }
+  Inodes operator()(const Append& v) const { return {v.ino}; }
+  Inodes operator()(const Punch& v) const { return {v.ino}; }
+  Inodes operator()(const TakeLock& v) const { return {v.want.place.inode}; }
+  Inodes operator()(const InterruptLock&) const { return {}; }
+  Inodes operator()(const Unlock& v) const { return {v.place.inode}; }
+  Inodes operator()(const ForgetHolder& v) const { return {v.place.inode}; }
+  Inodes operator()(const TestLock& v) const { return {v.want.place.inode}; }
+  Inodes operator()(const RecordFlush& v) const { return {v.file}; }
+  Inodes operator()(const ConfirmChange& v) const { return {v.place.inode}; }
+  Inodes operator()(const LockStands& v) const { return {v.file}; }
+};
+
+// The inodes an answer gives, each named likewise.
+struct GivenBy {
+  using Inodes = std::vector<meta::InodeRef>;
+  static meta::InodeRef of(const meta::Attr& attr) { return {attr.ino, attr.generation}; }
+  Inodes operator()(const Nothing&) const { return {}; }
+  Inodes operator()(const meta::Attr& v) const { return {of(v)}; }
+  Inodes operator()(const meta::DirPage& v) const {
+    Inodes out;
+    out.reserve(v.entries.size());
+    for (const auto& entry : v.entries) out.push_back(of(entry.attr));
+    return out;
+  }
+  Inodes operator()(const std::string&) const { return {}; }
+  Inodes operator()(const Bytes&) const { return {}; }
+  Inodes operator()(const std::vector<std::string>&) const { return {}; }
+  Inodes operator()(const meta::StatFs&) const { return {}; }
+  Inodes operator()(const data::ExtentRange&) const { return {}; }
+  Inodes operator()(const meta::Appended& v) const { return {of(v.attr)}; }
+  Inodes operator()(const data::PieceRef&) const { return {}; }
+  Inodes operator()(const Tested&) const { return {}; }
+};
+
 template <typename C>
 void carry(C& c, Of<C, Request>& v) {
   c.number(v.number);
@@ -532,6 +605,7 @@ void carry(C& c, Of<C, Request>& v) {
   c.require(v.slot < slots_max, "a slot no session has");
   c.number(v.within_ms);
   c.either(v.operation);
+  c.proofs(v.proofs, v.operation);
 }
 
 template <typename C>
@@ -540,7 +614,9 @@ void carry(C& c, Of<C, Response>& v) {
   c.kind(v.fault, Fault::none, Fault::cancelled);
   if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::Error::bad_handle);
   c.clock(v.seen);
-  if (v.fault == Fault::none && v.error == meta::Error::none) c.either(v.result);
+  if (v.fault != Fault::none || v.error != meta::Error::none) return;
+  c.either(v.result);
+  c.proofs(v.proofs, v.result);
 }
 
 template <typename Message>
@@ -567,6 +643,9 @@ std::optional<Message> read(std::span<const uint8_t> bytes) {
 }
 
 }  // namespace
+
+std::vector<meta::InodeRef> inodes_of(const Operation& operation) { return std::visit(NamedBy{}, operation); }
+std::vector<meta::InodeRef> inodes_of(const Result& result) { return std::visit(GivenBy{}, result); }
 
 Bytes encode(const Request& request) { return write(request); }
 Bytes encode(const Response& response) { return write(response); }
