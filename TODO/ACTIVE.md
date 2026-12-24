@@ -69,8 +69,9 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
-        `COMPLETED.md`). Next 3 (the store node's service), where `lock::Locks` gets an interface and a repeated
-        write's rule its test beside a newer punch or shrink, then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
+        `COMPLETED.md`). Next 3 (the store node's service), where `lock::Locks` gets an interface. Its repeated
+        write waits on the coordinator: `Ranges::fix` restamps appends it did not write, so a repeat could be lost in
+        silence; Ath proposes that a fixed range keeps the stamp that laid it (a field in the stored form). Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
         Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.

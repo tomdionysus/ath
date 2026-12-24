@@ -94,7 +94,20 @@ waits until its own head covers the clock (`Fence::reach`), so the client never 
 **A write sent again** must not cover a newer write. The client sends with it the clock it had when it first sent it.
 Every extent carries the stamp of the change that wrote it (M.7a), so the store node lays the bytes only over the parts
 of the range whose standing change that clock covers, and leaves the rest. A hole left by a newer punch or shrink counts
-as newer too; whether a stamp survives there is to be checked in step 3.
+as newer too, and its stamp is there to compare: a punched range is held with its stamp, and the tail stamp stands for
+all past a shrink (`ath/merged/ranges.h`).
+
+**One stamp says too much (found by reading, 2026-12-24).** A change at an offset inside a file's appends, or a new
+size, fixes the appends before it in place under its own stamp (`Ranges::fix`, M.7b), though it did not write their
+bytes. Say a client's write over the first of two appends is lost before it lands, and another node then writes over
+the second. The first now carries the newer stamp too, so the repeat would leave it, answer success, and the client's
+bytes would be nowhere.
+
+- **Mend (recommended):** a fixed range also keeps the stamp of the change that laid its bytes. A repeat compares that
+  one; a merge goes on using the other, so M.7b does not change. It adds a field to the stored form of a range, which
+  costs least now, before any release.
+- **Without it:** a repeat that meets any newer range not of its own piece answers `EIO`. Nothing is lost in silence,
+  but a write that was only overwritten fails too.
 
 - If the first sending never landed, the result is this write, then the newer ones.
 - If it landed, its own extents are newer than the clock, so nothing is laid twice.
@@ -133,8 +146,9 @@ enough to start.
    is refused; another version is refused.
 3. The store node's service over fakes of its ports. Tests: a read-only capability refuses each kind of change; a path
    outside the subtree is refused; a piece not of the named file is refused; a request number sent twice runs once; a
-   client that stops asking loses its lease; a write sent again leaves a newer write, whole or in part, as it stands, and
-   is not laid twice when it had landed.
+   client that stops asking loses its lease; a write sent again leaves a newer write, punch or shrink, whole or in part,
+   as it stands, and is not laid twice when it had landed; it is laid over appends a newer change fixed in place but
+   did not write.
 4. The client's ports over a fake connection. Tests: a move carries the clock and no read is older than it; a lost
    append gives `EIO` and is not sent twice; a lease renewed through a second node keeps its locks, and one renewed
    too late does not. The `fsync` tests wait for Tom's answer.
