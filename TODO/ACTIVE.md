@@ -76,11 +76,12 @@ Next, in order:
      red, then `ath/node/settings.{h,cpp}` and `ath/node/space.{h,cpp}`, then the suite once and `check`; a 1-core claim
      from `claim-board wait --any`, built in `/home/tom/ath/next` (item 2's way). Tests: `node_settings_test.cpp`,
      `node_space_test.cpp`, and `MergedJoinerTest` in `merged_nodes_test.cpp`.
-  1b. E's paper is accepted (`TODO/2026-12-24-metadata-placement.md`, draft 2 with the coordinator's mends) and with
-     Dagda for its view of the six needs. Two parts are released to Ath, after 1a, one commit each:
-     - Reserve the placement entry (decision 82): a value of `whole`, `filling` or `spread`, k and a stamp, under a key
-       of its own in the volume's tree; founding writes `whole`; the reader and founding refuse the others by name; the
-       merge rule is a plain function over all three, tested red first (`merged_format_test.cpp`, `merged_merge_test.cpp`).
+  1b. E's paper is accepted (`TODO/2026-12-24-metadata-placement.md`, draft 2 with the coordinator's mends and Dagda's
+     first view). Two parts are released to Ath, after 1a, one commit each:
+     - Reserve the placement entry (decision 82): a value of `whole`, `filling` or `spread`, k and the stamps of
+       the changes it stands on (none as founded), under a key of its own in the volume's tree; founding writes `whole`; the reader and founding refuse the others by name; the
+       merge rule is a plain function over all three ("had seen" is the head's clock covering the change, never a time or
+       arrival order, and the test forces both orders: the coordinator's condition), tested red first (`merged_format_test.cpp`, `merged_merge_test.cpp`).
        It cannot go in the 'v' record, which a merge refuses to see differ.
      - Measure metadata per file (tree node bytes for a known tree), then a warning whose threshold comes from it.
      Tom's two questions (`whole` the default; EIO as the price of `spread` in a split) are in the coordinator's round.

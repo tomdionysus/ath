@@ -12,8 +12,8 @@ one to the other while mounted, by a command.
 
 ## Why whole does not scale
 
-The namespace is one immutable tree under one Dagda head. Its tree nodes are CONTROL objects. A commit offers its new
-ones to every peer, and a node that replays a commit writes every tree node locally. So for metadata of size M on n
+The namespace is one immutable tree under one Dagda head. Its tree nodes are CONTROL objects. A commit writes its
+new ones on its own node, and a node that replays a commit writes every tree node locally. So for metadata of size M on n
 nodes:
 
 | | whole | spread over k |
@@ -65,7 +65,9 @@ having asked.
 ## Changing a volume
 
 The setting belongs to the volume, not to a node's configuration, so nodes cannot disagree. It is an entry in the
-volume's tree, changed by a commit: `whole`, `filling` or `spread`, with k and the stamp of the change.
+volume's tree, changed by a commit: `whole`, `filling` or `spread`, with k and the stamps of the
+changes it stands on. One stamp is not enough: after a merge of two changes, a node that had seen only one of them must
+not override both. A volume as founded has none. "Had seen" means the head's clock covers the change, never a time.
 
 **When both sides of a split changed it**, the merge takes what holds more. The later change does not win.
 
@@ -117,6 +119,17 @@ A node that joins a `whole` volume fills in the same way, and is not counted as 
    then holds. I expect this to be the hardest part, and Dagda should say how it wants to do it.
 6. **A policy that can change** on an open space, with a count of holders per tree node and a "this node holds
    everything" answer.
+
+Dagda's first view (2026-12-24, from reading its code; nothing was run):
+- A commit writes its new tree nodes on its own node and asks no peer. Peers rebuild them from the commit's delta at
+  replay, or get them through the replicator's claims. So spreading changes replay, not the commit's send.
+- The drop rule is right, and is not in the code today: repair counts copies from inventory, not from confirmations,
+  and does not check for a retiring holder. Dagda will build the rule once, for DATA, CONTROL and claims alike.
+- For collection it proposes lifetimes in place of a walk: each holder records which commit made a tree node and which
+  superseded it, and decides alone from the retained heads. Ath's answer: ids are content addresses, so a node can be
+  superseded and come back, or be superseded on one side of a split and kept by the merge. One pair for each id is not
+  enough; it needs a set, or the merge must name again what it keeps.
+- "Holds everything" and the count of holders both come from the holders' confirmations, without a sweep.
 
 ## Registers
 
