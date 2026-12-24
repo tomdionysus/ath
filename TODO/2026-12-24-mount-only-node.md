@@ -1,7 +1,7 @@
 # A machine that mounts a volume and stores nothing
 
-Draft 1 (2026-12-24), for the coordinator, before any code. It covers the merged engine. Everything here is from
-reading the design, `docs/operations.md` and the code; nothing was run.
+Draft 2 (2026-12-24), with the coordinator's three mends. The coordinator accepted draft 1: a client, not a member, and
+the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the code; nothing was run.
 
 **Proposal.** A mount-only machine is a client, as design 4.1 has it: `athd` with a mount and no store, connected to
 any one store node, under a capability. It is not a member of the Dannan cluster. "Mount-only node" is therefore a
@@ -57,7 +57,8 @@ interface is earned.
 A read names a file and a range, not only a piece's hash. Otherwise a client could read any piece whose hash it knew.
 
 The store node checks uid, gid, subtree, read-only and expiry. Within those limits, the client's kernel checks mode
-bits (C.4). A client whose capability allows any uid is trusted to say who is asking, as with NFS `sys`.
+bits (C.4). A client whose capability allows any uid is trusted to say who is asking, as with NFS `sys`: such a
+capability is equal to root within its subtree. The docs say so, and issuing one needs a setting of its own.
 
 ## What it promises while connected
 
@@ -83,20 +84,29 @@ waits until its own head covers the clock (`Fence::reach`), so the client never 
 | At the move | What happens |
 |---|---|
 | Bytes not flushed | Still in the client; flushed through the new node |
-| A write at an offset whose answer was lost | Sent again: laying the same bytes twice is the same as once, and the client holds the file's place |
+| A write at an offset whose answer was lost | Sent again with the clock of its first sending, and laid only where nothing newer stands (below) |
 | An append, or a change of names, whose answer was lost | `EIO`, not retried, as a mount does today for a change that timed out. Back on the same node, the request's number finds the first answer |
 | Changes only the lost node had | The new node cannot reach the clock. The request waits by C.7 or gives `EIO` at its deadline. If the operator declares the lost node gone, the client remounts |
 | Locks | Kept, if the new node renews the lease within its period (30 s); otherwise lost by M.16 |
 | A file unlinked while open | Lost: the copy is in the old node's memory (K.9), so its descriptors answer `ESTALE` |
 
-One correction is needed to the second row before it is relied on: another node may write the same range between the
-two sends, and the repeat would then win. That is a legal order for two writes with no lock, and under a lock it
-cannot happen.
+**A write sent again** must not cover a newer write. The client sends with it the clock it had when it first sent it.
+Every extent carries the stamp of the change that wrote it (M.7a), so the store node lays the bytes only over the parts
+of the range whose standing change that clock covers, and leaves the rest. A hole left by a newer punch or shrink counts
+as newer too; whether a stamp survives there is to be checked in step 3.
+
+- If the first sending never landed, the result is this write, then the newer ones.
+- If it landed, its own extents are newer than the clock, so nothing is laid twice.
+- If it landed only on the lost node, and that node returns, the two sides merge by M.7a. The original has the earlier
+  commit time, so it does not win over what was written after it. This needs its own forced test.
+
+No store node has to remember a request number across the move, which a dead node could not hand over anyway.
 
 The lease moves because a register names the lease, not the node. A store node must renew a client's lease only when
 the client asks, never by its own timer; otherwise a dead client's locks would live as long as the node.
 
-The last row is a real gap against CephFS, not a limit I propose to keep. Mending it means keeping such files in the
+The last row is a named gap: CephFS, the reference, keeps such a file. No client is released without either the mend or
+an explicit line in the docs. Mending it means keeping such files in the
 namespace until their sessions end, which is a change to the engine and a paper of its own.
 
 **From every store node.** Reads and changes wait and retry until the cluster returns, or give `EIO` at the deadline
@@ -122,24 +132,24 @@ enough to start.
    is refused; another version is refused.
 3. The store node's service over fakes of its ports. Tests: a read-only capability refuses each kind of change; a path
    outside the subtree is refused; a piece not of the named file is refused; a request number sent twice runs once; a
-   client that stops asking loses its lease.
+   client that stops asking loses its lease; a write sent again leaves a newer write, whole or in part, as it stands, and
+   is not laid twice when it had landed.
 4. The client's ports over a fake connection. Tests: a move carries the clock and no read is older than it; a lost
    append gives `EIO` and is not sent twice; a lease renewed through a second node keeps its locks, and one renewed
-   too late does not.
+   too late does not. The `fsync` tests wait for Tom's answer.
 5. Capabilities: issued, checked, expired, revoked. Post-quantum on both ends through Dannan's listener and connector.
 6. The root's wiring and the settings. Then one run on the nodes: a client with no store, its store node stopped.
 
-Steps 1 to 4 need nothing from upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge
+Steps 2 to 4 are released, over fakes, red first. Step 1 follows Tom's `fsync` answer. Steps 1 to 4 need nothing from upstream. Step 6 waits for athd's root (Dagda's G1 and staged hold), and the merge
 for the Dagda 0.9.0 tag. Decision 4 asks for full capabilities from the start, so no client connects before step 5.
 Kernel caching and delegations (design 4.6) are left out: without them every lookup is a round trip, which is right
 but slow, and they come after a measurement.
 
-## Decisions wanted
+## Decisions
 
-For the coordinator:
-1. Do you accept a client rather than a member, and the line as cut?
-2. When does this run against 0.1.0? The first volume's three machines all store, so I would put it after 0.1.0.
-3. May steps 1 to 4 start on that footing?
+Taken by the coordinator (2026-12-24): a client rather than a member, and the line as cut; it goes after 0.1.0; steps
+2 to 4 start now.
 
 For Tom, in the coordinator's round:
 1. Does a client's `fsync` wait for a majority (recommended), or answer as M.4 does on a store node?
+2. Should a store node's own `fsync` wait for a majority too, as CephFS's does? (Added by the coordinator.)

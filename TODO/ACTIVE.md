@@ -67,9 +67,10 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Mount-only machine (`storage.data.path` is required of every node today): the design is released, no code. The
-        paper is `TODO/2026-12-24-mount-only-node.md`, draft 1: a client, not a member. It waits on the coordinator's
-        view of it, and on Tom's choice of what a client's `fsync` waits for, which goes in the coordinator's round.
+     Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
+        after 0.1.0. In progress, over fakes, red first: step 2 (the protocol as values), then 3 (the store node's
+        service) and 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
+        Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
@@ -867,3 +868,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     out: the store's cost for each tree node, and superseded nodes not yet collected. The doubling is an allowance,
     not measured, and the million is a choice, about 1.4 GB, so both are named as such and the million can be set.
     With it the metadata store's limit, until now Dagda's 4 GiB with no way to raise it, becomes a setting.
+84. A machine that mounts and stores nothing is a client of any store node, never a member (the coordinator, 2026-12-24).
+    A member that stores nothing would count in every majority, hold all the metadata and hold the cluster key: a
+    permanent special role. The client keeps the kernel's side and its buffers; the store node keeps everything that
+    must be trusted, and renews a client's lease only when the client asks. A write sent again after a lost answer
+    carries the clock of its first sending and is laid only where nothing newer stands, so no node has to remember it.
