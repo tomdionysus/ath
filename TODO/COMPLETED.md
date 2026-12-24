@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## A client's lock lease, renewed only when it asks (mount-only machine, step 3's first part, decision 84, 2026-12-24)
+
+`lock::Locks` is an interface; `lock::RegisterLocks` is the class on the registers, told by its `Renewal` whether this
+node's timer renews its lease or only the client's asking (`keep()`, or asking for a lock), from when it was asked. Eleven
+tests: nine red on a stub, one red before its own rule, and one (an idle lease is ended) already true and kept. On neptune
+with Dannan 0.15.0 and Dagda 31dd64440: 635 of 635, once; `check` clean. No session uses `when_asked` yet.
+
 ## The client protocol's messages (mount-only machine, step 2, decision 84, 2026-12-24)
 
 `ath/client/message.h`: version 1 of what a machine that mounts and stores nothing asks of a store node, and is answered, as

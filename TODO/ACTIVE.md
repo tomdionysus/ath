@@ -70,15 +70,11 @@ Next, in order:
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
         `COMPLETED.md`). Step 3, the store node's service, is in hand, in three parts:
-        - Now, in the working tree, not built or run yet: `lock::Locks` is the interface (`ath/lock/locks.h`) and
-          `RegisterLocks` the class on the registers (`ath/lock/register_locks`). It takes a `Renewal`: `by_timer` for
-          the node's own mount, `when_asked` for a client's session. Under `when_asked` only `keep()` and asking for a
-          lock renew the lease, and it is good for a period from that asking, so a dead client's waiting request
-          cannot keep its locks. Next: `keep()` as a stub, its tests in `lock_locks_test.cpp` seen red, then the code.
+        - Done: a client's lease is renewed only when it asks (`ath/lock/register_locks`; `COMPLETED.md`).
         - The repeated write waits on the coordinator's yes or no: `Ranges::fix` restamps appends it did not write, so a
           repeat could be lost in silence. Ath proposes that a fixed range keeps the stamp that laid it (a field in the
           stored form).
-        - Then the service: sessions, request numbers, the capability's checks as a value.
+        - Next: the service, all but that write: sessions, request numbers, the capability's checks as a value.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
         Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
         Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
