@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## Dependency refresh: the checkout action (2026-12-24)
+
+Tom's dependency order of 2026-12-23. `actions/checkout` v5 to v7, Ath's only own pin: develop 2456369, pushed to origin
+and the forge, and the same change on `feature/athd-node`. No CVE was fixed: GitHub's advisory database lists none for
+the action, before or after. `release` on neptune against develop's pins (Dannan 0.14.1, Dagda 0.8.2): 252 of 252. CI
+on develop green with v7.
+
 ## Exclusive creates across the cluster (M.15, decision 76, 2026-12-24)
 
 Steps c to e. `Locks::lock_by` waits for a lock to a deadline. `fs::Filesystem::make` and `rename` take `Decided`: by the

@@ -69,14 +69,8 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
      of every node, so there is no mount-only node.
-  2. In progress, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 (v7.0.1, the newest;
-     GitHub's advisory database lists none for it), Ath's only own pin. Commit 2456369 on `feature/update-checkout`,
-     local, in the worktree `build/deps-tree`. Its `release` runs on neptune in `/home/tom/ath/refresh` against
-     develop's own pins (Dannan 0.14.1, Dagda 0.8.2) in the private prefix `/home/tom/ath/refresh-deps`, by
-     `build/deps-tree/build/refresh-release.sh`; result in `release.exit` and `release.log` there. The first try failed
-     at configure, given the feature branch's prefix. Then: release the cores, squash onto develop, push to origin and
-     the forge, CI green (the only test of the action itself), report to the coordinator, make the same change on
-     `feature/athd-node`, and remove the worktree and both directories on the node.
+  2. The dependency refresh is done (`TODO/COMPLETED.md`). Left over: the worktree `build/deps-tree`, detached at
+     develop's tip, to be removed with `git worktree remove` once no session runs in it.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
