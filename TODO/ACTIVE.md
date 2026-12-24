@@ -34,8 +34,21 @@ Next, in order:
      Fencing locks: the rule (M.16), the form (decision 73) and steps a to c (`ath/lock/`: the table, the ports, the
      mount's locks and lease) are done, `release` 489 of 489 (`TODO/COMPLETED.md`). Nothing uses them yet. Next, each
      red first:
-     d. `fs::Filesystem`: publish on release and `fsync`, and P.5's wait and `EIO` on a handle holding a lock.
+     d. `fs::Filesystem`: publish on release and `fsync`, and P.5's wait and `EIO` on a handle holding a lock. No code
+        yet; the shape, from reading `ath/fs/filesystem.h`:
+        - `fs::Ports` gains `lock::Locks&`, as it has `const Cutter&`; its tests run the real `Locks` over
+          `ath/test/fakes/lock_fakes.h`. All four places that build a `Ports` are tests (`fs_filesystem_test.cpp` twice,
+          `mount_mount_test.cpp`, `adapters_fuse_session_test.cpp`).
+        - `Open` keeps the lock holders that locked through it. Each call on the handle first asks `Locks::stands` for
+          each of them; `failed` is `EIO`.
+        - An unlock, and a write lock turned into a read lock, flushes the file first, then asks `Locks`. A flush that
+          fails answers the unlock with its error and the lock stays; at close and release the lock goes regardless.
+        - `flush` does for close and `fsync` alike today. Split them: close's flush then forgets the closing process's
+          record locks (P.2), `fsync` then calls `Locks::record`. `release` forgets the handle's own holder.
+        - `stop` flushes every file before it stops the locks.
      e. `ath/mount` and `ath/adapters/fuse_session`: getlk, setlk, flock, interrupt.
+        To check first: whether the kernel's cached pages of a file can hide what the last holder wrote, so that a
+        lock granted must drop them.
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
