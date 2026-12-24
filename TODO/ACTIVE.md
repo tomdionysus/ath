@@ -76,10 +76,9 @@ Next, in order:
      red, then `ath/node/settings.{h,cpp}` and `ath/node/space.{h,cpp}`, then the suite once and `check`; a 1-core claim
      from `claim-board wait --any`, built in `/home/tom/ath/next` (item 2's way). Tests: `node_settings_test.cpp`,
      `node_space_test.cpp`, and `MergedJoinerTest` in `merged_nodes_test.cpp`.
-  1b. Next, no cores: E's design paper, to the coordinator before any code (`TODO/2026-12-24-metadata-placement.md`): a
-     choice per volume, whole on every node (small) or spread (large); the default, how a volume moves from one to the
-     other, and what that needs of Dagda. Dagda refuses `Policy::replicas` until its holders exist, so the spread half's
-     code waits for its placement, and the paper says so.
+  1b. E's design paper is written and with the coordinator (`TODO/2026-12-24-metadata-placement.md`): `whole` or `spread`
+     per volume, `whole` the default. Dagda's `Policy::replicas` would not spread one volume, so it proposes placing tree
+     nodes instead. No code until the coordinator answers; asked: whether to reserve the setting in the format now.
      Not Ath's to start: A goes to Tom in the coordinator's next round; D waits for Admission and the claims transfer.
   2. Done but for the tag: the build-ahead for the 0.9.0 pin (2026-12-24), on `feature/dagda-0.9`, local, off
      `feature/athd-node`; this plan is current there. Ath builds and passes against Dannan 0.15.0 and Dagda's develop
