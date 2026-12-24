@@ -48,6 +48,14 @@ Next, in order:
         - `try_once` maps conflict to `EAGAIN` and cancelled to `EINTR` for the lock calls. `Mount::interrupted` acts
           only on a request waiting for the cluster; it must reach a lock's ticket too.
         - An interrupt that comes before the wait has its ticket is kept and applied once it has.
+        - `Mount::setattr` and `fallocate` name only the inode today: each takes the handle too, when the kernel gives
+          one, so that `stands` can be asked. A truncate by path has none and asks nothing.
+        - `Reply` gains the answer to `F_GETLK` (`ReplyFake` in `ath/test/fakes/mount_fakes.h` with it).
+        - `flock` is a lock of the whole file by the open file description. `Filesystem::release` gives up all that was
+          taken through the handle, so `op_release` needs no lock call. To check on a node: that an
+          open-file-description lock reaches the daemon as a record lock with an owner of its own, and goes at release.
+        - Tests: `mount_mount_test.cpp` for the rules, with a second `MountLocks` on the same `LockCluster` as the other
+          node; `adapters_fuse_session_test.cpp` for `fcntl`, `flock` and an interrupted wait on a real mount.
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
