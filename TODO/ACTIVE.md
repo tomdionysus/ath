@@ -74,7 +74,18 @@ Next, in order:
         - The repeated write waits on the coordinator's yes or no: `Ranges::fix` restamps appends it did not write, so a
           repeat could be lost in silence. Ath proposes that a fixed range keeps the stamp that laid it (a field in the
           stored form).
-        - Next: the service, all but that write: sessions, request numbers, the capability's checks as a value.
+        - Next, nothing of it written yet: the service, all but that write, red first over the existing fakes
+          (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
+          plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
+          `StagePins` and a `RegisterLocks` made `when_asked`. Its tests are step 3's in the client paper.
+          Found by reading (2026-12-24): design 4.3 gives a client authenticated handles, only for inodes it reached
+          from its root, but step 2's messages carry a bare `InodeRef`, which a client can guess. A set of reached
+          inodes kept by the session would do on one store node, but not after a move to another, which has no such
+          set. So the messages need the handle's authenticator, made with a cluster key through Dannan's crypto
+          ports; version 1 is unreleased, so the form may still change. Settle this first, in the client paper. Open
+          within it: a directory moved out of the subtree after its handle was given (4.3 confirms by the chain of parents).
+          Also to state there: a `Write` or `Append` may name only a piece this session staged, or a client could
+          read any piece whose id it knew by writing it into its own file.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
         Then 4 (the client's ports). Step 1 (the rules in `docs/operations.md`) and the `fsync` tests wait on
         Tom's answer, in the coordinator's round: does a client's `fsync`, and a store node's own, wait for a majority?
