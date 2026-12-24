@@ -74,6 +74,9 @@ Next, in order:
         - The repeated write waits on the coordinator's yes or no: `Ranges::fix` restamps appends it did not write, so a
           repeat could be lost in silence. Ath proposes that a fixed range keeps the stamp that laid it (a field in the
           stored form).
+        - Done: the request numbers, `client::Requests` (decision 85), 644 of 644 (`TODO/COMPLETED.md`).
+          Left for step 4: a client whose every slot waits for a lock could not send the unlock, so its side
+          must keep some slots back.
         - Next, nothing of it written yet: the service, all but that write, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
@@ -893,3 +896,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     permanent special role. The client keeps the kernel's side and its buffers; the store node keeps everything that
     must be trusted, and renews a client's lease only when the client asks. A write sent again after a lost answer
     carries the clock of its first sending and is laid only where nothing newer stands, so no node has to remember it.
+85. A client's requests go in slots, one at a time in each (2026-12-24, Ath's own, within step 3). A store node keeps the
+    last answer of each slot, for changes only, until the slot's next request. Rejected: a fixed window of numbers, and
+    a client's "oldest unanswered number", since one lock waited for without end would keep every later answer. Reads
+    are run again, since their answers can be 64 MiB. An operation not listed as a read is kept as a change.

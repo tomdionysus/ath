@@ -528,6 +528,8 @@ void carry(C& c, Of<C, Tested>& v) {
 template <typename C>
 void carry(C& c, Of<C, Request>& v) {
   c.number(v.number);
+  c.number(v.slot);
+  c.require(v.slot < slots_max, "a slot no session has");
   c.number(v.within_ms);
   c.either(v.operation);
 }

@@ -58,6 +58,9 @@ inline constexpr size_t text_max = 4096;
 inline constexpr size_t group_max = 64;
 // The most supplementary groups a caller has, Linux's NGROUPS_MAX.
 inline constexpr size_t groups_max = 65536;
+// The most requests a session has under way: a process waiting for a lock holds one for as long as it
+// waits, so there are as many as there may be such processes. A slot costs nothing until it is used.
+inline constexpr uint32_t slots_max = 65536;
 // The longest message each way, which a connection refuses to read past. An answer is longer: the
 // extents of one range (meta::extents_range_max) may each be a byte.
 inline constexpr size_t request_max = piece_max + (size_t{4} << 20);
@@ -245,9 +248,12 @@ using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Read
                                ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands>;
 
 struct Request {
-  // The client's number for it, which its answer names. Asked again on one store node under the same
-  // number, a request is done once.
+  // The client's number for it, higher than any before it in the session, which its answer names. Sent
+  // again to one store node under the same number, in the same slot, a change is done once.
   uint64_t number = 0;
+  // Which of the session's slots it is sent in, below slots_max. A slot has one request at a time, and
+  // its next one tells the store node that the last one's answer came (ath/client/requests.h).
+  uint32_t slot = 0;
   // How long the store node has to answer, in milliseconds; nothing for a lock waited for for ever.
   uint32_t within_ms = 0;
   Operation operation;

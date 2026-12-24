@@ -11,6 +11,7 @@ add_executable(ath_tests
   adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
   client_message_test.cpp
+  client_requests_test.cpp
   data_extent_map_test.cpp
   data_fakes_test.cpp
   fs_filesystem_test.cpp

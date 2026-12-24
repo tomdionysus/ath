@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## A client's request numbers, in slots (mount-only machine, step 3's second part, decision 85, 2026-12-24)
+
+`client::Requests` says whether a request is to be run, is under way, was answered, is past, or finds its slot busy, and
+keeps each slot's last answer to a change. `Request::slot` is in the messages, below `slots_max`. Nine tests: eight red
+first (seven on a stub, and the slot's bound before its check), and one (a read sent again is run again) that the stub
+already met. On saturn with Dannan 0.15.0 and Dagda 31dd64440: 644 of 644, once; `check` clean. No session uses it yet.
+
 ## A client's lock lease, renewed only when it asks (mount-only machine, step 3's first part, decision 84, 2026-12-24)
 
 `lock::Locks` is an interface; `lock::RegisterLocks` is the class on the registers, told by its `Renewal` whether this

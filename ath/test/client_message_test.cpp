@@ -36,12 +36,13 @@ meta::Attr attr() { return {2, 3, meta::Type::directory, 0750, 4, 5, 6, 7, 8, 9,
 // `operation` as the other side reads it.
 template <typename T>
 T sent(T operation) {
-  const auto got = decode_request(encode(Request{41, 5000, std::move(operation)}));
+  const auto got = decode_request(encode(Request{41, 43, 5000, std::move(operation)}));
   if (!got || !std::holds_alternative<T>(got->operation)) {
     ADD_FAILURE() << "the request was not taken";
     return T{};
   }
   EXPECT_EQ(got->number, 41u);
+  EXPECT_EQ(got->slot, 43u);
   EXPECT_EQ(got->within_ms, 5000u);
   return std::get<T>(got->operation);
 }
@@ -58,7 +59,7 @@ T answered(T result) {
   return std::get<T>(got->result);
 }
 
-bool taken(Operation operation) { return decode_request(encode(Request{1, 1, std::move(operation)})).has_value(); }
+bool taken(Operation operation) { return decode_request(encode(Request{1, 0, 1, std::move(operation)})).has_value(); }
 
 void expect_caller(const meta::Caller& got) {
   EXPECT_EQ(got.uid, 1000u);
@@ -275,7 +276,7 @@ TEST(ClientMessage, AnAnswerThatIsNoSuccessCarriesNoResult) {
 }
 
 TEST(ClientMessage, AnotherVersionIsRefused) {
-  Bytes request = encode(Request{1, 2, Getattr{{3, 4}}});
+  Bytes request = encode(Request{1, 0, 2, Getattr{{3, 4}}});
   Bytes response = encode(Response{1, Fault::none, meta::Error::none, {}, attr()});
   ASSERT_TRUE(decode_request(request));
   ASSERT_TRUE(decode_response(response));
@@ -285,7 +286,7 @@ TEST(ClientMessage, AnotherVersionIsRefused) {
 }
 
 TEST(ClientMessage, ACutMessageOrOneWithMoreAfterItIsRefused) {
-  const Bytes request = encode(Request{1, 2, Write{{3, 4}, 5, piece(), 6, 7, caller(), clock_of(1, 2)}});
+  const Bytes request = encode(Request{1, 0, 2, Write{{3, 4}, 5, piece(), 6, 7, caller(), clock_of(1, 2)}});
   const Bytes response = encode(Response{1, Fault::none, meta::Error::none, clock_of(1, 2), data::ExtentRange{9, {{0, 9, piece(), 0}}}});
   ASSERT_TRUE(decode_request(request));
   ASSERT_TRUE(decode_response(response));
@@ -300,11 +301,11 @@ TEST(ClientMessage, ACutMessageOrOneWithMoreAfterItIsRefused) {
 }
 
 TEST(ClientMessage, AnOperationOrAnswerOfNoKnownKindIsRefused) {
-  // The kind follows the version, the number and, in a request, the time to answer in.
-  Bytes request = encode(Request{1, 2, Statfs{}});
+  // The kind follows the version, the number and, in a request, the slot and the time to answer in.
+  Bytes request = encode(Request{1, 0, 2, Statfs{}});
   ASSERT_TRUE(decode_request(request));
-  ASSERT_EQ(request.size(), 14u);
-  request[13] = static_cast<uint8_t>(std::variant_size_v<Operation>);
+  ASSERT_EQ(request.size(), 18u);
+  request[17] = static_cast<uint8_t>(std::variant_size_v<Operation>);
   EXPECT_FALSE(decode_request(request));
   // And in an answer the fault, the error and the clock, here an empty one.
   Bytes response = encode(Response{1, Fault::none, meta::Error::none, {}, Nothing{}});
@@ -390,13 +391,18 @@ TEST(ClientMessage, WhatIsPastItsBoundIsRefusedAndTheLongestIsTaken) {
   EXPECT_FALSE(taken(Get{{1, 1}, 0, {1}, 0, piece_max + 1}));
   EXPECT_TRUE(taken(Put{Bytes(piece_max, 1)}));
   EXPECT_FALSE(taken(Put{Bytes(piece_max + 1, 1)}));
-  EXPECT_LE(encode(Request{1, 1, Put{Bytes(piece_max, 1)}}).size(), request_max);
+  EXPECT_LE(encode(Request{1, 0, 1, Put{Bytes(piece_max, 1)}}).size(), request_max);
+}
+
+TEST(ClientMessage, ARequestInNoSlotOfASessionsIsRefused) {
+  EXPECT_TRUE(decode_request(encode(Request{1, slots_max - 1, 1, Statfs{}})));
+  EXPECT_FALSE(decode_request(encode(Request{1, slots_max, 1, Statfs{}})));
 }
 
 TEST(ClientMessage, AClockHasOneOrder) {
   HeadClock two = clock_of(1, 5);
   two.merge(clock_of(2, 6));
-  const Bytes request = encode(Request{1, 1, Begin{{}, two}});
+  const Bytes request = encode(Request{1, 0, 1, Begin{{}, two}});
   ASSERT_TRUE(decode_request(request));
   // The clock is the message's last: its two entries, each an author and a sequence, change places.
   Bytes turned = request;
@@ -420,7 +426,7 @@ TEST(ClientMessage, AnExtentOutOfItsPlaceIsRefused) {
 
 TEST(ClientMessage, ALengthThatClaimsMoreThanCameIsRefused) {
   // The last four bytes of a caller with no groups are their count.
-  Bytes request = encode(Request{1, 1, Listxattr{{1, 1}, {}}});
+  Bytes request = encode(Request{1, 0, 1, Listxattr{{1, 1}, {}}});
   ASSERT_TRUE(decode_request(request));
   request[request.size() - 2] = 0xff;
   EXPECT_FALSE(decode_request(request));

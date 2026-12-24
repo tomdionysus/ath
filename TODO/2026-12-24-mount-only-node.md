@@ -140,6 +140,10 @@ bytes would be nowhere.
 
 No store node has to remember a request number across the move, which a dead node could not hand over anyway.
 
+**Sent again to the same node**, a change is done once. Each request goes in one of the session's slots, one at a time in
+each, and the next request in a slot tells the node that the last one's answer came. The node keeps one answer a slot,
+for changes only; a read is run again. A lock waited for all day holds up its own slot and nothing else.
+
 The lease moves because a register names the lease, not the node. A store node must renew a client's lease only when
 the client asks, never by its own timer; otherwise a dead client's locks would live as long as the node.
 
