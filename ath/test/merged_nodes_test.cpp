@@ -752,7 +752,14 @@ class HeadFenceTest : public MergedNodesTest {
     return **got;
   }
 
-  Clock own_clock(size_t n) { return space_of(n)->fields(space_of(n)->local()).clock; }
+  // The clock of the head node `n` holds, empty when it holds none. Space::local() would not do: a
+  // node with no commit yet asks its peers there, and waits on a world this thread is to step.
+  Clock own_clock(size_t n) {
+    const auto heads = space_of(n)->usable_heads();
+    if (heads.empty()) return {};
+    const auto own = space_of(n)->own_head(heads);
+    return space_of(n)->fields(space_of(n)->view_of({own.generation, own.hash})).clock;
+  }
   static bool covers(const Clock& clock, const Clock& asked) {
     return std::all_of(asked.begin(), asked.end(), [&](const auto& entry) { return dagda::heads::clock_covers(clock, {entry.first, entry.second}); });
   }
@@ -777,6 +784,22 @@ TEST_F(HeadFenceTest, ANodeThatReachedThePublishedClockReadsWhatWasCommittedBefo
     ASSERT_TRUE(reached.ok()) << reached.message;
     EXPECT_TRUE(names(n, root_ino, "made", made->ino)) << "node " << n << " reached the clock and reads without the change";
   }
+}
+
+// A node that never heard the first commit has no head to read it from, and is not counted. Its clock
+// is read while its peers are there to ask, which own_clock must not do: nothing steps the world.
+TEST_F(HeadFenceTest, AMajorityPublishesWhatTheThirdNodeNeverHeard) {
+  start_fenced();
+  ASSERT_LE(generation(2), 1u) << "node 2 already holds a commit";
+  EXPECT_TRUE(own_clock(2).empty());
+  nodes.network().partition({{0, 1}, {2}});
+  ASSERT_TRUE(make(0, root_ino, "made"));
+  const auto before = own_clock(0);
+  const auto published = answer(publish(0));
+  ASSERT_TRUE(published.ok()) << published.message;
+  EXPECT_TRUE(covers(published.value, before));
+  EXPECT_TRUE(covers(own_clock(1), before));
+  EXPECT_FALSE(covers(own_clock(2), before));
 }
 
 TEST_F(HeadFenceTest, AReachWaitsForTheHeadAndIsToldWhenItComes) {
