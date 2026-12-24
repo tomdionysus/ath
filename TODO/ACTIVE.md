@@ -71,13 +71,20 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
      of every node, so there is no mount-only node.
-  2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on a feature branch off
-     `feature/athd-node`, against Dannan 0.15.0 and Dagda develop bbad838c9 in a private prefix. The sources are on neptune
-     in `/home/tom/ath/next`. First both pins and the suite, then 7b's `PrefixClaim` adapter. The merge waits for the tag.
+  2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on `feature/dagda-0.9`,
+     local, off `feature/athd-node`; this plan is current there. `CMakeLists.txt` names Dannan 0.15.0 and Dagda 0.8.6,
+     the number Dagda's develop (bbad838c9) still carries; the pin becomes 0.9.0, in `.github/workflows/ci.yml` too,
+     before the merge, which waits for the tag. Nothing has been built yet: it waits in the queue for two cores on
+     neptune, with `claim-board wait` in the background. Then, claimed:
+     `ssh root@<neptune> sh /home/tom/ath/next/next-build.sh` (the original is `build/next-build.sh`) builds both
+     upstreams from `/home/tom/ath/next` into its `prefix`, then Ath's `release` from `next/ath`, and writes `build.log`
+     and `build.exit`. rsync Ath's tree to `next/ath` first if it changed. Mend the five breaks named below and what
+     else shows, get the suite green once, release the cores; then 7b's `PrefixClaim` adapter, its forced test red first.
+     F stays untouched until the coordinator sequences it; the coordinator has been sent its note and the correction.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
-is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter, which may start without the coordinator's word.
+is both pins' move to Dagda 0.9.0 and the 7b `PrefixClaim` adapter (item 2 above).
 It merges to Ath's develop only after the upstream tag; nothing is packaged, released or deployed on an untagged
 pin; an integration fault goes to the upstream session and the coordinator at once.
 
@@ -798,5 +805,12 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     - Name registers need the same durable acceptors as the locks' (Dagda 0.9.0), and the same collection.
 77. 0.1.0 serves no lock and no exclusive create across nodes until the fence's majority follows the agreed members
     (2026-12-24, Ath's proposal, agreed by the coordinator; not asked of Tom). Reason: `HeadFence` is given its majority
-    once, and in a cluster that has grown since, a side of a split could reach that number without being a majority. A
-    joiner's `PrefixClaim` (7b) stays in 0.1.0.
+    once, and in a cluster that has grown since, a side of a split could reach that number without being a majority:
+    `fsync` or an unlock would be acknowledged on a minority, and the lock stuck if those nodes were lost (no lock is
+    granted twice). A joiner's `PrefixClaim` (7b) stays in 0.1.0.
+78. The fence's majority is mended by Dagda's count, not one of Ath's (2026-12-24, a design, no code yet):
+    `SpaceSpec::majority_of_members` on the volume's space, and `HeadFence` loses its `majority` parameter. Reason: Dagda
+    0.9.0 counts the agreed members at each call, so a second count here could only disagree with it.
+    - A node joined during a split can still give both sides a majority of members; Dannan states this limit. Ath rests
+      on the lock register's own majority there, and a guard test holds it
+      (`TODO/2026-12-24-fence-majority-tests.md`).
