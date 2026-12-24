@@ -82,8 +82,9 @@ Next, in order:
           from its root, but step 2's messages carry a bare `InodeRef`, which a client can guess. A set of reached
           inodes kept by the session would do on one store node, but not after a move to another, which has no such
           set. So the messages need the handle's authenticator, made with a cluster key through Dannan's crypto
-          ports; version 1 is unreleased, so the form may still change. Settle this first, in the client paper. Open
-          within it: a directory moved out of the subtree after its handle was given (4.3 confirms by the chain of parents).
+          ports; version 1 is unreleased, so the form may still change. Proposed in the
+          client paper's draft 3, "How an inode is named"; Dannan 0.15.0 has the Mac and the cluster-wide key it
+          needs. It waits on the coordinator's yes, as the repeated write does, before the messages change.
           Also to state there: a `Write` or `Append` may name only a piece this session staged, or a client could
           read any piece whose id it knew by writing it into its own file.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.

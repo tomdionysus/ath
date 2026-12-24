@@ -80,8 +80,10 @@ store node can authenticate.
 - **Pieces:** `Write` and `Append` may name only a piece this session staged. Otherwise a client could read any piece
   whose id it knew, by writing it into a file of its own. After a move, the client puts the piece again.
 
-It changes the messages' form, which nothing uses yet. It needs from Dannan a keyed authenticator in the crypto ports and
-a key every store node has for this one use; whether 0.15.0 gives both is not checked.
+It changes the messages' form, which nothing uses yet. Dannan 0.15.0 has what it needs: `crypto::Mac`, and
+`Identity::derive_key(label)`, the same key on every node, derived from the cluster key. A store node that holds no
+cluster key (joined by certificate alone) has no such key: `derive_key` throws there. Proposed: such a node serves no
+clients, and says so at its start. A new cluster key ends every handle: the client is told `ESTALE` and looks up again.
 
 ## What it promises while connected
 
