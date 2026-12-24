@@ -59,7 +59,7 @@ Next, in order:
      F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
         unlock is then acknowledged on a minority, and the lock is stuck if those nodes are lost. It grants no lock
         twice: the register's own majority stops that. First, with C (decision 77). The red tests are designed in
-        `TODO/2026-12-24-fence-majority-tests.md`; the mend is Dagda 0.9.0's `SpaceSpec::majority_of_members`.
+        `TODO/2026-12-24-fence-majority-tests.md`; the mend (decision 78) waits for keep-both on Dagda's develop.
      B. No locks on four nodes or more before the 0.9.0 pin (decision 75).
      D. No retire or drain. Dagda has no drain call and no safe-to-remove signal, and a node's claims do not move
         (Dagda's reading of its code, 0.8.5 and develop alike). After Admission's roster removal and claims transfer,
@@ -80,7 +80,7 @@ Next, in order:
      upstreams from `/home/tom/ath/next` into its `prefix`, then Ath's `release` from `next/ath`, and writes `build.log`
      and `build.exit`. rsync Ath's tree to `next/ath` first if it changed. Mend the five breaks named below and what
      else shows, get the suite green once, release the cores; then 7b's `PrefixClaim` adapter, its forced test red first.
-     F stays untouched until the coordinator sequences it; the coordinator has been sent its note and the correction.
+     F goes first with C, before locks are served (the coordinator, 2026-12-24); its mend needs keep-both on Dagda's develop.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -808,9 +808,12 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     once, and in a cluster that has grown since, a side of a split could reach that number without being a majority:
     `fsync` or an unlock would be acknowledged on a minority, and the lock stuck if those nodes were lost (no lock is
     granted twice). A joiner's `PrefixClaim` (7b) stays in 0.1.0.
-78. The fence's majority is mended by Dagda's count, not one of Ath's (2026-12-24, a design, no code yet):
-    `SpaceSpec::majority_of_members` on the volume's space, and `HeadFence` loses its `majority` parameter. Reason: Dagda
-    0.9.0 counts the agreed members at each call, so a second count here could only disagree with it.
+78. The fence's majority is mended by Dagda's count, not one of Ath's (2026-12-24, a design, no code yet): `HeadFence`
+    loses its `majority` parameter, and `Space::confirm_majority` counts the agreed members, in every space, from Dagda's
+    keep-both (833c0e0c2, on its `feature/keep-both`, to ship in 0.9.0). Reason: a second count here could only disagree
+    with it.
+    - `SpaceSpec::majority` stays off. Reason: it makes every commit wait for a majority, and the merged engine takes
+      writes on both sides of a split. `confirm_majority` does not depend on it.
     - A node joined during a split can still give both sides a majority of members; Dannan states this limit. Ath rests
       on the lock register's own majority there, and a guard test holds it
       (`TODO/2026-12-24-fence-majority-tests.md`).

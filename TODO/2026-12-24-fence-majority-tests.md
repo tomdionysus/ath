@@ -29,10 +29,14 @@ What it does, by reading `ath/lock/locks.cpp`:
 
 ## The mend it is designed for
 
-`node::space_spec` sets `SpaceSpec::majority_of_members` (Dagda 0.9.0), and `HeadFence` loses its `majority` parameter:
-`confirm_majority` then counts the agreed members at each call, and throws `CommitNotReplicated` short of a majority, which
-the fence already answers as `unavailable`. `SpaceSpec::majority` stays off, so no ordinary commit waits for anybody.
-In Dagda's code the flag is read in one place, the set a majority is of; Ath makes no majority read of the space.
+`HeadFence` loses its `majority` parameter, and nothing else changes. From Dagda 0.9.0 `Space::confirm_majority` counts the
+agreed members at each call, in every space, and throws `CommitNotReplicated` short of a majority, which the fence
+already answers as `unavailable`. Read at Dagda's 833c0e0c2 (keep-both, not yet on its develop).
+
+`SpaceSpec::majority` stays off on the volume's space. It makes every commit wait for a majority, and the merged engine
+must take writes on both sides of a split; `confirm_majority` does not depend on it. Dagda's develop at bbad838c9 counts
+the members only with `SpaceSpec::majority_of_members`, which keep-both removes, so Ath does not use that flag and the
+mend waits for keep-both.
 
 ## The tests
 
