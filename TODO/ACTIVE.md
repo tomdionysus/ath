@@ -71,9 +71,6 @@ Next, in order:
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
         `COMPLETED.md`). Step 3, the store node's service, is in hand, in three parts:
         - Done: a client's lease is renewed only when it asks (`ath/lock/register_locks`; `COMPLETED.md`).
-        - The repeated write waits on the coordinator's yes or no: `Ranges::fix` restamps appends it did not write, so a
-          repeat could be lost in silence. Ath proposes that a fixed range keeps the stamp that laid it (a field in the
-          stored form).
         - Done: the request numbers, `client::Requests` (decision 85), 644 of 644 (`TODO/COMPLETED.md`).
           Left for step 4: a client whose every slot waits for a lock could not send the unlock, so its side
           must keep some slots back.
@@ -87,15 +84,29 @@ Next, in order:
           each use; `..` of the client's root answered as that root, so that no answer proves an inode above it;
           `Begin` answered with the root's `Attr`. For the composition root: the key from `derive_key` under a label
           that names the volume, and a node with no cluster key serves no clients and says so at start.
-          The repeated write's form, chosen from the code (in hand): `merged::Range` gains `laid`, the stamp of the
-          change that laid its bytes, empty when that is `stamp`; `Ranges::fix` sets it from the append's stamp, and
-          `continues` compares it. A merge goes on by `stamp` alone and carries `laid` with the range it picks. It is a
-          field of the stored form. `Ranges::write_again(..., seen)` first finds the parts of the range whose standing
-          bytes, hole, tail or birth the client had seen, by `laid` where there is one, then lays each with `write`;
-          with none, nothing changes and it succeeds. Then `meta::Metadata::write` takes the clock, for the service.
+          The repeated write's form, chosen from the code (in hand; no test or code written yet):
+          `merged::Range` and `ExtentEntry` gain `Stamp laid` after `group`. `Ranges::fix` always sets it, to the
+          append's own stamp, or keeps the one already there; every other range has it empty. So a `laid` that is not
+          empty means "a fixed append's bytes", and it is refused on a range with no piece or with a group.
+          `continues` compares it. A merge goes on by `stamp` alone and carries `laid` with the range it picks. It is
+          written after `group` in the stored form, whose version stays 1, as nothing is released.
+          `Ranges::write_again(offset, piece, piece_offset, length, stamp, seen)` first finds the parts of the range to
+          lay, by what stands there: a held range by the stamp that laid its bytes; a gap below the size as seen;
+          from the size on by the tail stamp. It lays each with `write`; with none, nothing changes and it succeeds.
+          An append the client had not seen does not hide the write: M.7b puts an append after a write at an offset,
+          so to leave it and answer success would lose the client's bytes in silence. The write is laid over it,
+          unless the tail stamp is unseen too: then a shrink came between, and write, shrink, append is a legal
+          order the client may have seen. Writes, punches and shrinks not seen are always left. The coordinator is
+          to be told of this when it is built.
+          Then `Edit::write` and `meta::Metadata::write` take the clock (`std::optional<HeadClock>`, as
+          `client::Write::first_sent`), by `clock_covers(clock, stamp.dot)`; a repeat that lays nothing changes
+          nothing in `Edit` and answers the attributes as they stand.
           To see red: the lost write over the first of two appends with another node's write over the second; a newer
-          write, punch and shrink left standing, whole and in part; one that landed laid once; the lost node's return
-          (M.7a); the stored form giving `laid` back.
+          write, punch and shrink left standing, whole and in part; one that landed laid once, also when fixed after;
+          the lost node's return (M.7a); an unseen append laid over, and left when a newer shrink came before it;
+          `laid` back from the stored form in each of its forms; a keyed file alike; the engine with a clock.
+          Two tests in `merged_ranges_test.cpp` compare fixed ranges whole and are rewritten under new names with
+          `laid`: `AWriteInsideTheAppendsFixesThoseUpToTheLastItTouches` and the punch's of the same form.
         - Then, nothing of it written yet: the service, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,

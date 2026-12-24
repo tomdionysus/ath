@@ -122,6 +122,10 @@ bytes would be nowhere.
 - **Mend (accepted, decision 88):** a fixed range also keeps the stamp of the change that laid its bytes. A repeat compares that
   one; a merge goes on using the other, so M.7b does not change. It adds a field to the stored form of a range, which
   costs least now, before any release.
+- **An append the client had not seen** is not a write that covered this one. By M.7b an append goes after a write at an
+  offset. Say the client saw size 50 and lost a write at 100 to 150, and another node then appended 50 to 150: to leave the
+  append and answer success would lose the client's bytes in silence. So the write is laid over it. The one exception is
+  a newer shrink the client had not seen either: write, shrink, append is then a legal order, and the append is left.
 - **Without it:** a repeat that meets any newer range not of its own piece answers `EIO`. Nothing is lost in silence,
   but a write that was only overwritten fails too.
 
