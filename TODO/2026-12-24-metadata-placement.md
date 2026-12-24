@@ -1,13 +1,13 @@
 # Where a volume's metadata lives: whole or spread
 
-A design paper for the coordinator, before any code (audit gap E). It covers the merged engine's namespace: names,
+Draft 2, with the coordinator's four mends (2026-12-24). The coordinator accepted draft 1. Audit gap E. It covers the merged engine's namespace: names,
 inodes, extents, attributes. File data is already spread by Dagda.
 
 **Proposal.** Each volume has one setting, `whole` or `spread`. `whole` is the default: every node holds all of the
 metadata, as today. `spread` keeps the volume's head on every node and each tree node on a few. A volume changes from
 one to the other while mounted, by a command.
 
-**The spread half cannot be built yet.** It waits for Dagda, and it needs something other than the
+**The spread half cannot be built yet.** It waits for Dagda, and it needs a second policy beside the
 `Policy::replicas` Dagda has planned (below).
 
 ## Why whole does not scale
@@ -31,7 +31,8 @@ I have no measured size of metadata per file. It should be measured before anyon
 ## Why `Policy::replicas` does not solve it
 
 Dagda's planned `replicas(N)` places a whole space on N nodes. A volume is one space, so each of its N holders would
-still hold all of M, and adding nodes would add nothing to that volume. It suits many small spaces, not one large one.
+still hold all of M, and adding nodes would add nothing to that volume. It is right for the many small register spaces
+other projects have, so placed tree nodes are an addition to it, not a replacement.
 
 | Option | Verdict |
 |---|---|
@@ -46,11 +47,12 @@ one checks it against the head it already trusts.
 
 - A commit is acknowledged once this node holds every tree node it wrote, as today (M.1). This node keeps them until
   k holders have them.
-- Metadata survives the loss of k - 1 nodes, once those copies are made. I propose k = 3 by default, and every node
-  when there are fewer.
+- Metadata survives the loss of k - 1 nodes, once those copies are made.
+- k is a setting of the volume, 3 by default. The copies made are never more than the members: with fewer than k
+  members, every member holds everything. Changing k is a commit, like changing the placement.
 - **The price is in a split.** A side that cannot reach any holder of a tree node cannot read or change what is under
-  it. The call waits to its deadline and fails with EIO. It never answers "no such file". Under `whole`, each side
-  keeps everything.
+  it. The call waits to its deadline and fails with EIO. It never answers "no such file". The log and the
+  volume's status name the tree node and the holders tried. Under `whole`, each side keeps everything.
 - A merge after a split reads both trees over the network where they differ, so it takes longer than under `whole`.
 
 ## The default
@@ -63,11 +65,32 @@ having asked.
 ## Changing a volume
 
 The setting belongs to the volume, not to a node's configuration, so nodes cannot disagree. It is an entry in the
-volume's tree, changed by a commit. If both sides of a split change it, the later change stands, as elsewhere.
+volume's tree, changed by a commit: `whole`, `filling` or `spread`, with k and the stamp of the change.
+
+**When both sides of a split changed it**, the merge takes what holds more. The later change does not win.
+
+| The two sides | Merged |
+|---|---|
+| One had seen the other's change | the change that had seen the other |
+| `filling` and `spread` | `filling` |
+| `whole` and either other | `filling`: one side may have dropped copies, so `whole` must be proved again |
+| `whole` and `whole` | `whole` |
+| k differs | the larger k |
+
+Only the usual commit, once every member reports a full copy, declares `whole` again.
+
+**When a node may drop a tree node.** All of these must hold:
+- The node is not one of that tree node's placed holders. Two nodes can then never each drop a copy counting on the
+  other's.
+- k placed holders have confirmed their copies. Each is a current member and is not retiring.
+- Each confirmation was sent after the copy was durable at that holder.
+
+A holder that is retiring keeps its copies until its replacements have confirmed theirs. So one that starts to retire
+between confirming and the drop still has its copy, and the count is made good before it leaves.
 
 **Whole to spread.** Every holder already has its tree nodes, so nothing needs to move first.
 1. The commit records `spread` and k.
-2. Each node drops a tree node it is not placed to hold, but only once k holders have confirmed theirs.
+2. Each node drops what it is not placed to hold, by the rule above.
 3. A crash or a change of mind part-way loses nothing: the extra copies are only slow to go.
 
 **Spread to whole.**
@@ -103,25 +126,26 @@ collecting the registers of removed files, which is already planned before 0.1.0
 
 ## Order of work
 
-1. **Ath, possible now, small:** reserve the entry in the volume's tree format, `whole` the only value accepted and
-   `spread` refused by name. The merge today treats any difference in the volume's record as two different volumes, so
-   the setting needs an entry and a merge rule of its own. Before the first volume is deployed this costs no format
-   change; afterwards it does.
-2. **Ath, possible now:** measure metadata per file, and add the warning.
-3. **Dagda:** a design for the six needs above, after placement with transfer.
+1. **Ath, now:** reserve the entry in the volume's tree format. Only `whole` is accepted, and `spread` is refused by
+   name. The merge rule above and its red test go in the same commit.
+2. **Ath, now:** measure metadata per file, then add the warning. Its threshold comes from the measurement.
+3. **Dagda:** a design for the six needs, after placement with transfer. The coordinator and Dagda set its version; it
+   is in neither 0.9.0 nor 0.10.0 as they stand.
 4. **Ath:** the command, the `filling` state and the tests, on Dagda's release.
 
-Tests, each forced once, red first: a node drops nothing until k holders confirm; a read with no holder reachable is
-EIO and never ENOENT; a node lost during either change loses no name; `whole` is not reported while one member lacks a
-tree node; a volume larger than any one node's metadata room works under `spread`.
+Tests, each forced once, red first:
+- A node drops nothing until k current members that are not retiring have confirmed durable copies.
+- A holder that retires between confirming and the drop leaves no tree node short of k copies.
+- One side of a split commits `spread` and starts dropping while the other commits `filling`: the merge is `filling`,
+  and nothing is lost.
+- A read with no holder reachable is EIO, never ENOENT, and the log names the tree node and the holders tried.
+- A node lost during either change loses no name.
+- `whole` is not reported while one member lacks a tree node.
+- A volume with more metadata than any one node has room for works under `spread`.
 
-## Decisions asked for
+## Decisions waited for
 
-For the coordinator:
-- May Ath do step 1 now, so that 0.1.0's format has room for the setting?
-- Should Dagda plan placed tree nodes in addition to `replicas(N)`, or in its place?
-
-For Tom, in the coordinator's round:
+From Tom, in the coordinator's round:
 - Is `whole` the default, with a warning and no automatic change? I recommend it.
 - Is the price of `spread` in a split acceptable: a side without a holder gets EIO for that part of the tree? I
   recommend it, because the alternative is that every node holds everything.

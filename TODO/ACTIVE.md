@@ -76,9 +76,15 @@ Next, in order:
      red, then `ath/node/settings.{h,cpp}` and `ath/node/space.{h,cpp}`, then the suite once and `check`; a 1-core claim
      from `claim-board wait --any`, built in `/home/tom/ath/next` (item 2's way). Tests: `node_settings_test.cpp`,
      `node_space_test.cpp`, and `MergedJoinerTest` in `merged_nodes_test.cpp`.
-  1b. E's design paper is written and with the coordinator (`TODO/2026-12-24-metadata-placement.md`): `whole` or `spread`
-     per volume, `whole` the default. Dagda's `Policy::replicas` would not spread one volume, so it proposes placing tree
-     nodes instead. No code until the coordinator answers; asked: whether to reserve the setting in the format now.
+  1b. E's paper is accepted (`TODO/2026-12-24-metadata-placement.md`, draft 2 with the coordinator's mends) and with
+     Dagda for its view of the six needs. Two parts are released to Ath, after 1a, one commit each:
+     - Reserve the placement entry (decision 82): a value of `whole`, `filling` or `spread`, k and a stamp, under a key
+       of its own in the volume's tree; founding writes `whole`; the reader and founding refuse the others by name; the
+       merge rule is a plain function over all three, tested red first (`merged_format_test.cpp`, `merged_merge_test.cpp`).
+       It cannot go in the 'v' record, which a merge refuses to see differ.
+     - Measure metadata per file (tree node bytes for a known tree), then a warning whose threshold comes from it.
+     Tom's two questions (`whole` the default; EIO as the price of `spread` in a split) are in the coordinator's round.
+     The spread half's code waits for Dagda, after placement with transfer; no version set.
      Not Ath's to start: A goes to Tom in the coordinator's next round; D waits for Admission and the claims transfer.
   2. Done but for the tag: the build-ahead for the 0.9.0 pin (2026-12-24), on `feature/dagda-0.9`, local, off
      `feature/athd-node`; this plan is current there. Ath builds and passes against Dannan 0.15.0 and Dagda's develop
@@ -846,3 +852,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     comes later should need the volume's name alone; a joiner that founds nothing can also never make a volume of its own
     from a mistyped setting. A setting that would do nothing stops the start, as everywhere. A node may still be given
     the founders without being one: the settings file can stay alike everywhere.
+82. A volume's metadata placement is an entry in its tree, and a merge takes what holds more (2026-12-24, the
+    coordinator's ruling on E's paper). `whole` alone is accepted until Dagda can place tree nodes. Changes made on both
+    sides of a split merge to `filling` over `spread`, `whole` against either gives `filling`, and the larger k stands;
+    `whole` is declared again only once every member reports a full copy. Reason: the later change could be `spread` or a
+    stale `whole`, and either would let copies be dropped or trusted that are not there. Reserved now because the format
+    can still change at no cost before the first volume is deployed.
