@@ -44,6 +44,16 @@ Next, in order:
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
      replica missed. LLMS.yaml says locks are local today: change it when they are not.
+     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress, designed, nothing written yet.
+     a. `docs/operations.md` M.15 rewritten to decision 76, saying plainly what does not take the lock.
+     b. `ath/lock/`: the lock on a name, its register's tagged name beside `table_name` and `lease_name` (with the
+        fuzz smoke), "held by another" told apart from "no majority" (`Locks::try_lock` answers `conflict` for both),
+        and a release that says whether the lock was still there. Check first whether `Locks::unlock` already does.
+     c. `fs::Filesystem`: `make` and `rename` take the lock when asked. `make` has no exclusive flag today, and
+        `Mount::create` (`ath/mount/mount.cpp:472`) drops `O_EXCL` from the kernel's flags: carry it through.
+     d. The mount option, off by default, in `mount::Options`, and LLMS.yaml.
+     e. Forced tests, each red first: two nodes at one name, a holder that lapses before and after its commit, no
+        majority before the create, no majority after it.
   2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
      `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
      breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
@@ -755,3 +765,16 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       the check is then only a second one, and no overload is made. Until then a volume of five nodes with two down may
       stop at two holders where three are wanted, and the lock is not given up. The first volume has three nodes, where
       the two counts agree. Serve no locks on four nodes or more before the 0.9.0 pin.
+76. Cluster-wide `O_EXCL` and `RENAME_NOREPLACE`, the form (2026-12-24, within decision 63).
+    - Tom's answers: only those two take the cluster-wide lock when the mount option is on ("Only O_EXCL and
+      NOREPLACE"); a node without a majority waits to the mount's deadline, then answers `EIO`, with nothing created.
+    - The form put to Tom: a short lock on the name (directory and name). Take it, wait until this node's head covers
+      the last holder's fence, make the change, wait until a majority holds the head, then raise the fence and drop
+      the lock in one change of the register. It costs several round trips for each create.
+    - So `mkdir`, `mknod`, `symlink`, `link`, a plain `O_CREAT` and a plain rename do not take it, nor does a mount
+      without the option: any of them can still make the same name on another node, and the merge follows M.7.
+    - Proposed here, not asked of Tom: success is answered only when the last change finds the lock still held. A
+      holder whose lease lapsed, or whose publish reached no majority by the deadline, answers `EIO`, and its file may
+      exist, as with any change that timed out. So two nodes are never both told they made the name. "Nothing created"
+      holds whenever the lock was not taken.
+    - Name registers need the same durable acceptors as the locks' (Dagda 0.9.0), and the same collection.
