@@ -2,6 +2,22 @@
 
 The record, newest first, with the gate counts.
 
+## Locks through the mount (M.16, P.1 to P.5, 2026-12-24)
+
+Step e. The kernel's record locks, open file description locks and `flock` go through `Mount` to the cluster's locks; a
+close gives up its process's record locks and a release the rest; `ftruncate` and `fallocate` through a descriptor
+whose lock was lost answer `EIO`. The registers behind them are still fakes: step f wires the real ones. Green on mars,
+Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 526 of 526 (20 more than the last gate), five of the new tests
+on a real FUSE mount beside a second mount's locks in the same process.
+
+- Two faults that were in the mount before are mended: an interrupt that came during an engine call was forgotten when
+  the request then waited for the cluster, and a release past the bound on requests was refused, which left the handle
+  open.
+- Two runs were red on one new test, both times for a fault in the test: it released a handle while an unlock through it
+  was unanswered, which the kernel never does, and then expected the release's answer while the metadata's were held.
+- The code was written before its tests, so each rule was broken once by a mutant: 19 of 19 caught, one on a second try,
+  as it had not built.
+
 ## The filesystem over a mount's locks (M.16, 2026-12-24)
 
 Decision 74, step d. `fs::Filesystem` takes, waits for and gives up locks through `lock::Locks`; an unlock or a

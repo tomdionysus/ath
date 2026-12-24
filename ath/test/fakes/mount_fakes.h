@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +27,7 @@ namespace ath::test {
 
 class ReplyFake final : public mount::Reply {
  public:
-  enum class Kind { unanswered, error, entry, attr, open, create, written, data, link_target, usage, xattr_size, directory, none };
+  enum class Kind { unanswered, error, entry, attr, open, create, written, data, link_target, usage, xattr_size, directory, lock, none };
 
   explicit ReplyFake(size_t fits = std::numeric_limits<size_t>::max()) : _fits(fits) {}
 
@@ -78,8 +79,18 @@ class ReplyFake final : public mount::Reply {
     plus = with_attributes;
     return sent;
   }
+  void lock(const std::optional<lock::Table::Conflict>& value) override {
+    answer(Kind::lock);
+    conflict = value;
+  }
   void none() override { answer(Kind::none); }
-  void on_interrupt(std::function<void()> interrupted) override { _interrupted = std::move(interrupted); }
+  void on_interrupt(std::function<void()> interrupted) override {
+    _interrupted = std::move(interrupted);
+    if (interrupted_already) interrupt();
+  }
+
+  // The kernel interrupted the request before the mount asked to be told: it is told at once.
+  bool interrupted_already = false;
 
   // The kernel interrupts the request.
   void interrupt() {
@@ -98,6 +109,7 @@ class ReplyFake final : public mount::Reply {
   size_t size = 0;
   std::vector<meta::DirEntry> listed;
   bool plus = false;
+  std::optional<lock::Table::Conflict> conflict;
 
  private:
   void answer(Kind what) {

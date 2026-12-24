@@ -31,35 +31,9 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
-     Fencing locks: the rule (M.16), the form (decision 73) and steps a to d (`ath/lock/`, and
-     `fs::Filesystem` over it, decision 74) are done, `release` 506 of 506 (`TODO/COMPLETED.md`). `Mount` does not use
-     them yet. Next, each red first:
-     e. `ath/mount` and `ath/adapters/fuse_session`: getlk, setlk, flock, interrupt.
-        Checked: the kernel's cache cannot hide what the last holder wrote, so a grant drops nothing. Files are opened
-        `direct_io` without `keep_cache`, and names and attributes have no timeout (`fuse_session.cpp`, `info_of`,
-        `entry_of`). Only a private mapping keeps pages, and what one sees of later writes POSIX leaves open.
-        To build:
-        - `Mount` closes through `Filesystem::close`, not `flush`, and asks `stands` before `ftruncate` and
-          `fallocate`.
-        - `op_init` asks for `FUSE_CAP_POSIX_LOCKS` and `FUSE_CAP_FLOCK_LOCKS`; the holder is the request's
-          `lock_owner`; `op_flush` calls `Mount::close` with it, `op_fsync` keeps `flush`.
-        - A waiting lock must not count against `Options::in_flight`: enough waiters would have the unlock they wait
-          for refused `EAGAIN` (C.8). Waits get a bound of their own, `ENOLCK` past it.
-        - `try_once` maps conflict to `EAGAIN` and cancelled to `EINTR` for the lock calls. `Mount::interrupted` acts
-          only on a request waiting for the cluster; it must reach a lock's ticket too.
-        - An interrupt that comes before the wait has its ticket is kept and applied once it has.
-        - `Mount::setattr` and `fallocate` name only the inode today: each takes the handle too, when the kernel gives
-          one, so that `stands` can be asked. A truncate by path has none and asks nothing.
-        - `Reply` gains the answer to `F_GETLK` (`ReplyFake` in `ath/test/fakes/mount_fakes.h` with it).
-        - `flock` is a lock of the whole file by the open file description. `Filesystem::release` gives up all that was
-          taken through the handle, so `op_release` needs no lock call. To check on a node: that an
-          open-file-description lock reaches the daemon as a record lock with an owner of its own, and goes at release.
-        - Two faults already in `Mount`, to mend with it, each with a red test: an interrupt that comes during an engine
-          call is forgotten if the request then waits for the cluster (it should answer `EINTR` there); and a `release`
-          past `in_flight` is refused `EAGAIN`, which the kernel ignores, so the handle and its locks would stay. What
-          gives something up (release, close, unlock) is never refused by the bound.
-        - Tests: `mount_mount_test.cpp` for the rules, with a second `MountLocks` on the same `LockCluster` as the other
-          node; `adapters_fuse_session_test.cpp` for `fcntl`, `flock` and an interrupted wait on a real mount.
+     Fencing locks: the rule (M.16), the form (decision 73) and steps a to e are done: `ath/lock/`,
+     `fs::Filesystem` over it (decision 74), and the mount and its FUSE session, `release` 526 of 526
+     (`TODO/COMPLETED.md`). What is left, red first:
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
@@ -759,3 +733,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       flush fails, but keeps them when the cluster did not decide, to be asked again.
     - An unlock, or a write lock turned into a read lock, whose flush fails answers so and the lock stays.
     - The mount's root stops the locks after `Filesystem::stop`. Reason: the last flush is made under them.
+    - In the mount: waits for locks count against a bound of their own (4096, then `ENOLCK`), and a close, a release
+      and an unlock are never refused by the bound on requests. Reason: a wait may last for ever, and would keep out
+      the unlock it waits for; the kernel does not ask a release again, so its locks would stay for the cluster.
+    - A close interrupted while the cluster is out of reach answers `EINTR` and leaves its process's record locks to
+      the release of the descriptor. Reason: made later, it could give up a lock the process had taken since. Its
+      price: a killed process's record lock lasts until a child that inherited the descriptor closes it.

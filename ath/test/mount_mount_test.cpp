@@ -23,6 +23,11 @@
 // - Decision 52: an entry carries its file's generation, and a request on the inode names it; once
 //   another file stands under the number, getattr, setattr and a handle's commit answer ESTALE and
 //   leave the other file as it was, and a fresh lookup names the new file.
+// - P.1 to P.5: a lock in the way answers EAGAIN, or is waited for until it goes, an interrupt (EINTR)
+//   or the stop (EIO); F_GETLK answers the lock in the way or none; a close gives up its process's
+//   record locks and a release every lock taken through the handle; once a lock is lost, ftruncate and
+//   fallocate through its descriptor answer EIO and change nothing.
+// - Waits for locks have a bound of their own (ENOLCK), and what gives something up is never refused.
 // - Every request is answered exactly once.
 
 #include "ath/mount/mount.h"
@@ -34,8 +39,10 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/strand.hpp>
 #include <cerrno>
+#include <chrono>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -118,6 +125,7 @@ mount::Options not_waiting() {
 mount::Options one_at_a_time() {
   mount::Options options;
   options.in_flight = 1;
+  options.lock_waits = 1;
   return options;
 }
 
@@ -339,6 +347,28 @@ TEST_F(MountTest, AnInterruptWhileWaitingAnswersEintr) {  // C.5
   EXPECT_EQ(reply->answers, 1);
 }
 
+TEST_F(MountTest, AnInterruptDuringAnEngineCallIsKeptForTheWaitAfterIt) {  // C.5
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  reply->interrupt();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EINTR);
+  EXPECT_EQ(mount.waiting(), 0u);
+}
+
+TEST_F(MountTest, AnInterruptLeavesACallTheEngineDecidesToItsAnswer) {  // C.5
+  const meta::Ino ino = made("f");
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  reply->interrupt();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->kind, Kind::attr);
+}
+
 TEST_F(MountTest, AChangeThatTimedOutIsNotTriedAgain) {  // C.5: it may have committed
   metadata.fail_next(Fault::timed_out);
   const auto reply = ask([&](auto r) { mount.make(root_ino, "d", meta::NewNode{meta::Type::directory, 0755, 0, {}}, alice, r); });
@@ -456,6 +486,232 @@ TEST_F(MountTest, FallocatePunchesZeroesAndRefusesAReservation) {  // D.9, decis
   EXPECT_EQ(reserved->errnum, EOPNOTSUPP);
   const auto empty = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::punch, 0, 0, alice, r); });
   EXPECT_EQ(empty->errnum, EINVAL);
+}
+
+// The mount beside another node's, which asks for locks on the same files.
+class MountLockTest : public MountTest {
+ protected:
+  explicit MountLockTest(mount::Options options = mount::Options{}) : MountTest(options) {
+    const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+    ino = created->attributes.ino;
+    handle = created->handle;
+    file = {ino, created->attributes.generation};
+  }
+
+  static fs::LockAsk want(lock::Holder holder, uint64_t first = 0, uint64_t last = lock::last_byte) { return {holder, 11, {first, last, lock::Mode::write}}; }
+  int locks(fs::LockAsk what) {
+    return ask([&](auto r) { mount.set_lock(handle, what, false, r); })->errnum;
+  }
+  std::shared_ptr<ReplyFake> waits(fs::LockAsk what) {
+    auto reply = std::make_shared<ReplyFake>();
+    mount.set_lock(handle, what, true, reply);
+    run();
+    return reply;
+  }
+  Fault other_asks(lock::Holder holder, uint64_t first = 0, uint64_t last = lock::last_byte) {
+    std::optional<Fault> got;
+    other.locks.try_lock({file, holder, 12, {first, last, lock::Mode::write}}, std::chrono::seconds(5), strand, [&](lock::Outcome<> out) { got = out.fault; });
+    run();
+    EXPECT_TRUE(got.has_value()) << "never answered";
+    return got.value_or(Fault::failed);
+  }
+  void other_gives_up(lock::Holder holder) {
+    other.locks.unlock(file, holder, 0, lock::last_byte, std::chrono::seconds(5), strand, [](lock::Outcome<>) {});
+    run();
+  }
+
+  const lock::Holder process{lock::Kind::record, 1};
+  const lock::Holder another{lock::Kind::record, 2};
+  const lock::Holder description{lock::Kind::flock, 1};
+  MountLocks other{cluster, tasks, time, strand, 2};
+  meta::Ino ino = 0;
+  fs::Handle handle = 0;
+  meta::InodeRef file;
+};
+
+class MountLockBoundTest : public MountLockTest {
+ protected:
+  MountLockBoundTest() : MountLockTest(one_at_a_time()) {}
+};
+
+TEST_F(MountLockTest, ALockInTheWayAnswersEagain) {  // P.4
+  ASSERT_EQ(other_asks(process), Fault::none);
+  EXPECT_EQ(locks(want(process)), EAGAIN);
+  EXPECT_EQ(mount.waiting(), 0u);
+  other_gives_up(process);
+  EXPECT_EQ(locks(want(process)), 0);
+  EXPECT_EQ(other_asks(process), Fault::conflict);
+}
+
+TEST_F(MountLockTest, AWaitIsGrantedWhenTheOtherNodeGivesUp) {  // P.4
+  ASSERT_EQ(other_asks(process), Fault::none);
+  const auto waiting = waits(want(process));
+  EXPECT_EQ(waiting->answers, 0);
+  EXPECT_EQ(mount.lock_waits(), 1u);
+  EXPECT_EQ(mount.in_flight(), 0u);
+  other_gives_up(process);
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, 0);
+  EXPECT_EQ(mount.lock_waits(), 0u);
+  EXPECT_EQ(other_asks(process), Fault::conflict);
+}
+
+TEST_F(MountLockTest, AnInterruptEndsAWaitForALock) {  // P.4, C.5
+  ASSERT_EQ(other_asks(process), Fault::none);
+  const auto waiting = waits(want(process));
+  ASSERT_EQ(waiting->answers, 0);
+  waiting->interrupt();
+  run();
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, EINTR);
+  EXPECT_EQ(mount.lock_waits(), 0u);
+  other_gives_up(process);
+  EXPECT_EQ(other_asks(another), Fault::none);
+}
+
+TEST_F(MountLockTest, AnInterruptBeforeTheWaitBeganEndsIt) {  // P.4, C.5
+  ASSERT_EQ(other_asks(process), Fault::none);
+  const auto waiting = std::make_shared<ReplyFake>();
+  waiting->interrupted_already = true;
+  mount.set_lock(handle, want(process), true, waiting);
+  run();
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, EINTR);
+}
+
+TEST_F(MountLockTest, StoppingTheFilesystemEndsAWaitWithEio) {
+  ASSERT_EQ(other_asks(process), Fault::none);
+  const auto waiting = waits(want(process));
+  ASSERT_EQ(waiting->answers, 0);
+  mount.stop();
+  filesystem.stop(std::chrono::seconds(5), strand, [](auto) {});
+  run();
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, EIO);
+}
+
+TEST_F(MountLockTest, ATestAnswersTheLockInTheWayOrNone) {  // P.3
+  const auto test = [&] { return ask([&](auto r) { mount.test_lock(handle, want(process), r); }); };
+  const auto none = test();
+  ASSERT_EQ(none->kind, Kind::lock);
+  EXPECT_FALSE(none->conflict.has_value());
+  ASSERT_EQ(other_asks(process, 3, 7), Fault::none);
+  const auto found = test();
+  ASSERT_EQ(found->kind, Kind::lock);
+  ASSERT_TRUE(found->conflict.has_value());
+  EXPECT_EQ(found->conflict->range.first, 3u);
+  EXPECT_EQ(found->conflict->range.last, 7u);
+  EXPECT_EQ(found->conflict->pid, 0u);
+}
+
+TEST_F(MountLockTest, AnUnlockGivesUpTheBytesNamed) {  // P.1
+  ASSERT_EQ(locks(want(process, 0, 19)), 0);
+  EXPECT_EQ(ask([&](auto r) { mount.drop_lock(handle, process, 0, 9, r); })->errnum, 0);
+  EXPECT_EQ(other_asks(process, 0, 9), Fault::none);
+  EXPECT_EQ(other_asks(process, 10, 19), Fault::conflict);
+}
+
+TEST_F(MountLockTest, ACloseGivesUpItsProcessesRecordLocksAndAReleaseTheRest) {  // P.2
+  ASSERT_EQ(locks(want(process, 0, 9)), 0);
+  ASSERT_EQ(locks(want(another, 10, 19)), 0);
+  ASSERT_EQ(locks(want(description)), 0);
+  EXPECT_EQ(ask([&](auto r) { mount.close(handle, process.id, r); })->errnum, 0);
+  EXPECT_EQ(other_asks(process, 0, 9), Fault::none);
+  EXPECT_EQ(other_asks(process, 10, 19), Fault::conflict);
+  EXPECT_EQ(other_asks(description), Fault::conflict);
+  EXPECT_EQ(ask([&](auto r) { mount.release(handle, r); })->errnum, 0);
+  EXPECT_EQ(other_asks(process, 10, 19), Fault::none);
+  EXPECT_EQ(other_asks(description), Fault::none);
+}
+
+TEST_F(MountLockTest, AnInterruptedCloseLeavesItsLocksToRelease) {  // P.2, C.5
+  ASSERT_EQ(locks(want(process)), 0);
+  ask([&](auto r) { mount.write(handle, 0, text("hello"), r); });
+  pieces.fail_next(Fault::unavailable);
+  auto closing = std::make_shared<ReplyFake>();
+  mount.close(handle, process.id, closing);
+  run();
+  ASSERT_EQ(closing->answers, 0);
+  closing->interrupt();
+  run();
+  EXPECT_EQ(closing->errnum, EINTR);
+  EXPECT_EQ(other_asks(process), Fault::conflict);
+  EXPECT_EQ(ask([&](auto r) { mount.release(handle, r); })->errnum, 0);
+  EXPECT_EQ(other_asks(process), Fault::none);
+  EXPECT_EQ(metadata.space().extents(ino, 0, 0).value.size, 5u);
+}
+
+TEST_F(MountLockTest, AfterALostLockNothingIsChangedThroughItsDescriptor) {  // P.5
+  ask([&](auto r) { mount.write(handle, 0, text("hello"), r); });
+  ASSERT_EQ(ask([&](auto r) { mount.flush(handle, r); })->errnum, 0);
+  ASSERT_EQ(locks(want(process)), 0);
+  held.end_lease();
+  tasks.pass(std::chrono::seconds(11));
+  meta::SetAttr shorter;
+  shorter.size = 1;
+  EXPECT_EQ(ask([&](auto r) { mount.setattr(ino, shorter, alice, r, handle); })->errnum, EIO);
+  EXPECT_EQ(ask([&](auto r) { mount.fallocate(ino, mount::Allocate::zero, 0, 9, alice, r, handle); })->errnum, EIO);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->attributes.size, 5u);
+  // By the file's name there is no descriptor to have lost anything.
+  const auto by_name = ask([&](auto r) { mount.setattr(ino, shorter, alice, r); });
+  ASSERT_EQ(by_name->kind, Kind::attr);
+  EXPECT_EQ(by_name->attributes.size, 1u);
+}
+
+TEST_F(MountLockTest, AChangeThroughADescriptorWhoseLocksStandIsMade) {  // P.5
+  ASSERT_EQ(locks(want(process)), 0);
+  meta::SetAttr longer;
+  longer.size = 4;
+  const auto grown = ask([&](auto r) { mount.setattr(ino, longer, alice, r, handle); });
+  ASSERT_EQ(grown->kind, Kind::attr);
+  EXPECT_EQ(grown->attributes.size, 4u);
+  EXPECT_EQ(ask([&](auto r) { mount.fallocate(ino, mount::Allocate::zero, 0, 9, alice, r, handle); })->errnum, 0);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->attributes.size, 9u);
+}
+
+TEST_F(MountLockBoundTest, WaitsForLocksHaveABoundOfTheirOwn) {  // C.8
+  ASSERT_EQ(other_asks(process), Fault::none);
+  const auto first = waits(want(process));
+  ASSERT_EQ(first->answers, 0);
+  const auto second = waits(want(another));
+  EXPECT_EQ(second->answers, 1);
+  EXPECT_EQ(second->errnum, ENOLCK);
+  // The one waiting keeps no other request out.
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->kind, Kind::attr);
+  other_gives_up(process);
+  EXPECT_EQ(first->errnum, 0);
+}
+
+TEST_F(MountLockBoundTest, WhatGivesALockUpIsTakenPastTheBound) {  // C.8, P.2
+  ASSERT_EQ(locks(want(process, 0, 9)), 0);
+  ASSERT_EQ(locks(want(another, 0, 9)), EAGAIN);
+  ASSERT_EQ(locks(want(another, 10, 19)), 0);
+  ASSERT_EQ(locks(want(description)), 0);
+  metadata.hold_answers(true);
+  auto busy = std::make_shared<ReplyFake>();
+  mount.getattr(ino, busy);
+  auto refused = std::make_shared<ReplyFake>();
+  mount.getattr(ino, refused);
+  ASSERT_EQ(refused->errnum, EAGAIN);
+  // In the kernel's order: a release comes once every other call through the handle was answered.
+  EXPECT_EQ(ask([&](auto r) { mount.drop_lock(handle, process, 0, 9, r); })->errnum, 0);
+  EXPECT_EQ(ask([&](auto r) { mount.close(handle, another.id, r); })->errnum, 0);
+  EXPECT_EQ(busy->answers, 0);
+  EXPECT_EQ(mount.in_flight(), 1u);
+  auto released = std::make_shared<ReplyFake>();
+  mount.release(handle, released);
+  EXPECT_EQ(mount.in_flight(), 2u);
+  run();
+  // It ends in the metadata, whose answers are held.
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(busy->kind, Kind::attr);
+  EXPECT_EQ(released->answers, 1);
+  EXPECT_EQ(released->errnum, 0);
+  EXPECT_EQ(mount.in_flight(), 0u);
+  EXPECT_EQ(other_asks(process, 0, 19), Fault::none);
+  EXPECT_EQ(other_asks(description), Fault::none);
 }
 
 TEST_F(MountTest, OpendirTakesDirectoriesOnly) {

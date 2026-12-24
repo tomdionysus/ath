@@ -17,9 +17,9 @@
 //   needs root or user_allow_other in /etc/fuse.conf). The kernel checks mode bits (C.4).
 // - Entry and attribute timeouts of 0, and files opened with direct_io: every node of the cluster sees
 //   one filesystem, so the kernel caches neither names, attributes nor pages.
-// - At init: no writeback cache, no POSIX ACLs, no lock capabilities (locks stay local to the node),
-//   the umask applied by the kernel; atomic O_TRUNC, parallel directory operations, readdirplus; time
-//   granularity of 1 ns and the largest write as configured.
+// - At init: no writeback cache, no POSIX ACLs, the umask applied by the kernel; record locks and flock
+//   asked of the mount, so they hold across the cluster (P.1); atomic O_TRUNC, parallel directory
+//   operations, readdirplus; time granularity of 1 ns and the largest write as configured.
 // - Requests Ath does not serve (lseek's SEEK_DATA and SEEK_HOLE, copy_file_range, ioctl, poll, bmap)
 //   are left to libfuse, which answers ENOSYS.
 //

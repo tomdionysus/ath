@@ -20,11 +20,18 @@
 //   one hold whatever the count, settled by one call at a time per inode.
 // - Extended attribute sizes (X.4): a size of 0 is answered with the length, a short buffer with ERANGE.
 // - The bound (C.8): at most Options::in_flight requests are answered at once; past it, EAGAIN at once.
+//   One that gives something up (close, release, an unlock) is never refused: the kernel does not ask
+//   again, and what it was to give up would stay, a lock for the whole cluster. There is one for each
+//   thing taken, and its caller waits for it.
+// - Locks (P.1 to P.5, M.16): a lock in the way of a request that does not wait answers EAGAIN. One that
+//   waits may do so for ever, so it counts against Options::lock_waits and not in_flight, or enough of
+//   them would keep out the requests they wait for; past it, ENOLCK at once.
 // - The cluster out of reach (C.7, decision 8): a request the engine did not decide waits, if the mount
 //   is set to wait, until the cluster is reachable again, then tries again; one subscription serves
 //   every waiting request. A mount set not to wait answers EIO. A change that timed out may have
 //   committed and is not tried again: it answers EIO. An interrupt answers EINTR only while the
-//   request waits; a call already made to the engine is left to end (C.5).
+//   request waits, for the cluster or for a lock; a call already made to the engine is left to end
+//   (C.5), and if the request would then wait it answers EINTR instead.
 // - Mode bits and ACLs are checked by the kernel (the session mounts with default_permissions, C.4),
 //   which also applies the umask (K.3).
 //
@@ -59,6 +66,8 @@ struct Options {
   bool wait_for_cluster = true;
   // C.8: requests answered at once.
   size_t in_flight = 1024;
+  // Requests waiting for a lock at once.
+  size_t lock_waits = 4096;
 };
 
 // Calls `reachable` once, from any thread, when the cluster can next be reached; the mount asks again
@@ -101,7 +110,8 @@ class Mount {
   // The kernel forgets `count` lookups of the inode; nothing is answered.
   void forget(meta::Ino ino, uint64_t count);
   void getattr(meta::Ino ino, ReplyPtr reply);
-  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply);
+  // `through` is the open file it was asked through, if any: one whose lock was lost fails (P.5).
+  void setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply, std::optional<fs::Handle> through = std::nullopt);
   void readlink(meta::Ino ino, ReplyPtr reply);
   // mknod, mkdir and symlink.
   void make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, ReplyPtr reply);
@@ -115,10 +125,23 @@ class Mount {
   void create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply);
   void read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply);
   void write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply);
-  // close's flush, fsync and fdatasync alike: the file's buffer is committed.
+  // fsync and fdatasync: the file's buffer is committed.
   void flush(fs::Handle handle, ReplyPtr reply);
+  // One close of the file by the process the kernel calls `owner`: flushes, and gives up that process's
+  // record locks on the file (P.2). Interrupted while the cluster is out of reach, it leaves them to
+  // release: made later, it could give up a lock the process had taken since.
+  void close(fs::Handle handle, uint64_t owner, ReplyPtr reply);
+  // The last descriptor closed: every lock taken through the handle goes with it (P.2).
   void release(fs::Handle handle, ReplyPtr reply);
-  void fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply);
+  void fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply,
+                 std::optional<fs::Handle> through = std::nullopt);
+
+  // F_GETLK.
+  void test_lock(fs::Handle handle, fs::LockAsk ask, ReplyPtr reply);
+  // F_SETLK and flock with LOCK_NB, or with `wait` F_SETLKW and flock without it.
+  void set_lock(fs::Handle handle, fs::LockAsk ask, bool wait, ReplyPtr reply);
+  // F_UNLCK and LOCK_UN, of bytes `first` to `last`.
+  void drop_lock(fs::Handle handle, lock::Holder holder, uint64_t first, uint64_t last, ReplyPtr reply);
 
   void opendir(meta::Ino ino, ReplyPtr reply);
   // Entries after the one whose cookie is `offset`, as many as `size` bytes of the kernel's buffer may
@@ -133,8 +156,8 @@ class Mount {
   void listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply);
   void removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply);
 
-  // Answers every waiting request with EIO and refuses every later one (EIO). The session's holds
-  // end with the Filesystem's stop, which is its owner's.
+  // Answers every request waiting for the cluster with EIO and refuses every later one (EIO). The
+  // session's holds, and the waits for locks, end with the Filesystem's stop, which is its owner's.
   void stop();
 
   // For a test or a health report; on the strand only.
@@ -142,6 +165,7 @@ class Mount {
   bool held(meta::Ino ino) const;
   size_t waiting() const noexcept { return _waiting.size(); }
   size_t in_flight() const noexcept { return _in_flight.load(); }
+  size_t lock_waits() const noexcept { return _lock_waits.load(); }
 
  private:
   struct Pending;
@@ -157,8 +181,10 @@ class Mount {
     meta::Generation generation = 0;
   };
 
-  // A new request, or none (answered EAGAIN or EIO) when it may not start.
-  PendingPtr admit(ReplyPtr reply, bool change);
+  // What a request counts against, and whether it is refused past the bound.
+  enum class Admission : uint8_t { bounded, gives_up, waits_for_lock };
+  // A new request, or none (answered EAGAIN, ENOLCK or EIO) when it may not start.
+  PendingPtr admit(ReplyPtr reply, bool change, Admission admission = Admission::bounded);
   // Calls `call(deadline, executor, answer)` until the engine decides, then `decided(pending, value)`
   // on success or the errno of a refusal.
   template <typename T, typename Call, typename Decided>
@@ -183,6 +209,7 @@ class Mount {
   const dannan::status::ScopedLogger _log;
 
   std::atomic<size_t> _in_flight{0};
+  std::atomic<size_t> _lock_waits{0};
   std::atomic<bool> _stopped{false};
   // On the strand.
   std::map<meta::Ino, Known> _known;

@@ -117,10 +117,10 @@ std::optional<meta::Type> type_of_mode(uint32_t mode) noexcept {
 }
 
 // One kernel request, from admission until it is answered and every call holding it has ended. Its
-// end lowers the in-flight count.
+// end lowers the count it was admitted against.
 struct Mount::Pending {
-  Pending(ReplyPtr reply_, bool change_, std::atomic<size_t>& in_flight_) : reply(std::move(reply_)), change(change_), in_flight(in_flight_) {}
-  ~Pending() { --in_flight; }
+  Pending(ReplyPtr reply_, bool change_, std::atomic<size_t>& counted_) : reply(std::move(reply_)), change(change_), counted(counted_) {}
+  ~Pending() { --counted; }
   Pending(const Pending&) = delete;
   Pending& operator=(const Pending&) = delete;
 
@@ -138,10 +138,16 @@ struct Mount::Pending {
   const ReplyPtr reply;
   // A change that timed out may have committed, so it is not tried again.
   const bool change;
-  std::atomic<size_t>& in_flight;
+  std::atomic<size_t>& counted;
   // On the strand, once the first engine call is made.
   bool answered = false;
   bool waiting = false;
+  // The kernel says so once, so it is kept for a wait that begins later.
+  bool interrupted = false;
+  // Takes a lock: a conflict is another holder's, not a failure.
+  bool takes_lock = false;
+  // The wait for a lock under way.
+  std::optional<fs::Filesystem::Ticket> ticket;
   // The next attempt, while waiting; it holds the request only weakly.
   std::function<void()> retry;
 };
@@ -154,17 +160,20 @@ Mount::Mount(fs::Filesystem& filesystem, Executor strand, WhenReachable when_rea
       _options(options),
       _log(std::move(log)) {}
 
-Mount::PendingPtr Mount::admit(ReplyPtr reply, bool change) {
+Mount::PendingPtr Mount::admit(ReplyPtr reply, bool change, Admission admission) {
   if (_stopped) {
     reply->error(EIO);
     return nullptr;
   }
-  if (_in_flight.fetch_add(1) >= _options.in_flight) {
-    --_in_flight;
-    reply->error(EAGAIN);
+  const bool waits = admission == Admission::waits_for_lock;
+  std::atomic<size_t>& counted = waits ? _lock_waits : _in_flight;
+  const size_t bound = waits ? _options.lock_waits : _options.in_flight;
+  if (counted.fetch_add(1) >= bound && admission != Admission::gives_up) {
+    --counted;
+    reply->error(waits ? ENOLCK : EAGAIN);
     return nullptr;
   }
-  auto pending = std::make_shared<Pending>(std::move(reply), change, _in_flight);
+  auto pending = std::make_shared<Pending>(std::move(reply), change, counted);
   std::weak_ptr<Pending> weak = pending;
   pending->reply->on_interrupt([this, weak] {
     boost::asio::post(_strand, [this, weak] {
@@ -187,11 +196,14 @@ template <typename T, typename Call, typename Decided>
 void Mount::try_once(PendingPtr pending, Call call, Decided decided) {
   if (pending->answered) return;
   call(_options.deadline, _strand, [this, pending, call, decided](Outcome<meta::Reply<T>> out) mutable {
+    pending->ticket.reset();
     if (pending->answered) return;
     if (out.ok()) {
       if (!out.value.ok()) return pending->fail(errno_of(out.value.error));
       return decided(pending, std::move(out.value.value));
     }
+    if (pending->takes_lock && out.fault == Fault::conflict) return pending->fail(EAGAIN);
+    if (pending->interrupted && out.fault == Fault::cancelled) return pending->fail(EINTR);
     // The engine did not decide. Unreached, it changed nothing; timed out, a change may have committed.
     const bool again = out.fault == Fault::unavailable || (out.fault == Fault::timed_out && !pending->change);
     if (!again || !_options.wait_for_cluster || _stopped) {
@@ -207,6 +219,7 @@ void Mount::try_once(PendingPtr pending, Call call, Decided decided) {
 }
 
 void Mount::wait(PendingPtr pending) {
+  if (pending->interrupted) return pending->fail(EINTR);
   pending->waiting = true;
   _waiting.push_back(std::move(pending));
   if (_subscribed) return;
@@ -234,6 +247,8 @@ void Mount::reachable() {
 }
 
 void Mount::interrupted(const PendingPtr& pending) {
+  pending->interrupted = true;
+  if (pending->ticket) return _filesystem.interrupt_lock(*pending->ticket);
   if (!pending->waiting) return;
   pending->waiting = false;
   pending->retry = nullptr;
@@ -352,15 +367,22 @@ void Mount::getattr(meta::Ino ino, ReplyPtr reply) {
       [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
 }
 
-void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply) {
+void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply, std::optional<fs::Handle> through) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
-  attempt<meta::Attr>(
+  auto change = [this, ino, set, caller](PendingPtr pending) {
+    attempt<meta::Attr>(
+        std::move(pending),
+        [this, ino, set, caller](Deadline deadline, Executor executor, auto done) {
+          _filesystem.setattr(known_ref(ino), set, caller, deadline, executor, std::move(done));
+        },
+        [](const PendingPtr& changed, meta::Attr attr) { changed->answer().attr(attr); });
+  };
+  if (!through) return change(std::move(request));
+  attempt<Nothing>(
       std::move(request),
-      [this, ino, set, caller](Deadline deadline, Executor executor, auto done) {
-        _filesystem.setattr(known_ref(ino), set, caller, deadline, executor, std::move(done));
-      },
-      [](const PendingPtr& pending, meta::Attr attr) { pending->answer().attr(attr); });
+      [this, handle = *through](Deadline deadline, Executor executor, auto done) { _filesystem.stands(handle, deadline, executor, std::move(done)); },
+      [change](const PendingPtr& pending, Nothing) { change(pending); });
 }
 
 void Mount::readlink(meta::Ino ino, ReplyPtr reply) {
@@ -500,37 +522,96 @@ void Mount::flush(fs::Handle handle, ReplyPtr reply) {
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
+void Mount::close(fs::Handle handle, uint64_t owner, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false, Admission::gives_up);
+  if (!request) return;
+  const lock::Holder holder{lock::Kind::record, owner};
+  attempt<Nothing>(
+      std::move(request),
+      [this, handle, holder](Deadline deadline, Executor executor, auto done) { _filesystem.close(handle, holder, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
 void Mount::release(fs::Handle handle, ReplyPtr reply) {
-  auto request = admit(std::move(reply), true);
+  auto request = admit(std::move(reply), true, Admission::gives_up);
   if (!request) return;
   attempt<Nothing>(
       std::move(request), [this, handle](Deadline deadline, Executor executor, auto done) { _filesystem.release(handle, deadline, executor, std::move(done)); },
       [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
-void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply) {
+void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t length, meta::Caller caller, ReplyPtr reply, std::optional<fs::Handle> through) {
   if (mode == Allocate::reserve) return reply->error(EOPNOTSUPP);
   if (length == 0) return reply->error(EINVAL);
   if (offset > data::max_file_size || length > data::max_file_size - offset) return reply->error(EFBIG);
   auto request = admit(std::move(reply), true);
   if (!request) return;
-  attempt<meta::Attr>(
+  auto change = [this, ino, mode, offset, length, caller](PendingPtr allowed) {
+    attempt<meta::Attr>(
+        std::move(allowed),
+        [this, ino, offset, length, caller](Deadline deadline, Executor executor, auto done) {
+          _filesystem.punch(known_ref(ino), offset, length, caller, deadline, executor, std::move(done));
+        },
+        [this, ino, mode, offset, length, caller](const PendingPtr& pending, meta::Attr attr) {
+          const uint64_t end = offset + length;
+          if (mode != Allocate::zero || attr.size >= end) return pending->answer().error(0);
+          meta::SetAttr grow;
+          grow.size = end;
+          attempt<meta::Attr>(
+              pending,
+              [this, ino, grow, caller](Deadline deadline, Executor executor, auto done) {
+                _filesystem.setattr(known_ref(ino), grow, caller, deadline, executor, std::move(done));
+              },
+              [](const PendingPtr& grown, meta::Attr) { grown->answer().error(0); });
+        });
+  };
+  if (!through) return change(std::move(request));
+  attempt<Nothing>(
       std::move(request),
-      [this, ino, offset, length, caller](Deadline deadline, Executor executor, auto done) {
-        _filesystem.punch(known_ref(ino), offset, length, caller, deadline, executor, std::move(done));
+      [this, handle = *through](Deadline deadline, Executor executor, auto done) { _filesystem.stands(handle, deadline, executor, std::move(done)); },
+      [change](const PendingPtr& pending, Nothing) { change(pending); });
+}
+
+// Locks. Each may be asked again after a timeout: taking or giving up twice is the same as once.
+
+void Mount::test_lock(fs::Handle handle, fs::LockAsk ask, ReplyPtr reply) {
+  using Found = std::optional<lock::Table::Conflict>;
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<Found>(
+      std::move(request),
+      [this, handle, ask](Deadline deadline, Executor executor, auto done) { _filesystem.test_lock(handle, ask, deadline, executor, std::move(done)); },
+      [](const PendingPtr& pending, Found found) { pending->answer().lock(found); });
+}
+
+void Mount::set_lock(fs::Handle handle, fs::LockAsk ask, bool wait, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false, wait ? Admission::waits_for_lock : Admission::bounded);
+  if (!request) return;
+  request->takes_lock = true;
+  std::weak_ptr<Pending> weak = request;
+  attempt<Nothing>(
+      std::move(request),
+      [this, handle, ask, wait, weak](Deadline deadline, Executor executor, auto done) {
+        if (!wait) return _filesystem.set_lock(handle, ask, deadline, executor, std::move(done));
+        const auto ticket = _filesystem.wait_lock(handle, ask, deadline, executor, std::move(done));
+        // The answer is posted to the strand this runs on, so the request is still there.
+        const auto pending = weak.lock();
+        if (!pending) return;
+        pending->ticket = ticket;
+        if (pending->interrupted) _filesystem.interrupt_lock(ticket);
       },
-      [this, ino, mode, offset, length, caller](const PendingPtr& pending, meta::Attr attr) {
-        const uint64_t end = offset + length;
-        if (mode != Allocate::zero || attr.size >= end) return pending->answer().error(0);
-        meta::SetAttr grow;
-        grow.size = end;
-        attempt<meta::Attr>(
-            pending,
-            [this, ino, grow, caller](Deadline deadline, Executor executor, auto done) {
-              _filesystem.setattr(known_ref(ino), grow, caller, deadline, executor, std::move(done));
-            },
-            [](const PendingPtr& grown, meta::Attr) { grown->answer().error(0); });
-      });
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
+}
+
+void Mount::drop_lock(fs::Handle handle, lock::Holder holder, uint64_t first, uint64_t last, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false, Admission::gives_up);
+  if (!request) return;
+  attempt<Nothing>(
+      std::move(request),
+      [this, handle, holder, first, last](Deadline deadline, Executor executor, auto done) {
+        _filesystem.drop_lock(handle, holder, first, last, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, Nothing) { pending->answer().error(0); });
 }
 
 // Directories.

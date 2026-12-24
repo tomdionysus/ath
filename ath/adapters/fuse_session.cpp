@@ -13,6 +13,7 @@
 #include <fuse_lowlevel.h>
 #include <linux/fs.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -26,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -251,6 +253,21 @@ class FuseReply final : public mount::Reply {
     fuse_reply_buf(_request, buffer.data(), used);
     return sent;
   }
+  void lock(const std::optional<lock::Table::Conflict>& conflict) override {
+    if (!begin()) return;
+    struct flock found{};
+    found.l_type = F_UNLCK;
+    found.l_whence = SEEK_SET;
+    if (conflict) {
+      const lock::Range& range = conflict->range;
+      found.l_type = range.mode == lock::Mode::write ? F_WRLCK : F_RDLCK;
+      found.l_start = static_cast<off_t>(range.first);
+      // A length of 0 reaches the end of the file, however far it grows.
+      found.l_len = range.last == lock::last_byte ? 0 : static_cast<off_t>(range.last - range.first + 1);
+      found.l_pid = static_cast<pid_t>(conflict->pid);
+    }
+    fuse_reply_lock(_request, &found);
+  }
   void none() override {
     if (begin()) fuse_reply_none(_request);
   }
@@ -315,9 +332,10 @@ void op_init(void* userdata, fuse_conn_info* connection) {
   auto& session = *static_cast<FuseSession*>(userdata);
   fuse_unset_feature_flag(connection, FUSE_CAP_WRITEBACK_CACHE);
   fuse_unset_feature_flag(connection, FUSE_CAP_POSIX_ACL);
-  fuse_unset_feature_flag(connection, FUSE_CAP_POSIX_LOCKS);
-  fuse_unset_feature_flag(connection, FUSE_CAP_FLOCK_LOCKS);
   fuse_unset_feature_flag(connection, FUSE_CAP_DONT_MASK);
+  // Without these the kernel keeps locks to this node (P.1).
+  fuse_set_feature_flag(connection, FUSE_CAP_POSIX_LOCKS);
+  fuse_set_feature_flag(connection, FUSE_CAP_FLOCK_LOCKS);
   fuse_set_feature_flag(connection, FUSE_CAP_ATOMIC_O_TRUNC);
   fuse_set_feature_flag(connection, FUSE_CAP_PARALLEL_DIROPS);
   fuse_set_feature_flag(connection, FUSE_CAP_READDIRPLUS);
@@ -344,7 +362,7 @@ void op_forget_multi(fuse_req_t request, size_t count, fuse_forget_data* forgets
 
 void op_getattr(fuse_req_t request, fuse_ino_t ino, fuse_file_info*) { session_of(request).mount().getattr(ino, reply_of(request)); }
 
-void op_setattr(fuse_req_t request, fuse_ino_t ino, struct stat* attr, int to_set, fuse_file_info*) {
+void op_setattr(fuse_req_t request, fuse_ino_t ino, struct stat* attr, int to_set, fuse_file_info* info) {
   meta::SetAttr set;
   if ((to_set & FUSE_SET_ATTR_MODE) != 0) set.mode = attr->st_mode & meta::mode_bits;
   if ((to_set & FUSE_SET_ATTR_UID) != 0) set.uid = attr->st_uid;
@@ -360,7 +378,9 @@ void op_setattr(fuse_req_t request, fuse_ino_t ino, struct stat* attr, int to_se
   } else if ((to_set & FUSE_SET_ATTR_MTIME) != 0) {
     set.mtime = {meta::TimeSet::Kind::given, ns_of(attr->st_mtim)};
   }
-  session_of(request).mount().setattr(ino, set, caller_of(request, true), reply_of(request));
+  // Given only when the change is asked through an open file (ftruncate, not truncate).
+  const auto through = info == nullptr ? std::nullopt : std::optional<fs::Handle>(info->fh);
+  session_of(request).mount().setattr(ino, set, caller_of(request, true), reply_of(request), through);
 }
 
 void op_readlink(fuse_req_t request, fuse_ino_t ino) { session_of(request).mount().readlink(ino, reply_of(request)); }
@@ -415,18 +435,53 @@ void op_write(fuse_req_t request, fuse_ino_t, const char* buffer, size_t size, o
   session_of(request).mount().write(info->fh, static_cast<uint64_t>(offset), data::Bytes(bytes, bytes + size), reply_of(request));
 }
 
-void op_flush(fuse_req_t request, fuse_ino_t, fuse_file_info* info) { session_of(request).mount().flush(info->fh, reply_of(request)); }
+// One close(2) of the file, by the process the lock owner names.
+void op_flush(fuse_req_t request, fuse_ino_t, fuse_file_info* info) { session_of(request).mount().close(info->fh, info->lock_owner, reply_of(request)); }
 
 void op_release(fuse_req_t request, fuse_ino_t, fuse_file_info* info) { session_of(request).mount().release(info->fh, reply_of(request)); }
 
 // fsync and fdatasync alike commit the file's buffer (D.7).
 void op_fsync(fuse_req_t request, fuse_ino_t, int, fuse_file_info* info) { session_of(request).mount().flush(info->fh, reply_of(request)); }
 
-void op_fallocate(fuse_req_t request, fuse_ino_t ino, int mode, off_t offset, off_t length, fuse_file_info*) {
+void op_fallocate(fuse_req_t request, fuse_ino_t ino, int mode, off_t offset, off_t length, fuse_file_info* info) {
   const auto how = mount::allocate_of_mode(static_cast<uint32_t>(mode));
   if (!how) return static_cast<void>(fuse_reply_err(request, EOPNOTSUPP));
   if (offset < 0 || length <= 0) return static_cast<void>(fuse_reply_err(request, EINVAL));
-  session_of(request).mount().fallocate(ino, *how, static_cast<uint64_t>(offset), static_cast<uint64_t>(length), caller_of(request, false), reply_of(request));
+  session_of(request).mount().fallocate(ino, *how, static_cast<uint64_t>(offset), static_cast<uint64_t>(length), caller_of(request, false), reply_of(request),
+                                        info->fh);
+}
+
+// The range of a record lock: libfuse gives the start from the file's beginning, and a length of 0 for
+// one that reaches the end of the file.
+lock::Range range_of(const struct flock& lock) noexcept {
+  const auto first = static_cast<uint64_t>(lock.l_start);
+  const uint64_t last = lock.l_len == 0 ? lock::last_byte : first + static_cast<uint64_t>(lock.l_len) - 1;
+  return {first, last, lock.l_type == F_WRLCK ? lock::Mode::write : lock::Mode::read};
+}
+
+void op_getlk(fuse_req_t request, fuse_ino_t, fuse_file_info* info, struct flock* lock) {
+  const fs::LockAsk ask{{lock::Kind::record, info->lock_owner}, static_cast<uint32_t>(lock->l_pid), range_of(*lock)};
+  session_of(request).mount().test_lock(info->fh, ask, reply_of(request));
+}
+
+void op_setlk(fuse_req_t request, fuse_ino_t, fuse_file_info* info, struct flock* lock, int sleep) {
+  auto& mount = session_of(request).mount();
+  const lock::Holder holder{lock::Kind::record, info->lock_owner};
+  const lock::Range range = range_of(*lock);
+  if (lock->l_type == F_UNLCK) return mount.drop_lock(info->fh, holder, range.first, range.last, reply_of(request));
+  mount.set_lock(info->fh, {holder, static_cast<uint32_t>(lock->l_pid), range}, sleep != 0, reply_of(request));
+}
+
+// The whole file, held by the open file description.
+void op_flock(fuse_req_t request, fuse_ino_t, fuse_file_info* info, int operation) {
+  auto& mount = session_of(request).mount();
+  const lock::Holder holder{lock::Kind::flock, info->lock_owner};
+  const int what = operation & ~LOCK_NB;
+  if (what == LOCK_UN) return mount.drop_lock(info->fh, holder, 0, lock::last_byte, reply_of(request));
+  if (what != LOCK_SH && what != LOCK_EX) return static_cast<void>(fuse_reply_err(request, EINVAL));
+  const lock::Range range{0, lock::last_byte, what == LOCK_EX ? lock::Mode::write : lock::Mode::read};
+  const auto pid = static_cast<uint32_t>(fuse_req_ctx(request)->pid);
+  mount.set_lock(info->fh, {holder, pid, range}, (operation & LOCK_NB) == 0, reply_of(request));
 }
 
 void op_opendir(fuse_req_t request, fuse_ino_t ino, fuse_file_info*) {
@@ -472,8 +527,7 @@ void op_removexattr(fuse_req_t request, fuse_ino_t ino, const char* name) {
   session_of(request).mount().removexattr(ino, name, caller_of(request, false), reply_of(request));
 }
 
-// What Ath serves; every other member is left empty, and libfuse answers it ENOSYS. Locks are not
-// served, so the kernel keeps them local to the node.
+// What Ath serves; every other member is left empty, and libfuse answers it ENOSYS.
 fuse_lowlevel_ops operations() {
   fuse_lowlevel_ops ops{};
   ops.init = op_init;
@@ -498,6 +552,9 @@ fuse_lowlevel_ops operations() {
   ops.release = op_release;
   ops.fsync = op_fsync;
   ops.fallocate = op_fallocate;
+  ops.getlk = op_getlk;
+  ops.setlk = op_setlk;
+  ops.flock = op_flock;
   ops.opendir = op_opendir;
   ops.readdir = op_readdir;
   ops.readdirplus = op_readdirplus;

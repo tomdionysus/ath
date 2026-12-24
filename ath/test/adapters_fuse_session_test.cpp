@@ -14,10 +14,16 @@
 // - A filesystem unmounted from outside is told to the root once, through `lost`, on its executor.
 // - A path covered by another filesystem is refused, and is left as it was.
 // - A stale mount of Ath's at the path is detached before mounting, when recovery is asked.
+// - P.1 to P.4: fcntl's record locks, open file description locks and flock keep out another node's
+//   and are kept out by them; F_GETLK reports the lock in the way; each goes at the close that ends it;
+//   a wait ends when the lock goes, or with EINTR at a signal.
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -220,6 +226,160 @@ TEST_F(FuseSessionTest, AStaleMountOfAthsIsDetachedBeforeMounting) {
     first->stop();
   }
   EXPECT_EQ(state(), mount::MountState::missing);
+}
+
+// A real mount beside another node's locks on the same file. What the other node does runs on the
+// strand, as everything of the mount's does.
+class FuseSessionLockTest : public FuseSessionTest {
+ protected:
+  using Fault = dannan::contract::Fault;
+
+  void SetUp() override {
+    FuseSessionTest::SetUp();
+    if (IsSkipped()) return;
+    started(options());
+    name = path / "f";
+    fd = ::open(name.c_str(), O_RDWR | O_CREAT, 0644);
+    ASSERT_GE(fd, 0) << errno;
+    struct stat st{};
+    ASSERT_EQ(::fstat(fd, &st), 0) << errno;
+    file.ino = st.st_ino;
+    auto answered = std::make_shared<std::promise<meta::Generation>>();
+    auto generation = answered->get_future();
+    filesystem.getattr({file.ino, 0}, deadline, strand, [answered](auto out) { answered->set_value(out.value.value.generation); });
+    ASSERT_EQ(generation.wait_for(deadline), std::future_status::ready);
+    file.generation = generation.get();
+  }
+
+  Fault other_asks(lock::Holder holder) {
+    return settled([&](auto done) { other.locks.try_lock(want(holder), deadline, strand, done); });
+  }
+  Fault other_gives_up(lock::Holder holder) {
+    return settled([&](auto done) { other.locks.unlock(file, holder, 0, lock::last_byte, deadline, strand, done); });
+  }
+  // Waits for the lock: a release reaches the mount after the close that caused it has returned.
+  Fault other_waits(lock::Holder holder) {
+    return settled([&](auto done) { other.locks.lock(want(holder), strand, done); });
+  }
+
+  static struct flock whole_file(int16_t type) {
+    struct flock lock{};
+    lock.l_type = type;
+    lock.l_whence = SEEK_SET;
+    return lock;
+  }
+  int record(int command, int16_t type) const {
+    struct flock lock = whole_file(type);
+    return ::fcntl(fd, command, &lock) == 0 ? 0 : errno;
+  }
+  // Until the kernel's request for a lock has reached the mount and waits there.
+  bool lock_waited_for() const {
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    while (mount.lock_waits() == 0 && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+    return mount.lock_waits() != 0;
+  }
+
+  const lock::Holder process{lock::Kind::record, 1};
+  const lock::Holder description{lock::Kind::flock, 1};
+  MountLocks other{cluster, tasks, time, strand, 2};
+  std::filesystem::path name;
+  int fd = -1;
+  meta::InodeRef file;
+
+ private:
+  lock::Want want(lock::Holder holder) const { return {file, holder, 12, {0, lock::last_byte, lock::Mode::write}}; }
+  template <typename Call>
+  Fault settled(Call call) {
+    auto answered = std::make_shared<std::promise<Fault>>();
+    auto fault = answered->get_future();
+    call([answered](lock::Outcome<> out) { answered->set_value(out.fault); });
+    if (fault.wait_for(deadline) != std::future_status::ready) {
+      ADD_FAILURE() << "never answered";
+      return Fault::timed_out;
+    }
+    return fault.get();
+  }
+};
+
+TEST_F(FuseSessionLockTest, ARecordLockHoldsAcrossNodesUntilItsProcessCloses) {  // P.1, P.2, P.3
+  ASSERT_EQ(record(F_SETLK, F_WRLCK), 0);
+  EXPECT_EQ(other_asks(process), Fault::conflict);
+  EXPECT_EQ(record(F_SETLK, F_UNLCK), 0);
+  EXPECT_EQ(other_asks(process), Fault::none);
+  EXPECT_EQ(record(F_SETLK, F_WRLCK), EAGAIN);
+  struct flock found = whole_file(F_WRLCK);
+  ASSERT_EQ(::fcntl(fd, F_GETLK, &found), 0) << errno;
+  EXPECT_EQ(found.l_type, F_WRLCK);
+  EXPECT_EQ(found.l_start, 0);
+  EXPECT_EQ(found.l_len, 0);
+  EXPECT_EQ(found.l_pid, 0);
+  ASSERT_EQ(other_gives_up(process), Fault::none);
+  found = whole_file(F_WRLCK);
+  ASSERT_EQ(::fcntl(fd, F_GETLK, &found), 0) << errno;
+  EXPECT_EQ(found.l_type, F_UNLCK);
+
+  // Any descriptor of the process's will do, and the close answers once the lock has gone.
+  ASSERT_EQ(record(F_SETLK, F_WRLCK), 0);
+  const int second = ::open(name.c_str(), O_RDONLY);
+  ASSERT_GE(second, 0) << errno;
+  EXPECT_EQ(::close(second), 0) << errno;
+  EXPECT_EQ(other_asks(process), Fault::none);
+  EXPECT_EQ(::close(fd), 0) << errno;
+}
+
+TEST_F(FuseSessionLockTest, AnOpenFileDescriptionLockGoesWithItsDescription) {  // P.2
+  ASSERT_EQ(record(F_OFD_SETLK, F_WRLCK), 0);
+  const int second = ::open(name.c_str(), O_RDONLY);
+  ASSERT_GE(second, 0) << errno;
+  EXPECT_EQ(::close(second), 0) << errno;
+  EXPECT_EQ(other_asks(process), Fault::conflict);
+  EXPECT_EQ(::close(fd), 0) << errno;
+  EXPECT_EQ(other_waits(process), Fault::none);
+}
+
+TEST_F(FuseSessionLockTest, AFlockGoesWithItsLastDescriptor) {  // P.1, P.2
+  ASSERT_EQ(::flock(fd, LOCK_EX | LOCK_NB), 0) << errno;
+  EXPECT_EQ(other_asks(description), Fault::conflict);
+  // A record lock is of another kind and is not kept out.
+  EXPECT_EQ(other_asks(process), Fault::none);
+  ASSERT_EQ(::flock(fd, LOCK_UN), 0) << errno;
+  EXPECT_EQ(other_asks(description), Fault::none);
+  EXPECT_EQ(::flock(fd, LOCK_SH | LOCK_NB), -1);
+  EXPECT_EQ(errno, EWOULDBLOCK);
+  ASSERT_EQ(other_gives_up(description), Fault::none);
+
+  ASSERT_EQ(::flock(fd, LOCK_EX | LOCK_NB), 0) << errno;
+  const int copy = ::dup(fd);
+  EXPECT_EQ(::close(fd), 0) << errno;
+  EXPECT_EQ(other_asks(description), Fault::conflict);
+  EXPECT_EQ(::close(copy), 0) << errno;
+  EXPECT_EQ(other_waits(description), Fault::none);
+}
+
+TEST_F(FuseSessionLockTest, AWaitEndsWhenTheLockGoes) {  // P.4
+  ASSERT_EQ(other_asks(process), Fault::none);
+  auto waiting = std::async(std::launch::async, [this] { return record(F_SETLKW, F_WRLCK); });
+  EXPECT_TRUE(lock_waited_for());
+  EXPECT_EQ(waiting.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+  EXPECT_EQ(other_gives_up(process), Fault::none);
+  EXPECT_EQ(waiting.get(), 0);
+  EXPECT_EQ(::close(fd), 0) << errno;
+}
+
+TEST_F(FuseSessionLockTest, ASignalEndsAWait) {  // P.4, C.5
+  struct sigaction quiet{};
+  struct sigaction before{};
+  quiet.sa_handler = [](int) {};
+  ASSERT_EQ(::sigaction(SIGUSR1, &quiet, &before), 0);
+  ASSERT_EQ(other_asks(description), Fault::none);
+  int got = 0;
+  std::thread waiter([&] { got = ::flock(fd, LOCK_EX) == 0 ? 0 : errno; });
+  EXPECT_TRUE(lock_waited_for());
+  ::pthread_kill(waiter.native_handle(), SIGUSR1);
+  waiter.join();
+  EXPECT_EQ(got, EINTR);
+  EXPECT_EQ(::sigaction(SIGUSR1, &before, nullptr), 0);
+  EXPECT_EQ(::close(fd), 0) << errno;
 }
 
 }  // namespace

@@ -17,10 +17,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "ath/data/ports.h"
+#include "ath/lock/table.h"
 #include "ath/meta/ports.h"
 
 namespace ath::mount {
@@ -56,6 +58,8 @@ class Reply {
   // As many of `entries` as fit the kernel's buffer, in order, with their attributes when `plus`
   // (readdirplus); answers how many were sent. Each entry's offset is its cookie.
   virtual size_t directory(const std::vector<meta::DirEntry>& entries, bool plus) = 0;
+  // F_GETLK: the lock in the way, or that there is none.
+  virtual void lock(const std::optional<lock::Table::Conflict>& conflict) = 0;
   // forget: no answer is sent.
   virtual void none() = 0;
 
