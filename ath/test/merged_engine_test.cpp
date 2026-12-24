@@ -27,6 +27,8 @@
 //                its last hold goes; a hold of nothing is stale, a release of none invalid; the
 //                holds are bounded; end_session drops a session's holds. It keeps all its content:
 //                extents past the record's bound and extended attributes with it.
+//   Decision 88  a write sent again goes only over what its writer had seen; on a file kept past its
+//                last name, where a change since cannot be told from one seen, it is io.
 //   Decision 71  an append goes at the end, and its later pieces give the group it answered; one asked
 //                again after its answer was lost is laid once, whether it had landed, was running or
 //                was never started; one whose answer came is forgotten; a group the engine never gave
@@ -455,7 +457,7 @@ TEST_F(MergedEngineTest, AHeldFileKeepsWorkingAfterItsLastNameGoes) {
   ASSERT_TRUE(kept.ok()) << meta::error_name(kept.error);
   EXPECT_EQ(kept.value.nlink, 0u);
   // Written and read back from the copy; the head has no such file.
-  const auto written = ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, 0, piece(5, 4096), 0, 4096, owner, deadline, executor, done); });
+  const auto written = ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, 0, piece(5, 4096), 0, 4096, owner, {}, deadline, executor, done); });
   ASSERT_TRUE(written.value.ok()) << meta::error_name(written.value.error);
   EXPECT_EQ(written.value.value.size, 4096u);
   EXPECT_EQ(written.value.value.nlink, 0u);
@@ -508,7 +510,8 @@ TEST_F(MergedEngineTest, AHeldFileKeepsItsKeyedContentAfterItsLastNameGoes) {
   // Every other block, so no two join and the file is keyed.
   const uint64_t blocks = held_extents_max + 2;
   for (uint64_t i = 0; i < blocks; ++i) {
-    const auto written = ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, i * 8192, piece(5, 4096), 0, 4096, owner, deadline, executor, done); });
+    const auto written =
+        ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, i * 8192, piece(5, 4096), 0, 4096, owner, {}, deadline, executor, done); });
     ASSERT_TRUE(written.value.ok()) << meta::error_name(written.value.error);
   }
   ASSERT_TRUE(ask<Nothing>([&](auto executor, auto done) {
@@ -522,6 +525,34 @@ TEST_F(MergedEngineTest, AHeldFileKeepsItsKeyedContentAfterItsLastNameGoes) {
   const auto value = ask<Bytes>([&](auto executor, auto done) { engine.getxattr(f.ino, "user.a", owner, deadline, executor, done); });
   ASSERT_TRUE(value.value.ok()) << meta::error_name(value.value.error);
   EXPECT_EQ(value.value.value, (Bytes{1, 2}));
+}
+
+TEST_F(MergedEngineTest, AWriteSentAgainGoesOnlyOverWhatItsWriterHadSeen) {
+  const Attr f = make(root_ino, "f").value;
+  const auto write = [&](uint8_t tag, std::optional<meta::Seen> first_sent) {
+    return ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, 0, piece(tag, 4096), 0, 4096, owner, first_sent, deadline, executor, done); }).value;
+  };
+  const auto standing = [&] {
+    const auto map = ask<data::ExtentRange>([&](auto executor, auto done) { engine.extents(f.ino, 0, 4096, deadline, executor, done); }).value;
+    EXPECT_TRUE(map.ok() && map.value.extents.size() == 1);
+    return map.ok() && !map.value.extents.empty() ? map.value.extents[0].piece : data::PieceRef{};
+  };
+  const meta::Seen before = Codec::head_of(heads.head()).clock;
+  ASSERT_TRUE(write(5, {}).ok());
+  const meta::Seen after = Codec::head_of(heads.head()).clock;
+  EXPECT_TRUE(write(6, before).ok());
+  EXPECT_EQ(standing(), piece(5, 4096));
+  EXPECT_TRUE(write(6, after).ok());
+  EXPECT_EQ(standing(), piece(6, 4096));
+
+  // Kept past its last name, a change since is one no clock counts.
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  const meta::Seen last = Codec::head_of(heads.head()).clock;
+  EXPECT_TRUE(write(7, last).ok());
+  EXPECT_EQ(standing(), piece(7, 4096));
+  EXPECT_EQ(write(8, last).error, Error::io);
+  EXPECT_EQ(standing(), piece(7, 4096));
 }
 
 class MergedEngineAppendTest : public MergedEngineTest {

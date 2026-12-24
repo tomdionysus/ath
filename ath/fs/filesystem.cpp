@@ -1190,7 +1190,7 @@ void Filesystem::commit_range(const std::shared_ptr<Round>& round, data::PieceRe
   if (!rest) return end_round(round, expired<Nothing>());
   const uint64_t offset = round->pieces[round->at].offset;
   const uint64_t size = piece.size;
-  _metadata.write(meta::InodeRef{round->ino, _inodes[round->ino].generation}, offset, piece, 0, size, round->writer, *rest, _strand,
+  _metadata.write(meta::InodeRef{round->ino, _inodes[round->ino].generation}, offset, piece, 0, size, round->writer, std::nullopt, *rest, _strand,
                   [this, round, object = piece.object, offset, size](Outcome<Reply<meta::Attr>> committed) {
                     if (!committed.ok() || !committed.value.ok()) return end_round(round, carry<Nothing>(committed));
                     Inode& inode = _inodes[round->ino];

@@ -39,6 +39,8 @@
 //   Decision 75   a node cut off alone publishes nothing.
 //   Decision 78   the majority is of the cluster's members at the publish: a node that joined and one
 //                 that is down count, a retired one does not.
+//   Decision 88   a write sent again where another node's append now stands is EIO, and every node
+//                 still reads the append whole.
 //
 // The world moves only when the test's thread steps it (dagda::test::run_paced): each engine runs
 // its blocking work on a pool of its own and answers on the world's io.
@@ -58,6 +60,7 @@
 #include <vector>
 
 #include "ath/adapters/head_fence.h"
+#include "ath/adapters/object_piece_store.h"
 #include "ath/merged/engine.h"
 #include "ath/merged/space_heads.h"
 #include "ath/node/space.h"
@@ -377,6 +380,58 @@ TEST_F(MergedNodesTest, AChangeOnOneNodeIsSeenOnEveryNode) {
     }));
   }
   EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
+}
+
+TEST_F(MergedNodesTest, AWriteSentAgainLeavesAnotherNodesAppendWhole) {
+  start();
+  // A hundred bytes of `tag`, stored through node `n`: a commit names only pieces the nodes hold.
+  const auto stored = [&](size_t n, uint8_t tag) {
+    adapters::ObjectPieceStore pieces(stores.api(n).objects());
+    std::optional<Outcome<Bytes>> put;
+    pieces.put(Bytes(100, tag), dannan::sched::WorkClass::foreground, deadline, world.io.get_executor(),
+               [&put](Outcome<Bytes> answer) { put = std::move(answer); });
+    EXPECT_TRUE(run_paced(world, [&] { return put.has_value(); }) && put->ok()) << "the piece was not stored";
+    return data::PieceRef{.name = Bytes(data::piece_name_size, tag), .object = put && put->ok() ? put->value : Bytes{}, .size = 100};
+  };
+  const auto file = make(0, root_ino, "file");
+  ASSERT_TRUE(file);
+  ASSERT_TRUE(eventually([&] { return names(1, root_ino, "file", file->ino); }));
+  // Node 0's client sends its first bytes and they are lost; node 1's append lands where they were aimed.
+  auto* space = space_of(0);
+  const meta::Seen first_sent = space->fields(space->local()).clock;
+  const auto theirs = stored(1, 5);
+  const auto appended = ask<meta::Appended>(
+      1, [&](Engine& e, auto executor, auto done) { e.append(file->ino, meta::AppendId{7, 1}, {}, theirs, 0, 100, root_caller, deadline, executor, done); });
+  ASSERT_TRUE(appended && appended->ok());
+  const auto size = [&](size_t n) {
+    const auto found = lookup(n, root_ino, "file");
+    return found ? found->size : 0;
+  };
+  ASSERT_TRUE(eventually([&] { return size(0) == 100; })) << "node 0 never saw the append";
+
+  const auto ours = stored(0, 6);
+  const auto again =
+      ask<Attr>(0, [&](Engine& e, auto executor, auto done) { e.write(file->ino, 0, ours, 0, 100, root_caller, first_sent, deadline, executor, done); });
+  ASSERT_TRUE(again);
+  EXPECT_EQ(again->error, Error::io);
+  ASSERT_TRUE(eventually([&] { return one_head() && size(2) == 100; })) << "the nodes never came to one head";
+  for (size_t n = 0; n < node_count; ++n) {
+    SCOPED_TRACE("node " + std::to_string(n));
+    const auto map = ask<data::ExtentRange>(n, [&](Engine& e, auto executor, auto done) { e.extents(file->ino, 0, 200, deadline, executor, done); });
+    ASSERT_TRUE(map && map->ok());
+    ASSERT_EQ(map->value.extents.size(), 1u);
+    EXPECT_EQ(map->value.extents[0].offset, 0u);
+    EXPECT_EQ(map->value.extents[0].length, 100u);
+    EXPECT_EQ(map->value.extents[0].piece, theirs);
+    EXPECT_EQ(map->value.extents[0].piece_offset, 0u);
+    adapters::ObjectPieceStore pieces(stores.api(n).objects());
+    std::optional<Outcome<Bytes>> got;
+    pieces.get(map->value.extents[0].piece.object, 0, 100, dannan::sched::WorkClass::foreground, deadline, world.io.get_executor(),
+               [&got](Outcome<Bytes> answer) { got = std::move(answer); });
+    ASSERT_TRUE(run_paced(world, [&] { return got.has_value(); }));
+    ASSERT_TRUE(got->ok()) << got->message;
+    EXPECT_EQ(got->value, Bytes(100, 5));
+  }
 }
 
 TEST_F(MergedNodesTest, ChangesOnBothSidesOfASplitAreAllThereOnceItHeals) {

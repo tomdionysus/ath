@@ -21,7 +21,8 @@
 // in the order of group and then stamp, from the larger of the size last set and the end of the last
 // other range. An append leaves the size last set alone, so a merge can lay both sides' appends one
 // after another. A change at an offset inside them first fixes those up to the last it touches: they
-// lose their group and take its stamp, and the size is set to their end.
+// lose their group and take its stamp, and the size is set to their end. Each keeps beside it the stamp
+// it was appended under, so a write sent again can tell who laid the bytes from who fixed them.
 //
 // Plain code: no I/O, no clock. Not thread-safe; the record it belongs to is one thread's.
 
@@ -46,9 +47,15 @@ struct Range {
   Stamp stamp;
   // An append's: the stamp of the first piece its flush committed. Empty for any other range.
   Stamp group{};
+  // A fixed append's: the stamp it was appended under, `stamp` being that of the change that fixed it.
+  // Empty for any other range. A merge goes by `stamp`; this only says whose the bytes are.
+  Stamp laid{};
 
   uint64_t end() const noexcept { return offset + length; }
   bool appended() const noexcept { return group != Stamp{}; }
+  bool fixed() const noexcept { return laid != Stamp{}; }
+  // The stamp of the change that laid the bytes, or made the hole.
+  const Stamp& laid_by() const noexcept { return fixed() ? laid : stamp; }
   bool operator==(const Range&) const = default;
 };
 
@@ -66,6 +73,19 @@ struct AppendStamps {
   Stamp group;
   Stamp stamp;
 };
+
+// What a write sent again came to (Ranges::write_again). All but `laid` change nothing.
+enum class Rewrite {
+  // Outside the piece or the largest file, as write refuses it.
+  refused,
+  // Whether the write was ever there cannot be told.
+  unsure,
+  // Newer changes stand over all of it.
+  left,
+  laid,
+};
+// Whether a writer had seen the change of a stamp when it first sent its write.
+using WriterSaw = std::function<bool(const Stamp& stamp)>;
 
 class Ranges {
  public:
@@ -87,6 +107,10 @@ class Ranges {
   // Lays the piece's bytes over the range. A write past the size leaves the gap under the tail stamp.
   // False, and nothing changed, when data::ExtentMap::write would refuse it for its range.
   bool write(uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& stamp);
+  // The same for a write whose answer was lost, so that it may have been laid before: only over what the
+  // writer had seen. Over any part of an append it had not, unsure: an append goes after a write (M.7b)
+  // and never covers one, so the write was lost or cut away, and laid here it would take the append's bytes.
+  Rewrite write_again(uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& stamp, const WriterSaw& saw);
   // Lays the piece's bytes among the appends, by its group and stamp: at the end, unless an append of a
   // later group is held. `group` is `stamp` for a flush's first piece. False, and nothing changed, when
   // the bytes are outside the piece, the file would be too large, or that append is held already.

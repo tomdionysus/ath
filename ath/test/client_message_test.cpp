@@ -356,9 +356,9 @@ TEST(ClientMessage, AValueOutsideItsKindIsRefused) {
   response.fault = Fault{static_cast<uint8_t>(static_cast<uint8_t>(Fault::cancelled) + 1)};
   EXPECT_FALSE(decode_response(encode(response)));
   response.fault = Fault::none;
-  response.error = meta::Error::bad_handle;
+  response.error = meta::Error::io;
   EXPECT_TRUE(decode_response(encode(response)));
-  response.error = meta::Error{static_cast<uint8_t>(static_cast<uint8_t>(meta::Error::bad_handle) + 1)};
+  response.error = meta::Error{static_cast<uint8_t>(static_cast<uint8_t>(meta::Error::io) + 1)};
   EXPECT_FALSE(decode_response(encode(response)));
 }
 

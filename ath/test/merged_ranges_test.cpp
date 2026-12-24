@@ -22,7 +22,14 @@
 // - a change at an offset inside the appends fixes those up to the last it touches, and no others;
 // - appends neither side saw both stand, ordered by group and then stamp, so a group is never split;
 // - an append the other side saw and no longer holds stays gone;
-// - appends out of order, apart, before other ranges or without a piece are refused.
+// - appends out of order, apart, before other ranges or without a piece are refused;
+// - an append fixed in place keeps the stamp it was laid under, through later changes and a merge.
+//
+// And against decision 88, for a write sent again because its answer was lost:
+// - it is laid where the writer had seen what stands, by who laid the bytes and not by who fixed them;
+// - a newer write, punch or shrink stays, over all of it or a part, so one that landed is laid once;
+// - an append the writer had not seen keeps its bytes: over any of one, nothing changes;
+// - one that landed on a node that was lost merges, when the node returns, by M.7a.
 
 #include <gtest/gtest.h>
 
@@ -253,14 +260,21 @@ TEST(MergedRangesTest, AnAppendGoesAtTheEndAndLeavesTheSizeLastSet) {
   EXPECT_EQ(r.bounds(), (Bounds{10, stamp(2), Stamp{}}));
 }
 
-TEST(MergedRangesTest, AWriteInsideTheAppendsFixesThoseUpToTheLastItTouches) {
+// A range of an append made at `time`, fixed by the change at `fixed_at`.
+Range fixed(Range range, int64_t time, int64_t fixed_at) {
+  range.stamp = stamp(fixed_at);
+  range.laid = stamp(time);
+  return range;
+}
+
+TEST(MergedRangesTest, AWriteInsideTheAppendsFixesThoseItReachesAndKeepsWhoLaidThem) {
   Ranges r;
   ASSERT_TRUE(r.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
   ASSERT_TRUE(r.append(piece(3, 10), 0, 10, stamp(3), stamp(3)));
   ASSERT_TRUE(r.append(piece(4, 10), 0, 10, stamp(4), stamp(4)));
   ASSERT_TRUE(r.write(12, piece(5, 3), 0, 3, stamp(5)));
-  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 2, 10, 0, 5), laid(10, 2, 3, 10, 0, 5), laid(12, 3, 5, 3, 0, 5), laid(15, 5, 3, 10, 5, 5),
-                                            appended(20, 10, 4, 4, 4)}));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{fixed(laid(0, 10, 2, 10, 0, 2), 2, 5), fixed(laid(10, 2, 3, 10, 0, 3), 3, 5), laid(12, 3, 5, 3, 0, 5),
+                                            fixed(laid(15, 5, 3, 10, 5, 3), 3, 5), appended(20, 10, 4, 4, 4)}));
   EXPECT_EQ(r.bounds(), (Bounds{20, stamp(5), Stamp{}}));
   EXPECT_EQ(r.size(), 30u);
 }
@@ -307,12 +321,12 @@ TEST(MergedRangesTest, AnAppendGoesPastAHoleAMergeLeftBeyondTheSize) {
   EXPECT_FALSE(apart->whole());
 }
 
-TEST(MergedRangesTest, APunchInsideTheAppendsFixesThoseUpToTheLastItTouches) {
+TEST(MergedRangesTest, APunchInsideTheAppendsFixesThoseItReachesAndKeepsWhoLaidThem) {
   Ranges r;
   ASSERT_TRUE(r.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
   ASSERT_TRUE(r.append(piece(3, 10), 0, 10, stamp(3), stamp(3)));
   r.punch(5, 5, stamp(4));
-  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 5, 2, 10, 0, 4), hole(5, 5, 4), appended(10, 10, 3, 3, 3)}));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{fixed(laid(0, 5, 2, 10, 0, 2), 2, 4), hole(5, 5, 4), appended(10, 10, 3, 3, 3)}));
   EXPECT_EQ(r.bounds(), (Bounds{10, stamp(4), Stamp{}}));
   EXPECT_EQ(r.size(), 20u);
 }
@@ -338,6 +352,159 @@ TEST(MergedRangesTest, AppendsThatCannotStandAreRefused) {
   EXPECT_FALSE(r.append(piece(1, 10), 5, 6, stamp(2), stamp(2)));
   EXPECT_FALSE(r.append(piece(1, 10), 0, 0, stamp(2), stamp(2)));
   EXPECT_EQ(r, Ranges{});
+}
+
+TEST(MergedRangesTest, AFixedAppendWithNoPieceOrStillInAGroupIsRefused) {
+  EXPECT_TRUE(Ranges::of(Bounds{}, {fixed(laid(0, 5, 3, 5, 0, 3), 3, 4)}).has_value());
+  EXPECT_FALSE(Ranges::of(Bounds{}, {fixed(hole(0, 5, 3), 3, 4)}).has_value());
+  EXPECT_FALSE(Ranges::of(Bounds{}, {fixed(appended(0, 5, 3, 3, 3), 3, 4)}).has_value());
+}
+
+TEST(MergedRangesTest, AppendsOfOnePieceFixedTogetherStayApart) {
+  Ranges r;
+  ASSERT_TRUE(r.append(piece(3, 20), 0, 10, stamp(2), stamp(2)));
+  ASSERT_TRUE(r.append(piece(3, 20), 10, 10, stamp(2), stamp(3)));
+  ASSERT_TRUE(r.truncate(30, stamp(4)));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{fixed(laid(0, 10, 3, 20, 0, 2), 2, 4), fixed(laid(10, 10, 3, 20, 10, 3), 3, 4)}));
+}
+
+TEST(MergedRangesTest, AMergeKeepsWhoLaidAFixedAppend) {
+  Ranges base;
+  ASSERT_TRUE(base.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
+  Sides sides{base, base, {1, 2, 3}, {1, 2}};
+  ASSERT_TRUE(sides.primary.write(4, piece(3, 2), 0, 2, stamp(3)));
+  expect_merged(sides, {fixed(laid(0, 4, 2, 10, 0, 2), 2, 3), laid(4, 2, 3, 2, 0, 3), fixed(laid(6, 4, 2, 10, 6, 2), 2, 3)}, 10, std::nullopt, std::nullopt);
+}
+
+// A writer that had seen every change up to `time`.
+WriterSaw up_to(int64_t time) {
+  return [time](const Stamp& stamp) { return stamp.time <= time; };
+}
+
+// Nothing changes, and the answer is `expected`.
+void expect_unchanged(Ranges r, uint64_t offset, uint64_t length, int64_t saw, Rewrite expected) {
+  const Ranges before = r;
+  EXPECT_EQ(r.write_again(offset, piece(9, length), 0, length, stamp(90), up_to(saw)), expected);
+  EXPECT_EQ(r, before);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainGoesOverAnAppendAnotherWriteFixed) {
+  // The writer saw both appends and lost its write over the first; another then wrote over the second.
+  Ranges r;
+  ASSERT_TRUE(r.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
+  ASSERT_TRUE(r.append(piece(3, 10), 0, 10, stamp(3), stamp(3)));
+  ASSERT_TRUE(r.write(12, piece(5, 3), 0, 3, stamp(5)));
+  EXPECT_EQ(r.write_again(0, piece(6, 10), 0, 10, stamp(6), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 6, 10, 0, 6), fixed(laid(10, 2, 3, 10, 0, 3), 3, 5), laid(12, 3, 5, 3, 0, 5),
+                                            fixed(laid(15, 5, 3, 10, 5, 3), 3, 5)}));
+  EXPECT_EQ(r.size(), 20u);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainLeavesANewerWriteAndPunch) {
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 60), 0, 60, stamp(2)));
+  ASSERT_TRUE(r.write(20, piece(4, 10), 0, 10, stamp(4)));
+  r.punch(40, 10, stamp(5));
+  expect_unchanged(r, 20, 10, 3, Rewrite::left);
+  expect_unchanged(r, 42, 5, 3, Rewrite::left);
+  EXPECT_EQ(r.write_again(10, piece(6, 50), 0, 50, stamp(6), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 1, 60, 0, 2), laid(10, 10, 6, 50, 0, 6), laid(20, 10, 4, 10, 0, 4), laid(30, 10, 6, 50, 20, 6),
+                                            hole(40, 10, 5), laid(50, 10, 6, 50, 40, 6)}));
+}
+
+TEST(MergedRangesTest, AWriteSentAgainStaysCutByANewerShrink) {
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 40), 0, 40, stamp(2)));
+  ASSERT_TRUE(r.truncate(20, stamp(4)));
+  expect_unchanged(r, 20, 10, 3, Rewrite::left);
+  // The hole a later write left past the shrink is the shrink's too.
+  Ranges written = r;
+  ASSERT_TRUE(written.write(35, piece(5, 5), 0, 5, stamp(5)));
+  expect_unchanged(written, 25, 10, 3, Rewrite::left);
+  EXPECT_EQ(r.write_again(10, piece(6, 20), 0, 20, stamp(6), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 1, 40, 0, 2), laid(10, 10, 6, 20, 0, 6)}));
+  EXPECT_EQ(r.size(), 20u);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainIsLaidWhereNobodyWroteAndPastASizeTheWriterSaw) {
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 40), 0, 40, stamp(2)));
+  ASSERT_TRUE(r.truncate(10, stamp(3)));
+  EXPECT_EQ(r.write_again(20, piece(6, 10), 0, 10, stamp(6), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 1, 40, 0, 2), hole(10, 10, 3), laid(20, 10, 6, 10, 0, 6)}));
+  EXPECT_EQ(r.size(), 30u);
+  // A file grown and never written: no change stands there for the writer to have missed.
+  Ranges grown;
+  ASSERT_TRUE(grown.truncate(100, stamp(4)));
+  EXPECT_EQ(grown.write_again(20, piece(6, 10), 0, 10, stamp(6), up_to(1)), Rewrite::laid);
+  EXPECT_EQ(grown.ranges(), (std::vector<Range>{laid(20, 10, 6, 10, 0, 6)}));
+  EXPECT_EQ(grown.size(), 100u);
+}
+
+TEST(MergedRangesTest, AWriteThatLandedIsLaidOnce) {
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 40), 0, 40, stamp(2)));
+  ASSERT_TRUE(r.write(10, piece(9, 20), 0, 20, stamp(4)));
+  expect_unchanged(r, 10, 20, 3, Rewrite::left);
+  // Another's write over a part of it stays.
+  ASSERT_TRUE(r.write(15, piece(5, 5), 0, 5, stamp(5)));
+  expect_unchanged(r, 10, 20, 3, Rewrite::left);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainOverAnAppendTheWriterHadNotSeenChangesNothing) {
+  // The writer saw 50 bytes and lost its write at 100, where another's append now stands.
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 50), 0, 50, stamp(2)));
+  ASSERT_TRUE(r.append(piece(4, 100), 0, 100, stamp(4), stamp(4)));
+  expect_unchanged(r, 100, 50, 3, Rewrite::unsure);
+  // Not even the part of it the writer had seen, or the part past the end.
+  expect_unchanged(r, 40, 20, 3, Rewrite::unsure);
+  expect_unchanged(r, 140, 50, 3, Rewrite::unsure);
+  // Before the append and after it, the write is laid and the append keeps its bytes.
+  Ranges beside = r;
+  EXPECT_EQ(beside.write_again(40, piece(6, 10), 0, 10, stamp(6), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(beside.write_again(150, piece(7, 10), 0, 10, stamp(7), up_to(3)), Rewrite::laid);
+  EXPECT_EQ(beside.ranges(),
+            (std::vector<Range>{laid(0, 40, 1, 50, 0, 2), laid(40, 10, 6, 10, 0, 6), fixed(laid(50, 100, 4, 100, 0, 4), 4, 7), laid(150, 10, 7, 10, 0, 7)}));
+  // The same when another's write has fixed the append since.
+  ASSERT_TRUE(r.write(60, piece(5, 5), 0, 5, stamp(5)));
+  expect_unchanged(r, 100, 50, 3, Rewrite::unsure);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainOverAnUnseenAppendAndShrinkChangesNothing) {
+  Ranges base;
+  ASSERT_TRUE(base.write(0, piece(1, 50), 0, 50, stamp(2)));
+  // The write landed, was cut away, and the append took its place.
+  Ranges landed = base;
+  ASSERT_TRUE(landed.write(100, piece(9, 50), 0, 50, stamp(4)));
+  ASSERT_TRUE(landed.truncate(50, stamp(5)));
+  ASSERT_TRUE(landed.append(piece(6, 100), 0, 100, stamp(6), stamp(6)));
+  expect_unchanged(landed, 100, 50, 3, Rewrite::unsure);
+  // It never landed, and the shrink came after the append.
+  Ranges lost = base;
+  ASSERT_TRUE(lost.append(piece(4, 200), 0, 200, stamp(4), stamp(4)));
+  ASSERT_TRUE(lost.truncate(200, stamp(5)));
+  expect_unchanged(lost, 100, 50, 3, Rewrite::unsure);
+  // Not even the part of it that could be laid.
+  expect_unchanged(lost, 40, 50, 3, Rewrite::unsure);
+}
+
+TEST(MergedRangesTest, AWriteSentAgainThatNoWriteCouldBeIsRefused) {
+  Ranges r;
+  EXPECT_EQ(r.write_again(0, piece(1, 10), 5, 6, stamp(2), up_to(1)), Rewrite::refused);
+  EXPECT_EQ(r.write_again(0, piece(1, 10), 0, 0, stamp(2), up_to(1)), Rewrite::refused);
+  EXPECT_EQ(r.write_again(data::max_file_size, piece(1, 10), 0, 1, stamp(2), up_to(1)), Rewrite::refused);
+  EXPECT_EQ(r, Ranges{});
+}
+
+TEST(MergedRangesTest, AWriteThatLandedOnALostNodeDoesNotCoverWhatCameAfter) {
+  Ranges base;
+  ASSERT_TRUE(base.write(0, piece(1, 30), 0, 30, stamp(2)));
+  Sides sides{base, base, {1, 2, 4}, {1, 2, 5, 6}};
+  ASSERT_TRUE(sides.primary.write(0, piece(9, 20), 0, 20, stamp(4)));
+  ASSERT_TRUE(sides.secondary.write(10, piece(5, 10), 0, 10, stamp(5)));
+  EXPECT_EQ(sides.secondary.write_again(0, piece(9, 20), 0, 20, stamp(6), up_to(2)), Rewrite::laid);
+  expect_merged(sides, {laid(0, 10, 9, 20, 0, 6), laid(10, 10, 5, 10, 0, 5), laid(20, 10, 1, 30, 20, 2)}, 30, stamp(4), std::nullopt);
 }
 
 }  // namespace

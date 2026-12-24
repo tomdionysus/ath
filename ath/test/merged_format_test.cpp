@@ -319,12 +319,12 @@ TEST_F(MergedFormatTest, ReferencesNameEveryExtentsObject) {
 }
 
 TEST_F(MergedFormatTest, ChildRecordsAreBoundedByTheirOffsetAndName) {
-  Bytes record(192, 7);
+  Bytes record(240, 7);
   EXPECT_EQ(values.child_boundary(record).size(), 40u);
   const auto data = values.child_data(record);
   ASSERT_TRUE(data.has_value());
   EXPECT_EQ(data->bytes[0], 7);
-  EXPECT_THROW(values.child_boundary(Bytes(191)), DecodeError);
+  EXPECT_THROW(values.child_boundary(Bytes(239)), DecodeError);
   // A punched range's: no name, no object, and past its length, a piece of no offset and no size.
   std::fill(record.begin() + 8, record.begin() + 72, uint8_t{0});
   std::fill(record.begin() + 80, record.begin() + 96, uint8_t{0});
@@ -882,6 +882,35 @@ TEST_F(MergedFormatTest, AnAppendKeepsItsGroup) {
     ASSERT_EQ(f.extents.count(), count);
     EXPECT_FALSE(record_fault(f).has_value());
     EXPECT_EQ(round_trip(f), Item(f));
+  }
+}
+
+// Decision 88: an append fixed in place keeps the stamp it was laid under in every form.
+TEST_F(MergedFormatTest, AFixedAppendKeepsTheStampItWasLaidUnder) {
+  auto e = entry(3, 10);
+  e.laid = stamp(10, 1, 1);
+  EXPECT_EQ(round_trip(e), Item(e));
+  for (const uint64_t count : {uint64_t{2}, uint64_t{40}}) {
+    auto f = file(make_ino(1, 1), "a", 0);
+    for (uint64_t i = 0; i < count; ++i) ASSERT_TRUE(f.extents.append(piece(3, 10), 0, 10, stamp(10, 1, 1), stamp(10, 1, 1 + i)));
+    ASSERT_TRUE(f.extents.truncate(1000, stamp(12, 1, 100)));
+    ASSERT_EQ(f.extents.count(), count);
+    const auto ranges = f.extents.ranges();
+    for (uint64_t i = 0; i < count; ++i) EXPECT_EQ(ranges[i].laid, stamp(10, 1, 1 + i));
+    EXPECT_FALSE(record_fault(f).has_value());
+    EXPECT_EQ(round_trip(f), Item(f));
+  }
+}
+
+TEST_F(MergedFormatTest, AFixedAppendThatCannotStandIsNotWritten) {
+  auto empty = hole(10);
+  empty.laid = stamp(10, 1, 1);
+  auto grouped = entry(3, 10);
+  grouped.group = grouped.laid = stamp(10, 1, 1);
+  for (const auto& bad : {empty, grouped}) {
+    TreeChildWriter writer(store, form, values);
+    Writer out;
+    EXPECT_THROW(values.encode(out, bad, writer), std::invalid_argument);
   }
 }
 

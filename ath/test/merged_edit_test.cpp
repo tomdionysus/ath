@@ -30,6 +30,8 @@
 //   file changes its record alone; unlink leaves its entries for collection (decision 41);
 // - M.7b: an append goes at the end and answers its group; a keyed one changes one entry, and a change
 //   inside a keyed file's appends answers as the same to its ranges whole;
+// - decision 88: a keyed write sent again answers as the same to its ranges whole; one with nothing
+//   left to lay is done and changes nothing, and one whose fate cannot be told is io and changes nothing;
 // - decision 45: the volume's record is written once, never over another, and read back;
 // - decision 82 (M.28): the volume's placement is written with it, whole, as no change's;
 // - M.26: every operation is judged by the limits in the volume's record, the defaults before it;
@@ -1132,7 +1134,7 @@ class MergedEditAppendTest : public MergedEditKeyedTest {
   void expect_whole() {
     std::vector<Range> held;
     for (const auto& [key, entry] : entries(f)) {
-      held.push_back(Range{extent_of_key(key)->second - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group});
+      held.push_back(Range{extent_of_key(key)->second - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group, entry.laid});
     }
     EXPECT_EQ(held, whole.ranges());
     const FileRecord r = record(f);
@@ -1224,6 +1226,46 @@ TEST_F(MergedEditAppendTest, KeyedChangesInsideTheAppendsAnswerAsTheWholeRangesD
   both([&](Edit& e) { return e.setattr(f, set_size(305), owner).ok(); }, [&](const Stamp& at) { ASSERT_TRUE(whole.truncate(305, at)); });
   append({});
   expect_whole();
+}
+
+// Decision 88: a keyed write sent again is decided as the whole ranges decide it.
+TEST_F(MergedEditAppendTest, AKeyedWriteSentAgainIsDecidedAsTheWholeRangesDecideIt) {
+  const auto clock = [&] { return meta::Seen{{last_stamp().dot.author, last_stamp().dot.sequence}}; };
+  const auto saw = [](const meta::Seen& seen) { return [seen](const Stamp& stamp) { return dagda::heads::clock_covers(seen, stamp.dot); }; };
+  // Lost over the first appends, another's write having fixed them since.
+  const meta::Seen first = clock();
+  both([&](Edit& e) { return e.write(f, 105, piece(5, 20), 0, 20, owner).ok(); },
+       [&](const Stamp& at) { ASSERT_TRUE(whole.write(105, piece(5, 20), 0, 20, at)); });
+  both([&](Edit& e) { return e.write(f, 95, piece(6, 40), 0, 40, owner, first).ok(); },
+       [&](const Stamp& at) { ASSERT_EQ(whole.write_again(95, piece(6, 40), 0, 40, at, saw(first)), Rewrite::laid); });
+
+  // Over an append it had not seen: refused, and nothing changes.
+  const uint64_t end = whole.size();
+  append({});
+  const auto expect_refused = [&](uint8_t tag) {
+    Edit unsure = edit();
+    EXPECT_EQ(unsure.write(f, end, piece(tag, 5), 0, 5, owner, first).error, Error::io);
+    EXPECT_TRUE(unsure.changes().empty());
+    EXPECT_TRUE(unsure.introduced().empty());
+    Ranges model = whole;
+    EXPECT_EQ(model.write_again(end, piece(tag, 5), 0, 5, last_stamp(), saw(first)), Rewrite::unsure);
+    EXPECT_EQ(model, whole);
+  };
+  expect_refused(7);
+
+  // All of it newer: done, and nothing changes, not even a time.
+  const Attr before = attr(f);
+  Edit left = edit();
+  const auto answered = left.write(f, 105, piece(8, 20), 0, 20, owner, first);
+  ASSERT_TRUE(answered.ok());
+  EXPECT_EQ(answered.value, before);
+  EXPECT_TRUE(left.changes().empty());
+  EXPECT_TRUE(left.introduced().empty());
+
+  // The same with a shrink it had not seen as well.
+  both([&](Edit& e) { return e.setattr(f, set_size(end), owner).ok(); }, [&](const Stamp& at) { ASSERT_TRUE(whole.truncate(end, at)); });
+  append({});
+  expect_refused(9);
 }
 
 TEST_F(MergedEditKeyedTest, KeyedChangesAnswerAsOneWholeMap) {

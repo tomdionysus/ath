@@ -75,6 +75,8 @@ int errno_of(meta::Error error) noexcept {
       return ENFILE;
     case Error::bad_handle:
       return EBADF;
+    case Error::io:
+      return EIO;
   }
   return EIO;
 }

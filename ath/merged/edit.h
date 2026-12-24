@@ -112,9 +112,11 @@ class Edit {
   // The size and the extents over [offset, offset + length), the length cut to
   // meta::extents_range_max; for a keyed file one scan of its entries from offset + 1.
   meta::Reply<data::ExtentRange> extents(meta::InodeRef ino, uint64_t offset, uint64_t length) const;
-  // The piece's object id must be the store's (object_id_size bytes).
+  // The piece's object id must be the store's (object_id_size bytes). `first_sent` as the port says; a
+  // file kept past its last name (K.9) has changes no clock counts, so one the writer may not have seen
+  // among them is io too.
   meta::Reply<meta::Attr> write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
-                                const meta::Caller& caller);
+                                const meta::Caller& caller, const std::optional<meta::Seen>& first_sent = std::nullopt);
   // Lays the bytes at the file's end, wherever that is (M.7b). An empty `group` is a flush's first piece,
   // whose group is this edit's stamp, raised where Ranges::append_stamps says; its later pieces give the
   // group the first answered.

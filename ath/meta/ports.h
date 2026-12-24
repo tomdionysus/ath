@@ -29,6 +29,7 @@
 
 #include "ath/data/extent_map.h"
 #include "ath/data/ports.h"
+#include "dagda/heads/record.h"
 #include "dannan/contract/completion.h"
 
 namespace ath::meta {
@@ -39,6 +40,8 @@ using SessionId = uint64_t;
 // Which file an inode number names: a number may later name another file (a renumbering at the
 // merged engine's merge, decision 51), whose generation differs. An engine never gives a file 0.
 using Generation = uint64_t;
+// The changes of a volume that whoever holds this had seen: the clock of the head it was answered from.
+using Seen = dagda::heads::HeadClock;
 
 // An inode as a caller names it (decision 52): its number, and the generation it was given, or 0
 // for a caller holding none, which accepts any. An engine refuses a ref whose generation is not the
@@ -124,6 +127,7 @@ enum class Error : uint8_t {
   again,           // EAGAIN: the file must be compacted before it takes more extents
   too_many_files,  // ENFILE: the mount's open-file bound is reached
   bad_handle,      // EBADF: no such open file, or not open for the access asked
+  io,              // EIO: a write sent again, and whether it was ever there cannot be told
 };
 
 // "none", "no_entry", "exists", and so on: the enumerator's name.
@@ -305,8 +309,13 @@ class Metadata {
   // extents_range_max: a read's plan, in one snapshot however many extents the range holds.
   virtual void extents(InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::ExtentRange> done) = 0;
   // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
-  virtual void write(InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
-                     Executor executor, Answer<Attr> done) = 0;
+  // `first_sent` is given for a write whose answer was lost: what its writer had seen when it first sent
+  // it. The bytes are then laid only where no change it had not seen stands; where nothing is left to lay,
+  // nothing changes and it is done. io, and nothing changed, when an append it had not seen stands in the
+  // range, for that says nothing of whether the write was there, and laying it would lose the append; and
+  // when what stands cannot be told seen or unseen.
+  virtual void write(InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, std::optional<Seen> first_sent,
+                     Deadline deadline, Executor executor, Answer<Attr> done) = 0;
   // Lays bytes of a piece already stored at the file's end, wherever that is when it is committed (D.2;
   // M.7b in the merged engine). `group` is empty for a write's first piece, and what that answered for
   // the pieces after it, which stay together. After timed_out, the same append asked again under the

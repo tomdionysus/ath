@@ -277,11 +277,11 @@ void Engine::extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadl
   });
 }
 
-void Engine::write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
-                   Executor executor, meta::Answer<meta::Attr> done) {
+void Engine::write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
+                   std::optional<meta::Seen> first_sent, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done),
-                  [this, ino, offset, piece = std::move(piece), piece_offset, length, caller = std::move(caller)] {
-                    return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.write(ino, offset, piece, piece_offset, length, caller); });
+                  [this, ino, offset, piece = std::move(piece), piece_offset, length, caller = std::move(caller), first_sent = std::move(first_sent)] {
+                    return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.write(ino, offset, piece, piece_offset, length, caller, first_sent); });
                   });
 }
 

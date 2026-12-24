@@ -21,7 +21,8 @@ constexpr Stamp birth{};
 
 // Whether `right` continues `left`: one change laid both, from one piece or as one hole.
 bool continues(const Range& left, const Range& right) {
-  if (left.end() != right.offset || left.stamp != right.stamp || left.group != right.group || left.piece != right.piece) return false;
+  if (left.end() != right.offset || left.stamp != right.stamp || left.group != right.group || left.laid != right.laid) return false;
+  if (left.piece != right.piece) return false;
   return !left.piece || left.piece_offset + left.length == right.piece_offset;
 }
 
@@ -60,6 +61,7 @@ std::optional<Ranges> Ranges::of(const Bounds& bounds, const std::vector<Range>&
   for (const auto& range : ranges) {
     if (range.length == 0 || range.offset < reached || !in_file(range.offset, range.length)) return std::nullopt;
     if (range.piece ? !piece_holds(*range.piece, range.piece_offset, range.length) : range.piece_offset != 0) return std::nullopt;
+    if (range.fixed() && (!range.piece || range.appended())) return std::nullopt;
     const bool follows_append = !joined.empty() && joined.back().appended();
     if (range.appended()) {
       if (!range.piece || range.offset < bounds.size_set) return std::nullopt;
@@ -118,6 +120,46 @@ bool Ranges::write(uint64_t offset, const data::PieceRef& piece, uint64_t piece_
   cut(offset, end);
   lay(Range{offset, length, piece, piece_offset, stamp});
   return true;
+}
+
+Rewrite Ranges::write_again(uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& stamp, const WriterSaw& saw) {
+  if (!piece_holds(piece, piece_offset, length) || !in_file(offset, length)) return Rewrite::refused;
+  const uint64_t end = offset + length;
+  // Bytes no range holds are the file's birth's below this, and the last shrink's from it on.
+  const uint64_t rest = rest_size();
+  const bool tail_seen = _bounds.tail_stamp == Stamp{} || saw(_bounds.tail_stamp);
+  struct Part {
+    uint64_t from;
+    uint64_t to;
+  };
+  std::vector<Part> parts;
+  const auto take = [&](uint64_t from, uint64_t to) {
+    if (from >= to) return;
+    if (!parts.empty() && parts.back().to == from) {
+      parts.back().to = to;
+    } else {
+      parts.push_back({from, to});
+    }
+  };
+  const auto take_bare = [&](uint64_t from, uint64_t to) { take(from, tail_seen ? to : std::min(to, rest)); };
+  uint64_t at = offset;
+  auto it = _ranges.lower_bound(offset);
+  if (it != _ranges.begin() && std::prev(it)->second.end() > offset) --it;
+  for (; it != _ranges.end() && it->first < end; ++it) {
+    const Range& range = it->second;
+    take_bare(at, range.offset);
+    const uint64_t from = std::max(at, range.offset);
+    at = std::min(end, range.end());
+    if (range.laid_by() == Stamp{} || saw(range.laid_by())) {
+      take(from, at);
+    } else if (range.appended() || range.fixed()) {
+      return Rewrite::unsure;
+    }
+  }
+  take_bare(at, end);
+  if (parts.empty()) return Rewrite::left;
+  for (const Part& part : parts) write(part.from, piece, piece_offset + (part.from - offset), part.to - part.from, stamp);
+  return Rewrite::laid;
 }
 
 bool Ranges::append(const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& group, const Stamp& stamp) {
@@ -236,6 +278,7 @@ void Ranges::fix(uint64_t end, const Stamp& stamp) {
   _bounds.size_stamp = stamp;
   for (auto& range : fixed) {
     range.group = Stamp{};
+    range.laid = range.stamp;
     range.stamp = stamp;
     lay(std::move(range));
   }

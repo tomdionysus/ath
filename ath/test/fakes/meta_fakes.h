@@ -96,10 +96,14 @@ class MetadataFake final : public meta::Metadata {
   void extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline, Executor executor, meta::Answer<data::ExtentRange> done) override {
     run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.extents(ino.ino, offset, length); }); });
   }
-  void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline,
-             Executor executor, meta::Answer<meta::Attr> done) override {
-    run(std::move(executor), std::move(done),
-        [&] { return checked({ino}, [&] { return _space.write(ino.ino, offset, piece, piece_offset, length, caller); }); });
+  void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
+             std::optional<meta::Seen> first_sent, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
+    run(std::move(executor), std::move(done), [&] {
+      return checked({ino}, [&] {
+        writes_first_sent.push_back(first_sent);
+        return _space.write(ino.ino, offset, piece, piece_offset, length, caller);
+      });
+    });
   }
   void append(meta::InodeRef ino, meta::AppendId id, meta::Bytes group, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
               Deadline, Executor executor, meta::Answer<meta::Appended> done) override {
@@ -163,6 +167,8 @@ class MetadataFake final : public meta::Metadata {
     uint64_t length = 0;
   };
   std::vector<Append> appends;
+  // What each write that named a file gave as first_sent, in order. The fake lays them all.
+  std::vector<std::optional<meta::Seen>> writes_first_sent;
 
  private:
   template <typename T, typename Op>

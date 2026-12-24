@@ -612,7 +612,7 @@ template <typename C>
 void carry(C& c, Of<C, Response>& v) {
   c.number(v.number);
   c.kind(v.fault, Fault::none, Fault::cancelled);
-  if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::Error::bad_handle);
+  if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::Error::io);
   c.clock(v.seen);
   if (v.fault != Fault::none || v.error != meta::Error::none) return;
   c.either(v.result);

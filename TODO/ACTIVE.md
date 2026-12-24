@@ -77,42 +77,26 @@ Next, in order:
         - Done: the capability as a value and what a request alone shows it to break, `client::Capability` and
           `client::refusal`, 650 of 650 (`TODO/COMPLETED.md`). Left to the service: whether an inode lies in the
           subtree. Left to step 5: the client's certificate, the quota, issuing and revoking.
-        - Next, in this order: the repeated write (decision 88), the session's service
-          below, and step 1 with the `fsync` tests (decision 86), which may go at any time.
+        - Next, in this order: the session's service below, and step 1 with the `fsync` tests (decision 86), which may go at any time.
           The proofs of decision 87 are done (`client::Handles`; `COMPLETED.md`). Left of it for the service: `ESTALE`
           for a request not `proven`, before the engine is asked; a directory confirmed by its chain of parents at
           each use; `..` of the client's root answered as that root, so that no answer proves an inode above it;
           `Begin` answered with the root's `Attr`. For the composition root: the key from `derive_key` under a label
           that names the volume, and a node with no cluster key serves no clients and says so at start.
-          The repeated write's form, chosen from the code (in hand; no test or code written yet):
-          `merged::Range` and `ExtentEntry` gain `Stamp laid` after `group`. `Ranges::fix` always sets it, to the
-          append's own stamp, or keeps the one already there; every other range has it empty. So a `laid` that is not
-          empty means "a fixed append's bytes", and it is refused on a range with no piece or with a group.
-          `continues` compares it. A merge goes on by `stamp` alone and carries `laid` with the range it picks. It is
-          written after `group` in the stored form, whose version stays 1, as nothing is released.
-          `Ranges::write_again(offset, piece, piece_offset, length, stamp, seen)` first finds the parts of the range to
-          lay, by what stands there: a held range by the stamp that laid its bytes; a gap below the size as seen;
-          from the size on by the tail stamp. It lays each with `write`; with none, nothing changes and it succeeds.
-          An append the client had not seen does not hide the write: M.7b puts an append after a write at an offset,
-          so to leave it and answer success would lose the client's bytes in silence. The write is laid over it,
-          unless the tail stamp is unseen too: then a shrink came between, and write, shrink, append is a legal
-          order the client may have seen. Writes, punches and shrinks not seen are always left. The coordinator is
-          to be told of this when it is built.
-          Then `Edit::write` and `meta::Metadata::write` take the clock (`std::optional<HeadClock>`, as
-          `client::Write::first_sent`), by `clock_covers(clock, stamp.dot)`; a repeat that lays nothing changes
-          nothing in `Edit` and answers the attributes as they stand.
-          To see red: the lost write over the first of two appends with another node's write over the second; a newer
-          write, punch and shrink left standing, whole and in part; one that landed laid once, also when fixed after;
-          the lost node's return (M.7a); an unseen append laid over, and left when a newer shrink came before it;
-          `laid` back from the stored form in each of its forms; a keyed file alike; the engine with a clock.
-          Two tests in `merged_ranges_test.cpp` compare fixed ranges whole and are rewritten under new names with
-          `laid`: `AWriteInsideTheAppendsFixesThoseUpToTheLastItTouches` and the punch's of the same form.
-        - Then, nothing of it written yet: the service, red first over the existing fakes
+          The repeated write is done (decision 88; `COMPLETED.md`): `Metadata::write` takes `first_sent`. Left of it for
+          the service: pass `client::Write::first_sent` on, and give `Response.seen` from the store node's head clock,
+          which `meta::Metadata` does not give yet, so the service needs a function or port for it.
+        - The service's ports, chosen by reading: `Metadata`, `PieceStore`, `Hash`, `StagePins`, `lock::Locks`, a
+          function for `RegisterLocks::keep` (only that class has it), `lock::Fence::reach` for `Begin`'s clock, and a
+          function giving the head's clock for `Response.seen`. Its owner, not `End`, stops the locks.
+        - The service, nothing of it written yet, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
           `StagePins` and a `RegisterLocks` made `when_asked`. Its tests are step 3's in the client paper.
           Also to state there: a `Write` or `Append` may name only a piece this session staged, or a client could
           read any piece whose id it knew by writing it into its own file.
+        Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
+        fewer errors on a retry, and both writers keep their bytes.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
         Then 4 (the client's ports). Step 1 and the `fsync` tests are released (decision 86).
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
@@ -932,4 +916,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     cluster key serves no clients and says so at its start. Built before the session.
 88. A range fixed in place (M.7b) also keeps the stamp of the change that laid its bytes (the coordinator, 2026-12-24),
     in the stored form, before 0.1.0. Without it, a write sent again that meets a newer range not of its own piece
-    could only give `EIO`. Red first, with the lost write over append 1 as a forced test.
+    could only give `EIO`. Red first, with the lost write over append 1 as a forced test. A repeat that meets an
+    append its writer had not seen, fixed since or not, is `EIO` and changes nothing (the coordinator, 2026-12-24): laid in
+    place it would cover bytes the appender was told were saved. So is one that meets a change to a file kept past its
+    last name (K.9), which has no dot.

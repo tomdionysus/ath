@@ -153,6 +153,8 @@ TEST(MountErrno, EveryRefusalHasItsOwnErrno) {
   EXPECT_EQ(mount::errno_of(Error::too_many_files), ENFILE);
   EXPECT_EQ(mount::errno_of(Error::bad_handle), EBADF);
   EXPECT_EQ(mount::errno_of(Error::stale), ESTALE);
+  // The one that says the write's fate is not known.
+  EXPECT_EQ(mount::errno_of(Error::io), EIO);
   EXPECT_EQ(mount::errno_of(Error::none), EIO);
 }
 

@@ -189,7 +189,8 @@ P.1 and P.5, and these additions.
   filesystem; a group commit makes them durable on the node's disk within a bound. `fsync` returns once the file's
   data and every change to it (its creation and renames included) are durable on the node's disk and published:
   its pieces stored in Dagda to quorum, or `EIO`, and the change committed in the namespace. It does not wait for
-  other nodes to receive the change. `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush`
+  other nodes to receive the change. So a node lost for good, before another has received it, can lose a change
+  whose `fsync` had answered. `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush`
   asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
 - **M.5** A full spool makes a write wait, by C.7, until there is room. The disk's free-space reserve and the
   journal's limit give `ENOSPC`. A single write larger than the whole spool is never refused for its size: it

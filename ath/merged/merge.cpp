@@ -329,7 +329,7 @@ class Merging {
   static Range range_of(const std::string& key, const Item& item) {
     const auto& entry = std::get<ExtentEntry>(item);
     const uint64_t end = extent_of_key(key)->second;
-    return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group};
+    return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group, entry.laid};
   }
 
   // Gives each side of a file keyed on both the entries the heads differ on, and any past the smaller
@@ -431,7 +431,7 @@ class Merging {
     }
     for (const auto& range : merged.ranges) {
       const std::string key = extent_key(ino, range.end());
-      Item entry = ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group};
+      Item entry = ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group, range.laid};
       const auto was = changes.find(key);
       const bool alike = was != changes.end() && std::find(mine.ranges.begin(), mine.ranges.end(), range) != mine.ranges.end();
       if (alike) {

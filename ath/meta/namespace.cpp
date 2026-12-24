@@ -64,6 +64,8 @@ const char* error_name(Error error) noexcept {
       return "too_many_files";
     case Error::bad_handle:
       return "bad_handle";
+    case Error::io:
+      return "io";
   }
   return "unknown";
 }

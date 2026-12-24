@@ -49,10 +49,10 @@ Ranges ranges_of(const Bounds& bounds, const std::vector<Range>& ranges) {
   return std::move(*out);
 }
 
-ExtentEntry entry_of(const Range& range) { return ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group}; }
+ExtentEntry entry_of(const Range& range) { return ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group, range.laid}; }
 
 Range range_of(uint64_t end, const ExtentEntry& entry) {
-  return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group};
+  return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group, entry.laid};
 }
 
 // A change to the file's data covers every change to it before (decision 68).
@@ -923,14 +923,28 @@ Reply<> Edit::removexattr(meta::InodeRef ino, const std::string& name, const met
   return Reply<>::success();
 }
 
-Reply<Attr> Edit::write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const meta::Caller& caller) {
+Reply<Attr> Edit::write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const meta::Caller& caller,
+                        const std::optional<meta::Seen>& first_sent) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = write_refusal(*node, offset, piece, piece_offset, length); e != Error::none) return refuse(e);
+  Rewrite outcome = Rewrite::laid;
+  const auto lay = [&](Ranges& ranges) {
+    if (!first_sent) return ranges.write(offset, piece, piece_offset, length, _stamp);
+    bool uncounted = false;
+    outcome = ranges.write_again(offset, piece, piece_offset, length, _stamp, [&](const Stamp& stamp) {
+      // A change to a kept file has a time and no dot: whether the writer saw it is not known.
+      if (stamp.dot == dagda::heads::Dot{}) uncounted = true;
+      return dagda::heads::clock_covers(*first_sent, stamp.dot);
+    });
+    if (uncounted) outcome = Rewrite::unsure;
+    return outcome == Rewrite::laid;
+  };
   // A write past the end changes the gap before it too.
   const uint64_t from = std::min(offset, node->size());
-  if (!change_content(*node, from, offset + length, [&](Ranges& ranges) { return ranges.write(offset, piece, piece_offset, length, _stamp); })) {
-    return refuse(Error::again);
+  if (!change_content(*node, from, offset + length, lay)) {
+    if (outcome == Rewrite::left) return Reply<Attr>::success(attr_of(*node));
+    return refuse(outcome == Rewrite::unsure ? Error::io : Error::again);
   }
   return Reply<Attr>::success(put_written(*node, piece, caller));
 }

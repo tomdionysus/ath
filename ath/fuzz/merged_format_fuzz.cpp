@@ -112,6 +112,9 @@ merged::FileRecord sample_file() {
   piece.size = 100;
   file.extents.write(0, piece, 0, 100, file.name_stamp);
   file.extents.punch(20, 10, file.content_stamp);
+  // One append fixed in place, and one that is an append still.
+  file.extents.append(piece, 0, 100, file.name_stamp, file.name_stamp);
+  file.extents.write(150, piece, 0, 10, file.content_stamp);
   file.extents.append(piece, 0, 100, file.content_stamp, file.content_stamp);
   return file;
 }

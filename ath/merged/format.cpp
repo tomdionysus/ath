@@ -64,11 +64,11 @@ constexpr uint8_t extents_child = 2;
 constexpr uint8_t extents_keyed = 3;
 
 // One range as a child sequence or a record holds it: offset, piece name, object id, length, piece
-// offset, piece size, stamp, and an append's group. The boundary is the offset and piece name; the
-// DATA, the object id. A punched range has no piece: its piece fields are all zero, which no piece's
+// offset, piece size, stamp, an append's group, and the stamp a fixed append was laid under. The
+// boundary is the offset and piece name; the DATA, the object id. A punched range has no piece: its piece fields are all zero, which no piece's
 // size is.
 constexpr size_t stamp_bytes = 8 + 16 + 16 + 8;
-constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8 + 2 * stamp_bytes;
+constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8 + 3 * stamp_bytes;
 constexpr size_t boundary_bytes = 8 + data::piece_name_size;
 constexpr size_t object_at = boundary_bytes;
 constexpr size_t piece_size_at = object_at + object_id_size + 8 + 8;
@@ -136,6 +136,7 @@ std::optional<std::string> piece_fault(uint64_t length, const std::optional<data
 // Why an extent entry cannot be stored whatever its offset, or nothing when it can.
 std::optional<std::string> entry_fault(const ExtentEntry& entry) {
   if (!entry.piece && entry.group != Stamp{}) return "an append with no piece";
+  if (entry.laid != Stamp{} && (!entry.piece || entry.group != Stamp{})) return "a fixed append with no piece, or still in a group";
   return piece_fault(entry.length, entry.piece, entry.piece_offset);
 }
 
@@ -216,6 +217,7 @@ void write_entry(Writer& out, const ExtentEntry& entry) {
   out.raw(object_bytes(entry.piece));
   write_stamp(out, entry.stamp);
   write_stamp(out, entry.group);
+  write_stamp(out, entry.laid);
 }
 
 ExtentEntry read_entry(Reader& in) {
@@ -228,6 +230,7 @@ ExtentEntry read_entry(Reader& in) {
   entry.piece = piece_of(name, object, piece_size);
   entry.stamp = read_stamp(in);
   entry.group = read_stamp(in);
+  entry.laid = read_stamp(in);
   if (const auto fault = entry_fault(entry)) throw DecodeError("merged format: " + *fault);
   return entry;
 }
@@ -295,6 +298,7 @@ Bytes extent_records(const Ranges& ranges) {
     out.u64(range.piece ? range.piece->size : 0);
     write_stamp(out, range.stamp);
     write_stamp(out, range.group);
+    write_stamp(out, range.laid);
   }
   return out.take();
 }
@@ -315,6 +319,7 @@ Ranges rebuild(const Bounds& bounds, std::span<const uint8_t> records, uint64_t 
     range.piece = piece_of(name, object, in.u64());
     range.stamp = read_stamp(in);
     range.group = read_stamp(in);
+    range.laid = read_stamp(in);
     ranges.push_back(std::move(range));
   }
   auto built = Ranges::of(bounds, ranges);

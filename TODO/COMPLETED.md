@@ -2,6 +2,27 @@
 
 The record, newest first, with the gate counts.
 
+## A repeated write leaves newer bytes (mount-only machine, step 3's fifth part, decision 88, 2026-12-24)
+
+`meta::Metadata::write` takes `first_sent`, the head clock its writer had seen when it first sent a write whose answer
+was lost, and the bytes go only over what that clock covers (`Ranges::write_again`). A range fixed in place keeps, as
+`laid`, the stamp its bytes were laid under, in the stored form too: an extent record is 240 bytes, was 192, and the
+format's version stays 1, as nothing is released. The rules found on the way:
+
+- An append the writer had not seen, fixed since or not, is `EIO`, and nothing changes. The first form laid the repeat
+  over it in place, which lost bytes the appender was told were saved; the coordinator found that before any push. Forced
+  on three nodes: another node's append lands where the lost write was aimed, the repeat arrives, and every node reads
+  the append back whole (`AWriteSentAgainLeavesAnotherNodesAppendWhole`). Its test and two more were red on that fault
+  (every node read the repeat's bytes), then green, the suite once: 679 of 679 on neptune.
+- A file kept past its last name (K.9) has changes with a time and no dot, which no clock counts. A repeat that meets one
+  is `EIO` too, even if the writer had seen it.
+- With nothing left to lay it succeeds, and changes nothing, no time either.
+
+Red first in two runs on neptune: 14 tests of the ranges and the stored form on stubs, then the keyed edit's and the
+engine's on an `Edit::write` that ignored the clock. `ChildRecordsAreBoundedByTheirOffsetAndName` had its record's size
+brought to 240. With Dannan 0.15.0 and Dagda 31dd64440: 678 of 678, once, before the append's mend above; `check` clean after it. The mount passes no clock; the
+client's service will. The `merged_format` fuzz target has a seed with a fixed append; it was not run.
+
 ## The proof of each inode a client names (mount-only machine, step 3's fourth part, decision 87, 2026-12-24)
 
 `client::Handles` gives an answer the proof of each inode whose attributes it carries, and says whether a request has the

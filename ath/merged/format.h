@@ -254,14 +254,16 @@ struct Conflict {
 };
 
 // One extent of a keyed file, under 'e' ino end: the `length` bytes of the file before `end`, from
-// `piece_offset` in the piece, or a punched range when it has none; the change that laid it; and an
-// append's group (M.7b), empty for any other.
+// `piece_offset` in the piece, or a punched range when it has none; the change that laid it; an
+// append's group (M.7b), empty for any other; and for an append fixed in place, whose stamp is that of
+// the change that fixed it, the one it was laid under, empty for any other.
 struct ExtentEntry {
   uint64_t length = 0;
   uint64_t piece_offset = 0;
   std::optional<data::PieceRef> piece;
   Stamp stamp;
   Stamp group = {};
+  Stamp laid = {};
 
   bool operator==(const ExtentEntry&) const = default;
 };
