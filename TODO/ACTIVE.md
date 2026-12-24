@@ -56,8 +56,10 @@ Next, in order:
      takes A, D and E to Tom in one round and sequences every fix: no code for any of them, the founders setting
      included, until then. In order:
      C. A joiner is read-only without 7b's real `PrefixClaim` (Dagda 0.9.0). In 0.1.0.
-     F. `HeadFence` takes a fixed majority: if the cluster grows, one side of a split could pass the fence. It must
-        read the agreed members at each publish (Dagda 0.9.0, Admission). First, with C (decision 77).
+     F. `HeadFence` takes a fixed majority, so in a cluster that has grown a minority can pass the fence: `fsync` or an
+        unlock is then acknowledged on a minority, and the lock is stuck if those nodes are lost. It grants no lock
+        twice: the register's own majority stops that. First, with C (decision 77). The red tests are designed in
+        `TODO/2026-12-24-fence-majority-tests.md`; the mend is Dagda 0.9.0's `SpaceSpec::majority_of_members`.
      B. No locks on four nodes or more before the 0.9.0 pin (decision 75).
      D. No retire or drain. Dagda has no drain call and no safe-to-remove signal, and a node's claims do not move
         (Dagda's reading of its code, 0.8.5 and develop alike). After Admission's roster removal and claims transfer,
@@ -69,8 +71,9 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
      of every node, so there is no mount-only node.
-  2. The dependency refresh is done (`TODO/COMPLETED.md`). Left over: the worktree `build/deps-tree`, detached at
-     develop's tip, to be removed with `git worktree remove` once no session runs in it.
+  2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on a feature branch off
+     `feature/athd-node`, against Dannan 0.15.0 and Dagda develop bbad838c9 in a private prefix. The sources are on neptune
+     in `/home/tom/ath/next`. First both pins and the suite, then 7b's `PrefixClaim` adapter. The merge waits for the tag.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
