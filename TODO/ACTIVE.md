@@ -52,20 +52,31 @@ Next, in order:
      settings, and refuses it until the locks' registers are served (Dagda's DurableStore). Name registers are
      collected with the files'.
   Five-point audit (Tom's order, relayed by the coordinator, 2026-12-24: any number of nodes, nodes come and go, each
-     adds redundancy and capacity, no node and no permanent role special). Sent to the coordinator the same day, who
-     sequences the fixes with Tom: no code for them until then. The gaps: (A) two nodes, one down: data writes want a
-     majority of the replication set, so they are expected to fail (not tested); (B) no locks across four or more nodes
-     before Dagda 0.9.0 (decision 75); (C) a joiner is read-only without 7b's `PrefixClaim`; (D) no retire or drain of
-     a node; (E) `Policy::every_node()` keeps all metadata on every node, and Dagda refuses `Policy::replicas` until it
-     has holders; (F) `HeadFence` takes a fixed majority, unsafe if the cluster grows: it must read the agreed members.
-     Also: `volume.founders` and `volume.founded` are required of joiners, and `storage.data.path` of every node, so
-     there is no mount-only node. Proposed: 0.1.0 serves no lock across nodes until F is closed.
-  2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
-     `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
-     breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
-     `workflow_run`, which Ath does not use). Everything else comes by `find_package` from the system, which is hands
-     off, and Dannan and Dagda stay at their planned pins. Audited before and after, CVEs fixed recorded; `release` on
-     a claimed node, CI green, squash onto develop, report to the coordinator.
+     adds redundancy and capacity, no node and no permanent role special). Done and accepted by the coordinator, who
+     takes A, D and E to Tom in one round and sequences every fix: no code for any of them, the founders setting
+     included, until then. In order:
+     C. A joiner is read-only without 7b's real `PrefixClaim` (Dagda 0.9.0). In 0.1.0.
+     F. `HeadFence` takes a fixed majority: if the cluster grows, one side of a split could pass the fence. It must
+        read the agreed members at each publish (Dagda 0.9.0, Admission). First, with C (decision 77).
+     B. No locks on four nodes or more before the 0.9.0 pin (decision 75).
+     D. No retire or drain. Dagda has no drain call and no safe-to-remove signal, and a node's claims do not move
+        (Dagda's reading of its code, 0.8.5 and develop alike). After Admission's roster removal and claims transfer,
+        which no release plans yet. A dead node's copies are rebuilt at once where another live node can take them.
+     A. Two nodes, one down: a `replicated` write seeks two copies and is refused (Dagda's reading; not run). Tom's
+        choice of promise: refuse, or accept on one disk and owe the second copy.
+     E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
+        valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
+        placement with transfer (Dannan 0.17.0).
+     Ath's own, small: `volume.founders` and `volume.founded` are required of joiners; `storage.data.path` is required
+     of every node, so there is no mount-only node.
+  2. In progress, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 (v7.0.1, the newest;
+     GitHub's advisory database lists none for it), Ath's only own pin. Commit 2456369 on `feature/update-checkout`,
+     local, in the worktree `build/deps-tree`. Its `release` runs on neptune in `/home/tom/ath/refresh` against
+     develop's own pins (Dannan 0.14.1, Dagda 0.8.2) in the private prefix `/home/tom/ath/refresh-deps`, by
+     `build/deps-tree/build/refresh-release.sh`; result in `release.exit` and `release.log` there. The first try failed
+     at configure, given the feature branch's prefix. Then: release the cores, squash onto develop, push to origin and
+     the forge, CI green (the only test of the action itself), report to the coordinator, make the same change on
+     `feature/athd-node`, and remove the worktree and both directories on the node.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -788,3 +799,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       exist, as with any change that timed out. So two nodes are never both told they made the name. "Nothing created"
       holds whenever the lock was not taken.
     - Name registers need the same durable acceptors as the locks' (Dagda 0.9.0), and the same collection.
+77. 0.1.0 serves no lock and no exclusive create across nodes until the fence's majority follows the agreed members
+    (2026-12-24, Ath's proposal, agreed by the coordinator; not asked of Tom). Reason: `HeadFence` is given its majority
+    once, and in a cluster that has grown since, a side of a split could reach that number without being a majority. A
+    joiner's `PrefixClaim` (7b) stays in 0.1.0.
