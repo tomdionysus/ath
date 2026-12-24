@@ -38,20 +38,18 @@ namespace ath::test {
 
 class LockCluster {
  public:
-  using FileKey = std::pair<meta::Ino, meta::Generation>;
-
-  lock::Table table(const meta::InodeRef& file) const {
-    const auto found = _tables.find({file.ino, file.generation});
+  lock::Table table(const lock::Place& place) const {
+    const auto found = _tables.find(place);
     if (found == _tables.end()) return {};
     auto table = lock::Table::decode(found->second);
     if (!table) throw std::logic_error("the fake holds a table that does not read back");
     return *table;
   }
-  void put(const meta::InodeRef& file, const lock::Table& table) {
-    if (file.generation == 0) throw std::logic_error("a lock register named without its generation");
-    _tables[{file.ino, file.generation}] = table.encode();
+  void put(const lock::Place& place, const lock::Table& table) {
+    if (place.inode.generation == 0) throw std::logic_error("a lock register named without its generation");
+    _tables[place] = table.encode();
     for (const auto& [token, watcher] : _watchers) {
-      boost::asio::post(watcher.executor, [changed = watcher.changed, file] { changed(file); });
+      boost::asio::post(watcher.executor, [changed = watcher.changed, place] { changed(place); });
     }
   }
   lock::LeaseCount lease(const lock::LeaseId& id) const {
@@ -67,7 +65,7 @@ class LockCluster {
   }
   size_t leases() const { return _leases.size(); }
 
-  uint64_t watch(lock::Executor executor, std::function<void(const meta::InodeRef&)> changed) {
+  uint64_t watch(lock::Executor executor, std::function<void(const lock::Place&)> changed) {
     _watchers.emplace(++_token, Watcher{std::move(executor), std::move(changed)});
     return _token;
   }
@@ -77,9 +75,9 @@ class LockCluster {
  private:
   struct Watcher {
     lock::Executor executor;
-    std::function<void(const meta::InodeRef&)> changed;
+    std::function<void(const lock::Place&)> changed;
   };
-  std::map<FileKey, data::Bytes> _tables;
+  std::map<lock::Place, data::Bytes> _tables;
   std::map<lock::LeaseId, uint64_t> _leases;
   std::map<uint64_t, Watcher> _watchers;
   uint64_t _token = 0;
@@ -90,14 +88,14 @@ class RegistersFake final : public lock::Registers {
   // `cluster` outlives this.
   explicit RegistersFake(LockCluster& cluster) : _cluster(cluster) {}
 
-  void change(const meta::InodeRef& file, TableEdit edit, lock::Deadline, lock::Executor executor,
+  void change(const lock::Place& place, TableEdit edit, lock::Deadline, lock::Executor executor,
               lock::Done<lock::Outcome<lock::Stands<lock::Table>>> done) override {
     ++changes;
-    alter<lock::Table>(_cluster.table(file), edit, [&](const lock::Table& next) { _cluster.put(file, next); }, executor, std::move(done));
+    alter<lock::Table>(_cluster.table(place), edit, [&](const lock::Table& next) { _cluster.put(place, next); }, executor, std::move(done));
   }
-  void read(const meta::InodeRef& file, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override {
+  void read(const lock::Place& place, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override {
     ++reads;
-    answer(executor, std::move(done), cut_off ? unreached<lock::Table>() : lock::Outcome<lock::Table>::success(_cluster.table(file)));
+    answer(executor, std::move(done), cut_off ? unreached<lock::Table>() : lock::Outcome<lock::Table>::success(_cluster.table(place)));
   }
   void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline, lock::Executor executor,
                     lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override {
@@ -108,7 +106,7 @@ class RegistersFake final : public lock::Registers {
     ++lease_reads;
     answer(executor, std::move(done), cut_off ? unreached<lock::LeaseCount>() : lock::Outcome<lock::LeaseCount>::success(_cluster.lease(lease)));
   }
-  uint64_t watch(lock::Executor executor, std::function<void(const meta::InodeRef&)> changed) override {
+  uint64_t watch(lock::Executor executor, std::function<void(const lock::Place&)> changed) override {
     return _cluster.watch(std::move(executor), std::move(changed));
   }
   void unwatch(uint64_t token) override { _cluster.unwatch(token); }

@@ -50,7 +50,7 @@ struct Locks::Request {
   enum class Act : uint8_t { take, give, forget, record };
 
   Act act = Act::take;
-  meta::InodeRef file;
+  Place place;
   Holder holder;
   uint32_t pid = 0;
   Range range;
@@ -76,10 +76,12 @@ struct Locks::Request {
   std::optional<HeadClock> raise;
   // Leases seen ended, whose locks go with the next change.
   std::set<LeaseId> ended;
+  // What the table must still hold for the fence to be raised, for a confirm.
+  std::optional<std::pair<Owner, Ranges>> confirms;
 };
 
 struct Locks::Standing {
-  FileKey key;
+  Place place;
   Holder holder;
   Executor executor;
   Answer done;
@@ -95,8 +97,8 @@ Locks::Locks(Registers& registers, Fence& fence, const dannan::contract::TimeSou
       _strand(std::move(strand)),
       _timing(timing),
       _log(std::move(log)) {
-  _watch = _registers.watch(_strand, [this, alive = std::weak_ptr<int>(_alive)](const meta::InodeRef& file) {
-    if (alive.lock()) changed(file);
+  _watch = _registers.watch(_strand, [this, alive = std::weak_ptr<int>(_alive)](const Place& place) {
+    if (alive.lock()) changed(place);
   });
 }
 
@@ -126,7 +128,7 @@ Done<Value> Locks::step(const RequestPtr& request, std::function<void(Value)> ne
 
 void Locks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
-  request->file = want.file;
+  request->place = want.place;
   request->holder = want.holder;
   request->pid = want.pid;
   request->range = want.range;
@@ -137,7 +139,7 @@ void Locks::try_lock(Want want, Deadline deadline, Executor executor, Answer don
 
 Locks::Ticket Locks::lock(Want want, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
-  request->file = want.file;
+  request->place = want.place;
   request->holder = want.holder;
   request->pid = want.pid;
   request->range = want.range;
@@ -162,10 +164,10 @@ void Locks::interrupt(Ticket ticket) {
   });
 }
 
-void Locks::unlock(meta::InodeRef file, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done) {
+void Locks::unlock(Place place, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::give;
-  request->file = file;
+  request->place = std::move(place);
   request->holder = holder;
   request->range = {first, last, Mode::read};
   request->executor = std::move(executor);
@@ -173,10 +175,10 @@ void Locks::unlock(meta::InodeRef file, Holder holder, uint64_t first, uint64_t 
   on_strand([this, request, deadline] { submit(request, deadline); });
 }
 
-void Locks::forget(meta::InodeRef file, Holder holder, Deadline deadline, Executor executor, Answer done) {
+void Locks::forget(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::forget;
-  request->file = file;
+  request->place = std::move(place);
   request->holder = holder;
   request->executor = std::move(executor);
   request->done = std::move(done);
@@ -186,12 +188,12 @@ void Locks::forget(meta::InodeRef file, Holder holder, Deadline deadline, Execut
 void Locks::record(meta::InodeRef file, Deadline deadline, Executor executor, Answer done) {
   auto request = std::make_shared<Request>();
   request->act = Request::Act::record;
-  request->file = file;
+  request->place = file;
   request->executor = std::move(executor);
   request->done = std::move(done);
   on_strand([this, request, deadline] {
     if (_stopped) return answer(request, Fault::cancelled, "the mount's locks have stopped");
-    const auto found = _files.find(key_of(request->file));
+    const auto found = _files.find(request->place);
     const bool writes = found != _files.end() && std::any_of(found->second.holders.begin(), found->second.holders.end(),
                                                              [](const auto& entry) { return holds_write(entry.second.held); });
     if (!writes) return answer(request, Fault::none, "");
@@ -201,10 +203,31 @@ void Locks::record(meta::InodeRef file, Deadline deadline, Executor executor, An
   });
 }
 
+void Locks::confirm(Place place, Holder holder, Deadline deadline, Executor executor, Answer done) {
+  auto request = std::make_shared<Request>();
+  request->act = Request::Act::record;
+  request->place = std::move(place);
+  request->holder = holder;
+  request->executor = std::move(executor);
+  request->done = std::move(done);
+  on_strand([this, request, deadline] {
+    if (_stopped) return answer(request, Fault::cancelled, "the mount's locks have stopped");
+    const auto found = _files.find(request->place);
+    if (found != _files.end()) {
+      const auto mine = found->second.holders.find(request->holder);
+      if (mine != found->second.holders.end() && !mine->second.held.empty()) request->confirms.emplace(owner_of(request->holder), mine->second.held);
+    }
+    if (!request->confirms) return answer(request, Fault::failed, "the lock was lost");
+    request->due = _time.now() + deadline;
+    later(deadline, [this, request] { give_up(request, Fault::timed_out, "the fence was not raised in time"); });
+    run_record(request);
+  });
+}
+
 void Locks::stands(meta::InodeRef file, Holder holder, Deadline deadline, Executor executor, Answer done) {
-  auto standing = std::make_shared<Standing>(Standing{key_of(file), holder, std::move(executor), std::move(done)});
+  auto standing = std::make_shared<Standing>(Standing{file, holder, std::move(executor), std::move(done)});
   on_strand([this, standing, deadline] {
-    const auto found = _files.find(standing->key);
+    const auto found = _files.find(standing->place);
     const Mine* mine = nullptr;
     if (found != _files.end()) {
       const auto held = found->second.holders.find(standing->holder);
@@ -238,7 +261,7 @@ void Locks::test_once(Want want, std::set<LeaseId> ended, Due due, Executor exec
   const auto left = std::chrono::duration_cast<Deadline>(due - _time.now());
   if (left <= Deadline::zero()) return answer_now<Found>(executor, std::move(done), Found::failure(Fault::timed_out, "the lock table was not read in time"));
   _registers.read(
-      want.file, std::min<Deadline>(left, _timing.call), _strand,
+      want.place, std::min<Deadline>(left, _timing.call), _strand,
       [this, alive = std::weak_ptr<int>(_alive), want, ended = std::move(ended), due, executor, done = std::move(done)](Outcome<Table> read) mutable {
         if (!alive.lock()) return;
         if (!read.ok()) return answer_now<Found>(executor, std::move(done), Found::from(read));
@@ -264,23 +287,23 @@ void Locks::stop(Deadline deadline, Executor executor, Answer done) {
     _registers.unwatch(_watch);
     _on_stopped = [executor = std::move(executor), done = std::move(done)](Outcome<> outcome) { answer_now<Outcome<>>(executor, done, std::move(outcome)); };
     std::vector<RequestPtr> takes;
-    std::vector<std::pair<FileKey, Holder>> holders;
-    for (const auto& [key, file] : _files) {
+    std::vector<std::pair<Place, Holder>> holders;
+    for (const auto& [place, file] : _files) {
       takes.insert(takes.end(), file.waiting.begin(), file.waiting.end());
       for (const auto& [holder, mine] : file.holders) {
-        holders.emplace_back(key, holder);
+        holders.emplace_back(place, holder);
         for (const RequestPtr& request : mine.queue) {
           if (request->act == Request::Act::take) takes.push_back(request);
         }
       }
     }
     for (const RequestPtr& request : takes) give_up(request, Fault::cancelled, "the mount's locks have stopped");
-    for (const auto& [key, holder] : holders) {
+    for (const auto& [place, holder] : holders) {
       auto request = std::make_shared<Request>();
       request->act = Request::Act::forget;
-      request->file = {key.first, key.second};
+      request->place = place;
       request->holder = holder;
-      Mine& mine = _files[key].holders[holder];
+      Mine& mine = _files[place].holders[holder];
       mine.queue.push_back(request);
       if (mine.queue.size() == 1) run(request);
     }
@@ -315,7 +338,7 @@ void Locks::submit(const RequestPtr& request, std::optional<Deadline> deadline) 
       give_up(request, takes ? Fault::conflict : Fault::timed_out, takes ? "not granted in time" : "not given up yet");
     });
   }
-  Mine& mine = _files[key_of(request->file)].holders[request->holder];
+  Mine& mine = _files[request->place].holders[request->holder];
   mine.queue.push_back(request);
   if (mine.queue.size() == 1) run(request);
 }
@@ -333,11 +356,11 @@ void Locks::give_up(const RequestPtr& request, Fault fault, const char* why) {
   if (request->act == Request::Act::give || request->act == Request::Act::forget) return;
   request->over = true;
   if (request->act == Request::Act::record) return;
-  const auto file = _files.find(key_of(request->file));
+  const auto file = _files.find(request->place);
   if (file == _files.end()) return;
   if (file->second.waiting.erase(request) != 0) {
     ++request->step;
-    tidy(key_of(request->file));
+    tidy(request->place);
     check_stopped();
     return;
   }
@@ -352,7 +375,7 @@ void Locks::give_up(const RequestPtr& request, Fault fault, const char* why) {
 
 void Locks::run(const RequestPtr& request) {
   ++request->step;
-  Mine& mine = _files[key_of(request->file)].holders[request->holder];
+  Mine& mine = _files[request->place].holders[request->holder];
   if (request->act == Request::Act::take) {
     run_take(request, mine);
   } else {
@@ -379,7 +402,7 @@ void Locks::run_take(const RequestPtr& request, Mine& mine) {
   // behind it.
   const bool settle = request->written;
   _registers.change(
-      request->file,
+      request->place,
       [owner, pid = request->pid, range = request->range, target, raise = request->raise, ended = request->ended,
        settle](const Table& now) -> std::optional<Table> {
         Table next = now;
@@ -401,7 +424,7 @@ void Locks::run_take(const RequestPtr& request, Mine& mine) {
         }
         request->written = true;
         if (request->over) return run(request);
-        const Mine& holding = _files[key_of(request->file)].holders[request->holder];
+        const Mine& holding = _files[request->place].holders[request->holder];
         // Bytes this holder already had were nobody else's to write.
         if (holds_all(holding.held, request->range.first, request->range.last)) return taken(request);
         _fence.reach(outcome.value.value.fence(), _timing.call, _strand, step<Outcome<>>(request, [this, request](Outcome<> reached) {
@@ -419,7 +442,7 @@ void Locks::taken(const RequestPtr& request) {
 }
 
 void Locks::grant(const RequestPtr& request) {
-  Mine& mine = _files[key_of(request->file)].holders[request->holder];
+  Mine& mine = _files[request->place].holders[request->holder];
   mine.held = lay(mine.held, request->range.first, request->range.last, request->range.mode);
   mine.pid = request->pid;
   answer(request, Fault::none, "");
@@ -446,12 +469,12 @@ void Locks::conflicted(const RequestPtr& request, const Table& table) {
 }
 
 void Locks::give_back(const RequestPtr& request, bool wait_again) {
-  const Mine& mine = _files[key_of(request->file)].holders[request->holder];
+  const Mine& mine = _files[request->place].holders[request->holder];
   const Owner owner = owner_of(request->holder);
   const Ranges back = weaker(mine.held, request->range);
   request->changing = true;
   _registers.change(
-      request->file,
+      request->place,
       [owner, pid = mine.pid, back](const Table& now) -> std::optional<Table> {
         Table next = now;
         next.set(owner, pid, back);
@@ -467,7 +490,7 @@ void Locks::give_back(const RequestPtr& request, bool wait_again) {
           });
           return;
         }
-        _files[key_of(request->file)].holders[request->holder].held = back;
+        _files[request->place].holders[request->holder].held = back;
         request->written = false;
         if (request->over || !wait_again) return leave(request);
         park(request);
@@ -487,7 +510,7 @@ void Locks::run_give(const RequestPtr& request, Mine& mine) {
   if (gives_up_write(mine.held, target) && !request->raise) return publish(request);
   request->changing = true;
   _registers.change(
-      request->file,
+      request->place,
       [owner = owner_of(request->holder), pid = mine.pid, target, raise = request->raise](const Table& now) -> std::optional<Table> {
         Table next = now;
         if (raise) next.raise(*raise);
@@ -497,7 +520,7 @@ void Locks::run_give(const RequestPtr& request, Mine& mine) {
       _timing.call, _strand, step<Outcome<Stands<Table>>>(request, [this, request, target](Outcome<Stands<Table>> outcome) {
         request->changing = false;
         if (!outcome.ok()) return again(request);
-        Mine& holding = _files[key_of(request->file)].holders[request->holder];
+        Mine& holding = _files[request->place].holders[request->holder];
         if (!holding.lost) holding.held = target;
         answer(request, Fault::none, "");
         leave(request);
@@ -516,14 +539,16 @@ void Locks::run_record(const RequestPtr& request) {
     return;
   }
   _registers.change(
-      request->file,
-      [raise = *request->raise](const Table& now) -> std::optional<Table> {
+      request->place,
+      [raise = *request->raise, confirms = request->confirms](const Table& now) -> std::optional<Table> {
+        if (confirms && now.held(confirms->first) != confirms->second) return std::nullopt;
         Table next = now;
         next.raise(raise);
         return next;
       },
       _timing.call, _strand, step<Outcome<Stands<Table>>>(request, [this, request, retry](Outcome<Stands<Table>> outcome) {
         if (!outcome.ok()) return retry();
+        if (!outcome.value.changed) return answer(request, Fault::failed, "the lock was lost");
         answer(request, Fault::none, "");
       }));
 }
@@ -544,7 +569,7 @@ void Locks::again(const RequestPtr& request) {
 }
 
 void Locks::park(const RequestPtr& request) {
-  _files[key_of(request->file)].waiting.insert(request);
+  _files[request->place].waiting.insert(request);
   leave(request);
   // A holder that died changes nothing, so the wait is looked at again without a notice too.
   later(_timing.look, [this, request, at = request->step] {
@@ -553,7 +578,7 @@ void Locks::park(const RequestPtr& request) {
 }
 
 void Locks::unpark(const RequestPtr& request) {
-  File& file = _files[key_of(request->file)];
+  File& file = _files[request->place];
   if (file.waiting.erase(request) == 0) return;
   ++request->step;
   request->raise.reset();
@@ -562,8 +587,8 @@ void Locks::unpark(const RequestPtr& request) {
   if (mine.queue.size() == 1) run(request);
 }
 
-void Locks::changed(const meta::InodeRef& file) {
-  const auto found = _files.find(key_of(file));
+void Locks::changed(const Place& place) {
+  const auto found = _files.find(place);
   if (found == _files.end()) return;
   const std::set<RequestPtr> waiting = found->second.waiting;
   for (const RequestPtr& request : waiting) unpark(request);
@@ -571,8 +596,7 @@ void Locks::changed(const meta::InodeRef& file) {
 
 void Locks::leave(const RequestPtr& request) {
   ++request->step;
-  const FileKey key = key_of(request->file);
-  Mine& mine = _files[key].holders[request->holder];
+  Mine& mine = _files[request->place].holders[request->holder];
   std::erase(mine.queue, request);
   if (!mine.queue.empty()) {
     // On its own turn of the strand: a long queue must not run as one call within another.
@@ -581,12 +605,12 @@ void Locks::leave(const RequestPtr& request) {
     });
     return;
   }
-  tidy(key);
+  tidy(request->place);
   check_stopped();
 }
 
-void Locks::tidy(const FileKey& key) {
-  const auto file = _files.find(key);
+void Locks::tidy(const Place& place) {
+  const auto file = _files.find(place);
   if (file == _files.end()) return;
   std::erase_if(file->second.holders, [](const auto& entry) { return entry.second.held.empty() && entry.second.queue.empty() && !entry.second.lost; });
   if (file->second.holders.empty() && file->second.waiting.empty()) _files.erase(file);
@@ -658,13 +682,13 @@ void Locks::renew_later() {
 
 void Locks::settled() {
   for (const auto& standing : std::exchange(_standing, {})) {
-    const auto file = _files.find(standing->key);
+    const auto file = _files.find(standing->place);
     const bool gone = file != _files.end() && file->second.holders.count(standing->holder) != 0 && file->second.holders.at(standing->holder).lost;
     stood(standing, gone ? Fault::failed : Fault::none, "the lock was lost");
   }
   for (const RequestPtr& request : std::exchange(_awaiting_lease, {})) {
     // One given up while it waited has moved on, and may have left its queue.
-    const auto file = _files.find(key_of(request->file));
+    const auto file = _files.find(request->place);
     if (file == _files.end()) continue;
     const auto mine = file->second.holders.find(request->holder);
     if (mine != file->second.holders.end() && !mine->second.queue.empty() && mine->second.queue.front() == request && !request->changing) run(request);
@@ -674,7 +698,7 @@ void Locks::settled() {
 void Locks::lost() {
   _log.warn("this mount's lock lease was ended by another node; the locks it held are lost");
   _lease.reset();
-  for (auto& [key, file] : _files) {
+  for (auto& [place, file] : _files) {
     for (auto& [holder, mine] : file.holders) {
       if (mine.held.empty()) continue;
       mine.held.clear();

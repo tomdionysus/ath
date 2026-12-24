@@ -7,8 +7,9 @@
 
 #pragma once
 
-// One mount's locks (docs/operations.md P.1 to P.6, M.16; decision 73): what its processes hold of
-// each file, taken and given up in the cluster's lock registers, and the lease that keeps them.
+// One mount's locks (docs/operations.md P.1 to P.6, M.15, M.16; decisions 73, 76): what its processes
+// hold of each file, and of each name being made exclusively, taken and given up in the cluster's lock
+// registers, and the lease that keeps them.
 //
 // Taking a lock changes the file's table, then waits until this node's head covers the table's fence;
 // a wait that fails gives the lock back. Giving up a write lock publishes this node's head, then
@@ -73,7 +74,7 @@ struct Holder {
 
 // What a lock is asked for.
 struct Want {
-  meta::InodeRef file;
+  Place place;
   Holder holder;
   uint32_t pid = 0;
   Range range;
@@ -101,9 +102,9 @@ class Locks {
   void interrupt(Ticket ticket);
 
   // Gives up bytes `first` to `last` of what `holder` has. Success for bytes it does not hold.
-  void unlock(meta::InodeRef file, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done);
+  void unlock(Place place, Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer done);
   // The descriptor or process is gone: gives up everything it holds, and a lost holder is forgotten.
-  void forget(meta::InodeRef file, Holder holder, Deadline deadline, Executor executor, Answer done);
+  void forget(Place place, Holder holder, Deadline deadline, Executor executor, Answer done);
 
   // F_GETLK: a lock in the way of `want`, its pid 0 when another mount holds it; none when it would
   // be granted.
@@ -112,6 +113,13 @@ class Locks {
   // After an fsync: when this mount holds a write lock on `file`, publishes this node's head and raises
   // the file's fence to it (M.16).
   void record(meta::InodeRef file, Deadline deadline, Executor executor, Answer done);
+
+  // After a change made under a write lock (M.15): publishes this node's head and raises the fence to
+  // it, provided the cluster's table still has all that `holder` was granted at `place`. Success means
+  // whoever takes the lock next sees the change. Failed when the lock was lost, and timed_out when no
+  // majority answered in time: then another may have the lock and not see it. The holder keeps the
+  // lock, and asks nothing else at `place` meanwhile.
+  void confirm(Place place, Holder holder, Deadline deadline, Executor executor, Answer done);
 
   // Whether an operation on a descriptor of `holder` may go on (P.5): success at once when it holds no
   // lock or the lease is good; waits while the lease is in doubt, then timed_out; failed when the
@@ -124,7 +132,6 @@ class Locks {
 
  private:
   using Due = dannan::contract::TimePoint;
-  using FileKey = std::pair<meta::Ino, meta::Generation>;
 
   struct Request;
   using RequestPtr = std::shared_ptr<Request>;
@@ -159,8 +166,6 @@ class Locks {
     bool renewing = false;
   };
 
-  static FileKey key_of(const meta::InodeRef& file) { return {file.ino, file.generation}; }
-
   // Runs `task` on the strand, now or after a time, unless this has gone by then.
   void on_strand(std::function<void()> task);
   void later(std::chrono::milliseconds after, std::function<void()> task);
@@ -188,8 +193,8 @@ class Locks {
   void unpark(const RequestPtr& request);
   // Takes the request off its queue and starts the next.
   void leave(const RequestPtr& request);
-  void tidy(const FileKey& key);
-  void changed(const meta::InodeRef& file);
+  void tidy(const Place& place);
+  void changed(const Place& place);
 
   bool good() const;
   bool idle() const;
@@ -217,7 +222,7 @@ class Locks {
   const dannan::status::ScopedLogger _log;
 
   // All on the strand.
-  std::map<FileKey, File> _files;
+  std::map<Place, File> _files;
   std::map<LeaseId, Seen> _seen;
   std::optional<Lease> _lease;
   std::vector<RequestPtr> _awaiting_lease;

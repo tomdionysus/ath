@@ -12,6 +12,8 @@
 // - a write lock given up publishes the head first and raises the fence; a read lock publishes nothing;
 //   a lock is granted only once this node's head covers the fence, and given back when it does not;
 // - fsync under a write lock raises the fence, and under none does nothing;
+// - a name in a directory has a lock of its own, and a confirm raises its fence only while the cluster's
+//   table still has the lock, keeps the lock, and fails or times out otherwise (M.15, decision 76);
 // - a lease is renewed while a lock is held; one not renewed for the period and the margin is ended by
 //   a waiter, never sooner, and never while it moves; an ended one's locks do not refuse anyone;
 // - a holder whose lease is in doubt waits, goes on when it is renewed, and is lost when it ended;
@@ -39,6 +41,8 @@ using dagda::heads::HeadClock;
 using dannan::contract::Fault;
 
 const meta::InodeRef file{42, 7};
+// A name in the directory of that number.
+const Place entry{file, "entry"};
 constexpr uint64_t whole = last_byte;
 
 HeadClock clock_of(uint8_t author, uint64_t sequence) {
@@ -91,6 +95,21 @@ struct Mount {
   std::optional<Fault> unlock(uint64_t holder, uint64_t first = 0, uint64_t last = whole) {
     const auto got = std::make_shared<std::optional<Fault>>();
     locks.unlock(file, {Kind::record, holder}, first, last, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  std::optional<Fault> try_lock_at(const Place& place, uint64_t holder) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    Want asked = want(holder, Mode::write);
+    asked.place = place;
+    locks.try_lock(asked, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  // Of the lock on `entry`.
+  std::optional<Fault> confirm(uint64_t holder) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    locks.confirm(entry, {Kind::record, holder}, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
     world.drain();
     return *got;
   }
@@ -230,6 +249,94 @@ TEST_F(LocksTest, AnFsyncWhoseHeadNoMajorityTakesFails) {
   world.pass(6s);
   ASSERT_TRUE(first_answer);
   EXPECT_NE(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ANameIsLockedApartFromItsDirectoryAndFromOtherNames) {
+  EXPECT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  EXPECT_EQ(b.try_lock_at(entry, 1), Fault::conflict);
+  EXPECT_EQ(b.try_lock_at(file, 1), Fault::none);
+  EXPECT_EQ(b.try_lock_at({file, "other"}, 1), Fault::none);
+  EXPECT_EQ(b.try_lock_at({meta::InodeRef{43, 7}, "entry"}, 1), Fault::none);
+  EXPECT_EQ(b.try_lock_at({meta::InodeRef{42, 8}, "entry"}, 1), Fault::none);
+}
+
+TEST_F(LocksTest, AWaiterForANameSeesWhatItsLastHolderConfirmed) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  Want want = b.want(1, Mode::write);
+  want.place = entry;
+  b.locks.lock(want, world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  a.fence.advance(clock_of(1, 5));
+  EXPECT_EQ(a.confirm(1), Fault::none);
+  EXPECT_FALSE(first_answer) << "a confirm gave the lock up";
+  a.locks.forget(entry, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(second_answer));
+  world.drain();
+  ASSERT_EQ(second_answer, Fault::none);
+  EXPECT_FALSE(first_answer) << "granted before the head covered what was confirmed";
+  b.fence.advance(clock_of(1, 5));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, AConfirmRaisesTheFenceAndKeepsTheLock) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  EXPECT_EQ(a.confirm(1), Fault::none);
+  EXPECT_EQ(world.cluster.table(entry).fence(), clock_of(1, 5));
+  EXPECT_EQ(world.cluster.table(entry).owners().size(), 1u);
+}
+
+// The other mount has the lock and this one has not heard: only the table can say so.
+TEST_F(LocksTest, AConfirmOfALockAnotherHasTakenFailsAndRaisesNothing) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  a.registers.cut_off = true;
+  Want want = b.want(1, Mode::write);
+  want.place = entry;
+  b.locks.lock(want, world.io.get_executor(), b.into(first_answer));
+  world.pass(40s);
+  ASSERT_EQ(first_answer, Fault::none);
+  a.registers.cut_off = false;
+  a.fence.advance(clock_of(1, 5));
+  EXPECT_EQ(a.confirm(1), Fault::failed);
+  EXPECT_EQ(a.fence.publishes, 1) << "refused before the table was asked";
+  EXPECT_TRUE(world.cluster.table(entry).fence().empty());
+  // Once it has heard, it says so at once.
+  world.pass(5s);
+  EXPECT_EQ(a.confirm(1), Fault::failed);
+  EXPECT_EQ(a.fence.publishes, 1);
+}
+
+TEST_F(LocksTest, AConfirmOfALockNeverHeldFails) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  EXPECT_EQ(a.confirm(2), Fault::failed);
+  EXPECT_EQ(a.fence.publishes, 0);
+}
+
+TEST_F(LocksTest, AConfirmNoMajorityTakesTimesOutAtItsDeadline) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  a.fence.cut_off = true;
+  a.locks.confirm(entry, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(first_answer));
+  world.pass(4s);
+  EXPECT_FALSE(first_answer);
+  world.pass(2s);
+  EXPECT_EQ(first_answer, Fault::timed_out);
+  a.fence.cut_off = false;
+  a.registers.cut_off = true;
+  a.locks.confirm(entry, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(second_answer));
+  world.pass(6s);
+  EXPECT_EQ(second_answer, Fault::timed_out);
+}
+
+TEST_F(LocksTest, AConfirmWhoseAnswerWasLostIsAskedAgain) {
+  ASSERT_EQ(a.try_lock_at(entry, 1), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.registers.lose_answers = 1;
+  a.locks.confirm(entry, {Kind::record, 1}, 5s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  world.pass(3s);
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(world.cluster.table(entry).fence(), clock_of(1, 5));
 }
 
 TEST_F(LocksTest, ALeaseIsKeptWhileALockIsHeldAndEndedAfter) {

@@ -7,6 +7,7 @@
 
 #include "ath/lock/register_form.h"
 
+#include "ath/meta/rules.h"
 #include "dannan/net/codec.h"
 
 namespace ath::lock {
@@ -18,15 +19,17 @@ using dannan::net::Writer;
 
 constexpr uint8_t table_tag = 1;
 constexpr uint8_t lease_tag = 2;
+constexpr uint8_t entry_tag = 3;
 constexpr uint8_t lease_version = 1;
 
 }  // namespace
 
-data::Bytes table_name(const meta::InodeRef& file) {
+data::Bytes table_name(const Place& place) {
   Writer out;
-  out.u8(table_tag);
-  out.u64(file.ino);
-  out.u64(file.generation);
+  out.u8(place.name.empty() ? table_tag : entry_tag);
+  out.u64(place.inode.ino);
+  out.u64(place.inode.generation);
+  if (!place.name.empty()) out.string(place.name);
   return out.take();
 }
 
@@ -37,16 +40,21 @@ data::Bytes lease_name(const LeaseId& lease) {
   return out.take();
 }
 
-std::optional<meta::InodeRef> file_named(std::span<const uint8_t> name) {
+std::optional<Place> place_named(std::span<const uint8_t> name) {
   try {
     Reader in(name);
-    if (in.u8() != table_tag) return std::nullopt;
-    meta::InodeRef file;
-    file.ino = in.u64();
-    file.generation = in.u64();
+    const uint8_t tag = in.u8();
+    if (tag != table_tag && tag != entry_tag) return std::nullopt;
+    Place place;
+    place.inode.ino = in.u64();
+    place.inode.generation = in.u64();
+    if (tag == entry_tag) {
+      place.name = in.string(meta::name_max);
+      if (meta::check_name(place.name, meta::Limits{}) != meta::Error::none) return std::nullopt;
+    }
     in.finish();
-    if (file.generation == 0) return std::nullopt;
-    return file;
+    if (place.inode.generation == 0) return std::nullopt;
+    return place;
   } catch (const DecodeError&) {
     return std::nullopt;
   }

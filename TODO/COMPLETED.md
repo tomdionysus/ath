@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## Locks on names, and confirm (M.15, decision 76, 2026-12-24)
+
+Step b. A lock register is for a `lock::Place`: a file, or a name in a directory, with a stored name of its own.
+`Locks::confirm` publishes this node's head and raises the fence only while the cluster's table still has what the
+holder was granted, keeps the lock, and answers `failed` for a lost one. Nothing takes a name's lock yet: step c does.
+Green on mars, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 547 of 547 (9 more than the last gate).
+
+- The code was written before its tests ran, so each rule was broken once by a mutant: 9 of 9 caught.
+
 ## The locks' real registers and fence (M.16, decision 75, 2026-12-24)
 
 Step f. `AgreedLockRegisters` keeps the lock tables and the leases in a space of Dannan's agreement, and `HeadFence`

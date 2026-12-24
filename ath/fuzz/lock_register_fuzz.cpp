@@ -23,12 +23,13 @@ void same(const data::Bytes& again, std::span<const uint8_t> input) {
 }
 
 void read_and_check(std::span<const uint8_t> input) {
-  if (const auto file = lock::file_named(input)) same(lock::table_name(*file), input);
+  if (const auto place = lock::place_named(input)) same(lock::table_name(*place), input);
   if (const auto count = lock::decode_lease(input)) same(lock::encode_lease(*count), input);
 }
 
 const dannan::fuzz::Registration lock_register("lock_register", read_and_check, [] {
-  return std::vector<data::Bytes>{lock::table_name({7, 9}), lock::lease_name({1, 2, 3}), lock::encode_lease(12)};
+  return std::vector<data::Bytes>{lock::table_name(meta::InodeRef{7, 9}), lock::table_name({meta::InodeRef{7, 9}, "name"}), lock::lease_name({1, 2, 3}),
+                                  lock::encode_lease(12)};
 });
 
 }  // namespace

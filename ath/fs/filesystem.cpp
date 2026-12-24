@@ -927,7 +927,7 @@ void Filesystem::note_lost(meta::Ino ino, const LockKey& key) {
   drop_under(ino, ranges);
   clear_holder(ino, key);
   // The loss is kept here, by handle, so that the holder may lock again through another.
-  _locks.forget({ino, key.first}, key.second, aside, _strand, [](Outcome<>) {});
+  _locks.forget(meta::InodeRef{ino, key.first}, key.second, aside, _strand, [](Outcome<>) {});
 }
 
 void Filesystem::drop_under(meta::Ino ino, const lock::Ranges& ranges) {

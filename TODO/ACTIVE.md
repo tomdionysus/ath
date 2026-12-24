@@ -44,17 +44,12 @@ Next, in order:
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
      replica missed. LLMS.yaml says locks are local today: change it when they are not.
-     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress; the rule is written, no code yet.
+     Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): in progress; steps a and b are done,
+     c is next.
      a. Done: `docs/operations.md` M.15.
-     b. `ath/lock/`: what a register is for becomes a file or a name in a directory (a small value type that an
-        `InodeRef` converts to, in `ports.h`, `locks.*`, `register_form.*`, the adapter and the fakes), its stored name
-        with a tag of its own beside `table_name` and `lease_name`, and the fuzz smoke. `Locks` gains one operation,
-        confirm: publish this node's head, then raise the fence only if the holder still has its lock in the table,
-        else answer `failed`. `unlock` cannot serve: it answers success for a lost lock, and asked again it cannot tell
-        a lock lost from one it gave up already. Confirm asked again is the same as asked once.
-        The lock is taken with the blocking `lock`, interrupted at the deadline: nothing needs telling "held" from "no
-        majority", as both end in `EIO`. A name found taken once the lock is granted is `EEXIST`.
-        Order: lock, make, confirm, answer; then the lock is given up with nobody waiting (`forget`).
+     b. Done: `lock::Place` (a file, or a directory and a name) and `Locks::confirm` (COMPLETED.md).
+        For c: take with the blocking `lock`, interrupted at the deadline, which must reach the mount as
+        `timed_out`; a name found taken once granted is `EEXIST`; then lock, make, confirm, answer, `forget`.
      c. `fs::Filesystem`: `make` and `rename` take the lock when asked. `make` has no exclusive flag today, and
         `Mount::create` (`ath/mount/mount.cpp:472`) drops `O_EXCL` from the kernel's flags: carry it through.
      d. The mount option, off by default, in `mount::Options`, and LLMS.yaml.

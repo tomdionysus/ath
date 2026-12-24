@@ -13,13 +13,16 @@
 //     answers `failed`, and asking again settles it;
 //   - bytes that do not read back are refused, and never written over;
 //   - a lease that ended reads as none, and no node keeps anything of it;
-//   - a watcher hears of a file's table changed on another node, and of nothing else.
+//   - a watcher hears of a place's table changed on another node, and of nothing else;
+//   - a file and each name in a directory have a table each, and a register's name reads back as its
+//     place or as none.
 
 #include <gtest/gtest.h>
 
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "ath/adapters/agreed_lock_registers.h"
@@ -244,16 +247,15 @@ TEST_F(AgreedLockRegistersTest, ALeaseEndedInDoubtIsForgottenWhenTheEndIsAskedAg
 }
 
 TEST_F(AgreedLockRegistersTest, AWatcherHearsOfATableChangedElsewhere) {
-  std::vector<meta::InodeRef> heard;
-  const auto token = nodes.at(2)->locks.watch(world.io.get_executor(), [&](const meta::InodeRef& changed) { heard.push_back(changed); });
+  std::vector<lock::Place> heard;
+  const auto token = nodes.at(2)->locks.watch(world.io.get_executor(), [&](const lock::Place& changed) { heard.push_back(changed); });
   ASSERT_TRUE(change_lease(0, begin).ok());
   pass(1000);
   EXPECT_TRUE(heard.empty()) << "a lease was told as a file's table";
 
   ASSERT_TRUE(change(0, lock_it).ok());
   ASSERT_TRUE(world.run_until([&] { return !heard.empty(); }, many_steps)) << "the change was never heard of";
-  EXPECT_EQ(heard.front().ino, file.ino);
-  EXPECT_EQ(heard.front().generation, file.generation);
+  EXPECT_EQ(heard.front(), lock::Place(file));
 
   nodes.at(2)->locks.unwatch(token);
   pass(1000);
@@ -261,6 +263,42 @@ TEST_F(AgreedLockRegistersTest, AWatcherHearsOfATableChangedElsewhere) {
   ASSERT_TRUE(change(0, [](const Table&) { return std::optional<Table>(std::in_place); }).ok());
   pass(1000);
   EXPECT_TRUE(heard.empty()) << "told after unwatch";
+}
+
+TEST_F(AgreedLockRegistersTest, ANameHasATableOfItsOwnAndIsHeardOfElsewhere) {
+  const lock::Place entry{file, "entry"};
+  std::vector<lock::Place> heard;
+  nodes.at(2)->locks.watch(world.io.get_executor(), [&](const lock::Place& changed) { heard.push_back(changed); });
+  const auto made = ask<Stands<Table>>([&](auto executor, auto done) { nodes.at(0)->locks.change(entry, lock_it, deadline, executor, done); });
+  ASSERT_TRUE(made.ok()) << made.message;
+  ASSERT_TRUE(world.run_until([&] { return !heard.empty(); }, many_steps)) << "the change was never heard of";
+  EXPECT_EQ(heard.front(), entry);
+  const auto seen = ask<Table>([&](auto executor, auto done) { nodes.at(1)->locks.read(entry, deadline, executor, done); });
+  ASSERT_TRUE(seen.ok()) << seen.message;
+  EXPECT_EQ(seen.value, *lock_it(Table()));
+  const auto directory = read(1);
+  ASSERT_TRUE(directory.ok()) << directory.message;
+  EXPECT_EQ(directory.value, Table());
+}
+
+// M.15, M.16: a register's name names one place, and only what table_name makes is read as one.
+TEST(LockRegisterNames, EachPlaceReadsBackFromItsOwnNameAndNothingElseDoes) {
+  const std::vector<lock::Place> places{file, {file, "a"}, {file, "b"}, {file, std::string(meta::name_max, 'n')}, {meta::InodeRef{7, 10}, "a"}};
+  // Reading each back as itself also says that no two share a name.
+  for (const lock::Place& place : places) EXPECT_EQ(lock::place_named(lock::table_name(place)), place);
+  for (const std::string& bad : {std::string("."), std::string(".."), std::string("a/b"), std::string("a\0b", 3), std::string(meta::name_max + 1, 'n')}) {
+    EXPECT_FALSE(lock::place_named(lock::table_name({file, bad}))) << bad;
+  }
+  EXPECT_FALSE(lock::place_named(lock::table_name({meta::InodeRef{7, 0}, "a"})));
+  EXPECT_FALSE(lock::place_named(lock::lease_name(lease)));
+  data::Bytes longer = lock::table_name({file, "a"});
+  longer.push_back(0);
+  EXPECT_FALSE(lock::place_named(longer));
+  // The tag of a name in a directory, with an empty name.
+  data::Bytes empty = lock::table_name({file, "a"});
+  empty.pop_back();
+  empty.at(empty.size() - 1) = 0;
+  EXPECT_FALSE(lock::place_named(empty));
 }
 
 }  // namespace

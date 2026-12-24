@@ -82,14 +82,14 @@ dannan::contract::Done<dannan::agree::Outcome> reading(lock::Done<Outcome<typena
 
 }  // namespace
 
-void AgreedLockRegisters::change(const meta::InodeRef& file, TableEdit edit, lock::Deadline deadline, lock::Executor executor,
+void AgreedLockRegisters::change(const lock::Place& place, TableEdit edit, lock::Deadline deadline, lock::Executor executor,
                                  lock::Done<Outcome<Stands<lock::Table>>> done) {
-  _registers.change(lock::table_name(file), changing<TableForm>(std::move(edit)), deadline, std::move(executor),
+  _registers.change(lock::table_name(place), changing<TableForm>(std::move(edit)), deadline, std::move(executor),
                     [done = std::move(done)](const dannan::agree::Outcome& outcome) { done(changed<TableForm>(outcome)); });
 }
 
-void AgreedLockRegisters::read(const meta::InodeRef& file, lock::Deadline deadline, lock::Executor executor, lock::Done<Outcome<lock::Table>> done) {
-  _registers.read(lock::table_name(file), deadline, std::move(executor), reading<TableForm>(std::move(done)));
+void AgreedLockRegisters::read(const lock::Place& place, lock::Deadline deadline, lock::Executor executor, lock::Done<Outcome<lock::Table>> done) {
+  _registers.read(lock::table_name(place), deadline, std::move(executor), reading<TableForm>(std::move(done)));
 }
 
 void AgreedLockRegisters::change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline deadline, lock::Executor executor,
@@ -107,7 +107,7 @@ void AgreedLockRegisters::read_lease(const lock::LeaseId& lease, lock::Deadline 
   _registers.read(lock::lease_name(lease), deadline, std::move(executor), reading<LeaseForm>(std::move(done)));
 }
 
-uint64_t AgreedLockRegisters::watch(lock::Executor executor, std::function<void(const meta::InodeRef& file)> changed) {
+uint64_t AgreedLockRegisters::watch(lock::Executor executor, std::function<void(const lock::Place& place)> changed) {
   dannan::contract::Lock lock(_mutex);
   const uint64_t token = _next_token++;
   _watchers.emplace(token, Watcher{std::move(executor), std::move(changed)});
@@ -120,11 +120,11 @@ void AgreedLockRegisters::unwatch(uint64_t token) {
 }
 
 void AgreedLockRegisters::on_committed(const dannan::agree::Notice& notice) {
-  const auto file = lock::file_named(notice.name);
-  if (!file) return;
+  const auto place = lock::place_named(notice.name);
+  if (!place) return;
   dannan::contract::Lock lock(_mutex);
   for (const auto& [token, watcher] : _watchers) {
-    boost::asio::post(watcher.executor, [changed = watcher.changed, file = *file] { changed(file); });
+    boost::asio::post(watcher.executor, [changed = watcher.changed, place = *place] { changed(place); });
   }
 }
 

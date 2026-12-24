@@ -35,23 +35,23 @@ class AgreedLockRegisters final : public lock::Registers {
   // `registers`, those of the locks' own space, outlives this and every answer still to come.
   explicit AgreedLockRegisters(dannan::agree::Registers& registers) : _registers(registers) {}
 
-  void change(const meta::InodeRef& file, TableEdit edit, lock::Deadline deadline, lock::Executor executor,
+  void change(const lock::Place& place, TableEdit edit, lock::Deadline deadline, lock::Executor executor,
               lock::Done<lock::Outcome<lock::Stands<lock::Table>>> done) override;
-  void read(const meta::InodeRef& file, lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override;
+  void read(const lock::Place& place, lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override;
   void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline deadline, lock::Executor executor,
                     lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override;
   void read_lease(const lock::LeaseId& lease, lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::LeaseCount>> done) override;
 
-  uint64_t watch(lock::Executor executor, std::function<void(const meta::InodeRef& file)> changed) override DANNAN_EXCLUDES(_mutex);
+  uint64_t watch(lock::Executor executor, std::function<void(const lock::Place& place)> changed) override DANNAN_EXCLUDES(_mutex);
   void unwatch(uint64_t token) override DANNAN_EXCLUDES(_mutex);
 
-  // A notice of the space: tells the watchers when it is of a file's table.
+  // A notice of the space: tells the watchers when it is of a place's table.
   void on_committed(const dannan::agree::Notice& notice) DANNAN_EXCLUDES(_mutex);
 
  private:
   struct Watcher {
     lock::Executor executor;
-    std::function<void(const meta::InodeRef& file)> changed;
+    std::function<void(const lock::Place& place)> changed;
   };
 
   dannan::agree::Registers& _registers;

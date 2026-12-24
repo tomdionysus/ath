@@ -14,9 +14,13 @@
 // Every operation is asynchronous and thread-safe: it takes a deadline and answers `done` once, posted
 // to `executor`, never inline and never after the deadline by more than the posting.
 
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
 
 #include "ath/lock/table.h"
 #include "ath/meta/ports.h"
@@ -28,6 +32,24 @@ using dannan::contract::Deadline;
 using dannan::contract::Done;
 using dannan::contract::Executor;
 using dannan::contract::Outcome;
+
+// What a lock register is for: a file, for the locks programs take on it, or a name in a directory, for
+// the exclusive creates of it (M.15). Made from a file's InodeRef.
+struct Place {
+  // The file, or the directory the name is in, with its generation.
+  meta::InodeRef inode;
+  // Empty for the file's own locks.
+  std::string name;
+
+  Place() = default;
+  Place(meta::InodeRef file) : inode(file) {}  // NOLINT(google-explicit-constructor)
+  Place(meta::InodeRef directory, std::string entry) : inode(directory), name(std::move(entry)) {}
+
+  bool operator==(const Place&) const = default;
+  friend std::strong_ordering operator<=>(const Place& a, const Place& b) {
+    return std::tie(a.inode.ino, a.inode.generation, a.name) <=> std::tie(b.inode.ino, b.inode.generation, b.name);
+  }
+};
 
 // A lease's register: how many times it was begun or renewed. None is a lease that has ended, or that
 // never was.
@@ -54,18 +76,18 @@ class Registers {
 
   virtual ~Registers() = default;
 
-  // The lock table of `file`, named by its number and its generation, which is never 0 here. A file
-  // whose table was never written has an empty one.
-  virtual void change(const meta::InodeRef& file, TableEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<Table>>> done) = 0;
-  virtual void read(const meta::InodeRef& file, Deadline deadline, Executor executor, Done<Outcome<Table>> done) = 0;
+  // The lock table of `place`, whose generation is never 0 here. A place whose table was never written
+  // has an empty one.
+  virtual void change(const Place& place, TableEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<Table>>> done) = 0;
+  virtual void read(const Place& place, Deadline deadline, Executor executor, Done<Outcome<Table>> done) = 0;
 
   virtual void change_lease(const LeaseId& lease, LeaseEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<LeaseCount>>> done) = 0;
   virtual void read_lease(const LeaseId& lease, Deadline deadline, Executor executor, Done<Outcome<LeaseCount>> done) = 0;
 
-  // `changed` is posted to `executor` when the table of a file is heard to have changed, here or on
+  // `changed` is posted to `executor` when the table of a place is heard to have changed, here or on
   // another node. A hint: one may be lost, so whoever waits on it also reads. The token is what
   // unwatch takes; after unwatch nothing more is posted, though one already posted still runs.
-  virtual uint64_t watch(Executor executor, std::function<void(const meta::InodeRef& file)> changed) = 0;
+  virtual uint64_t watch(Executor executor, std::function<void(const Place& place)> changed) = 0;
   virtual void unwatch(uint64_t token) = 0;
 };
 
