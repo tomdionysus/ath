@@ -94,8 +94,6 @@ It merges to Ath's develop only after the upstream tag; nothing is packaged, rel
 pin; an integration fault goes to the upstream session and the coordinator at once.
 
 Who waits on what, in order:
-- Dagda's answer (asked 2026-12-24): whether a cluster founded on 0.9.0 may start on the v2 storage key, and whether the
-  v20 cut takes a store already under it (decision 79). It holds up no building, only a deploy.
 0. Dagda's DurableStore v2 is merged to Dagda develop (991539310, header `dagda/agree/durable_store.h`), not
    yet released: it reaches Ath with Dagda 0.9.0 on Dannan 0.15.0, then 0.10.0 on Dannan 0.16.0 (coordinator,
    2026-12-23). Decision 67 holds until 0.10.0.
@@ -820,6 +818,12 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       on the lock register's own majority there, and a guard test holds it
       (`TODO/2026-12-24-fence-majority-tests.md`).
 79. The store's key is derived from the version 2 cluster key, under Dagda's `storage_key_label_v2` (2026-12-24, Ath's
-    choice, subject to Dagda's answer). Dagda 0.9.0 takes the key from the root (`NodeOptions::key` and `derive_v1` are
+    choice; Dagda agrees). Dagda 0.9.0 takes the key from the root (`NodeOptions::key` and `derive_v1` are
     gone) and names the version 1 key, HKDF-SHA256, so that old data opens. Reason: Ath has no old data, and its
     cryptography is SHA-384 throughout. `node::storage_key` is the one place that says so; `store_options` carries no key.
+    - Dagda's answer: nothing in 0.9.0 depends on which key it is given, and every node of a cluster must be given the
+      same one. The v20 cut (0.10.0, not written yet) will take a store already under this key, as a named test there.
+    - Until that cut Dagda seals its ledgers and node-local heads under Dannan's HKDF-SHA256 bridge key, whatever the
+      root passes: Dagda's to move, not Ath's to choose.
+    - Dagda 0.9.0's develop logs a WARN at start that the store is under the SHA-256 master's key. On Ath it is wrong;
+      Dagda rewords it after keep-both.
