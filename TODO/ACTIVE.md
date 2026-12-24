@@ -87,6 +87,15 @@ Next, in order:
           each use; `..` of the client's root answered as that root, so that no answer proves an inode above it;
           `Begin` answered with the root's `Attr`. For the composition root: the key from `derive_key` under a label
           that names the volume, and a node with no cluster key serves no clients and says so at start.
+          The repeated write's form, chosen from the code (in hand): `merged::Range` gains `laid`, the stamp of the
+          change that laid its bytes, empty when that is `stamp`; `Ranges::fix` sets it from the append's stamp, and
+          `continues` compares it. A merge goes on by `stamp` alone and carries `laid` with the range it picks. It is a
+          field of the stored form. `Ranges::write_again(..., seen)` first finds the parts of the range whose standing
+          bytes, hole, tail or birth the client had seen, by `laid` where there is one, then lays each with `write`;
+          with none, nothing changes and it succeeds. Then `meta::Metadata::write` takes the clock, for the service.
+          To see red: the lost write over the first of two appends with another node's write over the second; a newer
+          write, punch and shrink left standing, whole and in part; one that landed laid once; the lost node's return
+          (M.7a); the stored form giving `laid` back.
         - Then, nothing of it written yet: the service, red first over the existing fakes
           (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
           plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
