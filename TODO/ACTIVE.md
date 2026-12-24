@@ -74,18 +74,21 @@ Next, in order:
   2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on `feature/dagda-0.9`,
      local, off `feature/athd-node`; this plan is current there. `CMakeLists.txt` names Dannan 0.15.0 and Dagda 0.8.6,
      the number Dagda's develop (bbad838c9) still carries; the pin becomes 0.9.0, in `.github/workflows/ci.yml` too,
-     before the merge, which waits for the tag. Nothing has been built yet: it waits in the queue for two cores
-     on any node (`claim-board wait --any`, in the background; never prefer a node). The sources are laid out on all
-     four in `/home/tom/ath/next`. Then, on the node claimed: `ssh root@<node> sh /home/tom/ath/next/next-build.sh` (the
-     original is `build/next-build.sh`) builds both upstreams into `next/prefix`, then Ath's `release` from `next/ath`,
-     and writes `build.log` and `build.exit`. rsync Ath's tree to `next/ath` there first if it changed (without `build`,
-     `.git`, `.basemind`).
-     The known breaks are mended ahead of the build, uncompiled and uncommitted, formatted and already on the nodes: the
-     null sinks, the root's `StandardSuite`, and the store's key (decision 79). `node::storage_key` is a stub that
-     returns nothing, on purpose: `NodeSettings.TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused` must be
-     seen red in that first build, and only then is it written (refuse a node without a key as a ConfigError, else
-     `StorageKey(node.key->derive(storage_key_label_v2, 32))`). Mend what else shows, get the suite green once, release
-     the cores, commit; then 7b's `PrefixClaim` adapter, its forced test red first.
+     before the merge, which waits for the tag. The first build started on jupiter at 18:05Z on
+     2026-12-24 (cores by `claim-board wait --any`; never prefer a node). The sources are laid out on all four in
+     `/home/tom/ath/next`; `ssh root@<node> nice -n 19 sh /home/tom/ath/next/next-build.sh` (the original is
+     `build/next-build.sh`) builds both upstreams into `next/prefix`, then Ath's `release` from `next/ath`, and writes
+     `build.log` and `build.exit`. rsync Ath's tree to `next/ath` there first if it changed (without `build`, `.git`,
+     `.basemind`).
+     The known breaks are mended, uncommitted until they build: the null sinks, the root's `StandardSuite`, and the
+     store's key (decision 79). Three stubs stand on purpose, their tests to be seen red in that first build, and only
+     then written:
+       - `node::storage_key` (`TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused`): refuse a node without a key
+         as a ConfigError, else `StorageKey(node.key->derive(storage_key_label_v2, 32))`;
+       - the claims' stored form, `ath/merged/claim_form.cpp` (`PrefixClaimForm.*`): version 1, then the prefix as u32,
+         refusing 0, past `prefix_max`, another version or any other length;
+       - 7b's `ath/adapters/agreed_prefix_claim` (`AgreedPrefixClaimTest.*`), in the form of decision 80.
+     Mend what else shows, get the suite green once, release the cores, commit the pin's mends and 7b apart.
      F goes first with C, before locks are served (the coordinator, 2026-12-24); its mend needs keep-both on Dagda's develop.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
@@ -828,3 +831,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       root passes: Dagda's to move, not Ath's to choose.
     - Dagda 0.9.0's develop logs a WARN at start that the store is under the SHA-256 master's key. On Ath it is wrong;
       Dagda rewords it after keep-both.
+80. 7b's form (2026-12-24, within decisions 48 and 64): two kinds of register in a space of the claims' own, not one
+    register listing every claim. One holds the highest prefix ever given; each (NodeId, index) has one, written once. A
+    claim reads its own; if it is empty it raises the highest to one above it and above the head's, then writes its own,
+    declining if another call for the same claim wrote first, whose prefix is then the answer. Reason: every value is
+    five bytes however many nodes come, and a claim cut short skips a number and never gives one twice. The space is
+    apart from the locks', so that collecting their registers never meets a claim, and claims can be served before locks.
+    The adapter blocks, as the port says: its round trips run on an executor of the root's whose thread never claims.
