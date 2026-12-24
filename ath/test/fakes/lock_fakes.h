@@ -10,13 +10,16 @@
 // Fakes of the lock ports (ath/lock/ports.h). LockCluster is the registers as the cluster's majority
 // holds them, tables in their stored form so that every change crosses it; RegistersFake is one node's
 // way to them, which a test may cut off, or make lose an answer after the change was made. FenceFake
-// is one node's head clock, moved by the test.
+// is one node's head clock, moved by the test. MountLocks is a mount's real lock::Locks over them, its
+// timers run by TasksFake.
 //
 // Single-threaded: a test drives them and its io_context from one thread. Every answer and every
 // notice is posted to the executor given, as the real ones are.
 
 #include <algorithm>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -25,7 +28,11 @@
 #include <utility>
 #include <vector>
 
+#include "ath/lock/locks.h"
 #include "ath/lock/ports.h"
+#include "ath/test/fakes/fs_fakes.h"
+#include "dannan/contract/time_source.h"
+#include "dannan/status/log.h"
 
 namespace ath::test {
 
@@ -207,6 +214,66 @@ class FenceFake final : public lock::Fence {
 
   dagda::heads::HeadClock _head;
   std::vector<Wait> _waits;
+};
+
+// The tasks waiting on a TimeFake, run as a test moves it on.
+class TasksFake {
+ public:
+  TasksFake(boost::asio::io_context& io, TimeFake& time) : _io(io), _time(time) {}
+
+  dannan::contract::Schedule schedule() {
+    return [this](std::chrono::milliseconds after, std::function<void()> task) { _tasks.emplace(_time.now() + after, std::move(task)); };
+  }
+  void drain() {
+    _io.restart();
+    _io.poll();
+  }
+  // Moves time on, running each task when it is due.
+  void pass(std::chrono::milliseconds by) {
+    const auto end = _time.now() + by;
+    drain();
+    while (!_tasks.empty() && _tasks.begin()->first <= end) {
+      const auto due = _tasks.begin()->first;
+      auto task = std::move(_tasks.begin()->second);
+      _tasks.erase(_tasks.begin());
+      if (due > _time.now()) _time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(due - _time.now()));
+      task();
+      drain();
+    }
+    if (end > _time.now()) _time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(end - _time.now()));
+  }
+
+ private:
+  boost::asio::io_context& _io;
+  TimeFake& _time;
+  std::multimap<dannan::contract::TimePoint, std::function<void()>> _tasks;
+};
+
+// One mount's real locks over the fakes above. `tag` tells its leases from another mount's.
+struct MountLocks {
+  MountLocks(LockCluster& in, TasksFake& tasks, const TimeFake& time, lock::Executor strand, uint8_t tag)
+      : cluster(in),
+        mount(tag),
+        registers(in),
+        locks(
+            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{},
+            dannan::status::ScopedLogger(dannan::status::null_sink(), "lock")) {}
+
+  lock::LeaseId lease_id(uint8_t number) const {
+    lock::LeaseId id{};
+    id[0] = mount;
+    id[1] = number;
+    return id;
+  }
+  // Another mount ends this one's lease, as a waiter does. This one learns of it when it next renews.
+  void end_lease() { cluster.put_lease(lease_id(drawn), std::nullopt); }
+
+  LockCluster& cluster;
+  const uint8_t mount;
+  RegistersFake registers;
+  FenceFake fence;
+  uint8_t drawn = 0;
+  lock::Locks locks;
 };
 
 }  // namespace ath::test

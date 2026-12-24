@@ -277,6 +277,10 @@ P.1 and P.5, and these additions.
     holder counts its period from before it asked for the renewal, so it always stops first.
   - A mount whose lease has run out does not know whether its locks stand. Every operation on a descriptor that
     holds one waits, by C.7, until the lease is renewed, and then goes on, or is found ended, and then gives `EIO`.
+  - What was written in a range under a write lock is never committed after that lock has gone. When the lock is
+    lost, or the file is closed and what it buffered cannot be committed, the bytes still buffered in the range are
+    dropped, and the next `fsync` or close of each descriptor open on the file gives `EIO`. Bytes outside the range
+    are kept. Appended bytes are dropped only when the lock reaches the end of the file.
   - What a holder committed on its own node and had neither released nor made durable by `fsync` when its lease ended
     reaches the others later, and merges as any change made on another side of a split does.
   - `flock` locks and record locks do not exclude each other, as on a local Linux filesystem. No order is promised

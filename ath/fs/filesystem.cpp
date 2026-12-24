@@ -17,6 +17,7 @@
 namespace ath::fs {
 
 using dannan::contract::Fault;
+using dannan::contract::Nothing;
 using dannan::contract::Outcome;
 using meta::Error;
 using meta::Reply;
@@ -50,6 +51,25 @@ Outcome<Reply<T>> carry(const Outcome<Reply<U>>& other) {
   return refused<T>(other.value.error);
 }
 
+Outcome<Reply<Nothing>> succeeded() { return Outcome<Reply<Nothing>>::success(Reply<Nothing>::success()); }
+
+template <typename T>
+bool went_well(const Outcome<Reply<T>>& out) {
+  return out.ok() && out.value.ok();
+}
+
+// Whether the cluster did not decide, so that the same call may be made again.
+bool undecided(const Outcome<Reply<Nothing>>& out) { return out.fault == Fault::unavailable || out.fault == Fault::timed_out; }
+
+Outcome<Reply<Nothing>> lock_lost() { return failed<Nothing>(Fault::failed, "a lock taken through the file was lost"); }
+
+bool writes(const lock::Ranges& ranges) {
+  return std::any_of(ranges.begin(), ranges.end(), [](const lock::Range& range) { return range.mode == lock::Mode::write; });
+}
+
+// For an answer nobody waits for.
+constexpr std::chrono::seconds aside{5};
+
 }  // namespace
 
 struct Filesystem::Round {
@@ -64,6 +84,22 @@ struct Filesystem::Round {
   meta::Caller writer;
   std::vector<Piece> pieces;
   size_t at = 0;
+  // Write locks that went while the round ran: it commits nothing more, and what it holds of these is
+  // dropped at its end.
+  lock::Ranges gone;
+};
+
+struct Filesystem::Take {
+  Handle handle = 0;
+  LockAsk ask;
+  bool waits = false;
+  Ticket ticket = 0;
+  Due due;
+  Executor executor;
+  Answer<Nothing> done;
+  // The wait in lock::Locks, once asked for.
+  std::optional<lock::Locks::Ticket> asked;
+  bool interrupted = false;
 };
 
 uint64_t Filesystem::Inode::appended() const noexcept {
@@ -79,6 +115,7 @@ Filesystem::Filesystem(Ports ports, const dannan::contract::TimeSource& time, Ex
       _hash(ports.hash),
       _cutter(ports.cutter),
       _pins(ports.pins),
+      _locks(ports.locks),
       _time(time),
       _strand(std::move(strand)),
       _session(session),
@@ -310,7 +347,7 @@ void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, 
                              return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
                            }
                            const Handle handle = _next_handle++;
-                           _open.emplace(handle, Open{ino.ino, generation, flags, caller});
+                           _open.emplace(handle, Open{ino.ino, generation, flags, caller, {}});
                            Inode& inode = _inodes[ino.ino];
                            if (inode.handles == 0 && !inode.busy && inode.buffered() == 0) inode.generation = generation;
                            inode.size_seen = size;
@@ -338,11 +375,14 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
   boost::asio::post(_strand, [this, handle, offset, length, due, executor = std::move(executor), done = std::move(done)]() mutable {
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
-    const meta::InodeRef ref{open->second.ino, open->second.generation};
+    const meta::InodeRef ref = open->second.ref();
     length = std::min(length, _limits.read_max);
     if (offset >= data::max_file_size) length = 0;
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
-    read_parts(ref, offset, length, {}, due, std::move(executor), std::move(done));
+    stand(handle, due, [this, ref, offset, length, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
+      if (!went_well(stands)) return answer(executor, std::move(done), carry<data::Bytes>(stands));
+      read_parts(ref, offset, length, {}, due, std::move(executor), std::move(done));
+    });
   });
 }
 
@@ -481,26 +521,35 @@ void Filesystem::write(Handle handle, uint64_t offset, data::Bytes bytes, Deadli
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.write) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
     if (bytes.size() > _limits.io_max) return answer(executor, std::move(done), refused<uint64_t>(Error::invalid));
-    if (!open->second.flags.append) return write_when_room(handle, offset, std::move(bytes), due, std::move(executor), std::move(done));
-    // D.4: the engine says where the end is when the bytes are committed. They must fit after the end
-    // last seen; when they do not, it may have come down since, so the file is looked at.
-    const Inode& inode = _inodes[open->second.ino];
-    const uint64_t end = std::max(inode.size_seen, inode.ranges_end()) + inode.appended();
-    if (end <= data::max_file_size && bytes.size() <= data::max_file_size - end)
-      return write_when_room(handle, std::nullopt, std::move(bytes), due, std::move(executor), std::move(done));
-    look_attr(meta::InodeRef{open->second.ino, open->second.generation}, due, _strand,
+    stand(
+        handle, due,
+        [this, handle, offset, bytes = std::move(bytes), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
+          if (!went_well(stands)) return answer(executor, std::move(done), carry<uint64_t>(stands));
+          const Open& file = _open.at(handle);
+          if (!file.flags.append) return write_when_room(handle, offset, std::move(bytes), due, std::move(executor), std::move(done));
+          // D.4: the engine says where the end is when the bytes are committed. They must fit after the end
+          // last seen; when they do not, it may have come down since, so the file is looked at.
+          const Inode& inode = _inodes[file.ino];
+          const uint64_t end = std::max(inode.size_seen, inode.ranges_end()) + inode.appended();
+          if (end <= data::max_file_size && bytes.size() <= data::max_file_size - end)
+            return write_when_room(handle, std::nullopt, std::move(bytes), due, std::move(executor), std::move(done));
+          look_attr(
+              file.ref(), due, _strand,
               [this, handle, bytes = std::move(bytes), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
                 if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(attr));
                 if (attr.value.value.size > data::max_file_size || bytes.size() > data::max_file_size - attr.value.value.size)
                   return answer(executor, std::move(done), refused<uint64_t>(Error::file_too_big));
                 write_when_room(handle, std::nullopt, std::move(bytes), due, std::move(executor), std::move(done));
               });
+        });
   });
 }
 
 void Filesystem::write_when_room(Handle handle, std::optional<uint64_t> offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done) {
   const auto open = _open.find(handle);
   if (open == _open.end()) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
+  // Lost while the write waited for room.
+  if (open->second.lost) return answer(executor, std::move(done), carry<uint64_t>(lock_lost()));
   if (offset && (*offset > data::max_file_size || bytes.size() > data::max_file_size - *offset))
     return answer(executor, std::move(done), refused<uint64_t>(Error::file_too_big));
   // A write at an offset may lie over bytes appended before it, whose place is known once committed.
@@ -539,8 +588,57 @@ void Filesystem::flush(Handle handle, Deadline deadline, Executor executor, Answ
   boost::asio::post(_strand, [this, handle, due, executor = std::move(executor), done = std::move(done)]() mutable {
     const auto open = _open.find(handle);
     if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
-    flush_inode(open->second.ino, due, [this, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
-      answer(executor, std::move(done), std::move(out));
+    const meta::InodeRef ref = open->second.ref();
+    auto finish = [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
+      answer(executor, std::move(done), told(handle, std::move(out)));
+    };
+    stand(handle, due, [this, handle, ref, due, finish = std::move(finish)](Outcome<Reply<Nothing>> stands) mutable {
+      if (!went_well(stands)) return finish(std::move(stands));
+      flush_inode(ref.ino, due, [this, handle, ref, due, finish = std::move(finish)](Outcome<Reply<Nothing>> flushed) mutable {
+        const auto inode = _inodes.find(ref.ino);
+        const bool locked =
+            inode != _inodes.end() && std::any_of(inode->second.locks.begin(), inode->second.locks.end(), [](const auto& held) { return writes(held.second); });
+        if (!went_well(flushed) || !locked) return finish(std::move(flushed));
+        const auto rest = left(due);
+        if (!rest) return finish(expired<Nothing>());
+        _locks.record(ref, *rest, _strand, [this, handle, due, finish = std::move(finish)](Outcome<> recorded) mutable {
+          if (!recorded.ok()) return finish(failed<Nothing>(recorded.fault, recorded.message));
+          // A lock lost meanwhile was not recorded.
+          stand(handle, due, std::move(finish));
+        });
+      });
+    });
+  });
+}
+
+void Filesystem::close(Handle handle, lock::Holder holder, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, holder, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
+    const meta::InodeRef ref = open->second.ref();
+    const LockKey key{ref.generation, holder};
+    auto finish = [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
+      answer(executor, std::move(done), told(handle, std::move(out)));
+    };
+    // Known first, since the holder is forgotten below: its other descriptors must still learn of a loss.
+    check_locks(ref.ino, {key}, due, [this, ref, key, due, finish = std::move(finish)](Outcome<Reply<Nothing>> known) mutable {
+      if (!went_well(known)) return finish(std::move(known));
+      flush_inode(ref.ino, due, [this, ref, key, due, finish = std::move(finish)](Outcome<Reply<Nothing>> flushed) mutable {
+        const auto inode = _inodes.find(ref.ino);
+        if (undecided(flushed) || inode == _inodes.end()) return finish(std::move(flushed));
+        const auto held = inode->second.locks.find(key);
+        if (held == inode->second.locks.end()) return finish(std::move(flushed));
+        if (!went_well(flushed)) drop_under(ref.ino, lock::Ranges(held->second));
+        _locks.forget(ref, key.second, left(due).value_or(Deadline{1}), _strand,
+                      [this, ref, key, flushed = std::move(flushed), finish = std::move(finish)](Outcome<> gone) mutable {
+                        // Past its deadline it is still given up, as soon as it can be.
+                        clear_holder(ref.ino, key);
+                        if (!went_well(flushed) || gone.ok()) return finish(std::move(flushed));
+                        finish(failed<Nothing>(gone.fault, gone.message));
+                      });
+      });
     });
   });
 }
@@ -550,10 +648,22 @@ void Filesystem::release(Handle handle, Deadline deadline, Executor executor, An
   boost::asio::post(_strand, [this, handle, due, executor = std::move(executor), done = std::move(done)]() mutable {
     const auto open = _open.find(handle);
     if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
-    const meta::Ino ino = open->second.ino;
+    const meta::InodeRef ref = open->second.ref();
+    const meta::Ino ino = ref.ino;
+    const std::set<lock::Holder> holders = std::move(open->second.holders);
     _open.erase(open);
     --_inodes[ino].handles;
-    flush_inode(ino, due, [this, ino, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+    flush_inode(ino, due, [this, ino, ref, holders, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+      for (const lock::Holder& holder : holders) {
+        const LockKey key{ref.generation, holder};
+        const auto inode = _inodes.find(ino);
+        if (inode == _inodes.end()) break;
+        const auto held = inode->second.locks.find(key);
+        if (held == inode->second.locks.end()) continue;
+        if (!went_well(flushed)) drop_under(ino, lock::Ranges(held->second));
+        clear_holder(ino, key);
+        _locks.forget(ref, holder, aside, _strand, [](Outcome<>) {});
+      }
       const auto rest = left(due);
       if (!rest) {
         forget_if_idle(ino);
@@ -575,6 +685,8 @@ void Filesystem::stop(Deadline deadline, Executor executor, Answer<Nothing> done
   boost::asio::post(_strand, [this, due, executor = std::move(executor), done = std::move(done)]() mutable {
     if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
     _stopped = true;
+    const auto takes = _takes;
+    for (const auto& [ticket, take] : takes) interrupt_take(take);
     flush_all(due, [this, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
       if (!flushed.ok() || !flushed.value.ok())
         _log.warn("stop: buffered writes were not all committed: " + flushed.message + meta::error_name(flushed.value.error));
@@ -591,12 +703,299 @@ void Filesystem::stop(Deadline deadline, Executor executor, Answer<Nothing> done
   });
 }
 
+// Locks.
+
+void Filesystem::set_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  auto take = std::make_shared<Take>();
+  take->handle = handle;
+  take->ask = ask;
+  take->due = due_in(deadline);
+  take->executor = std::move(executor);
+  take->done = std::move(done);
+  boost::asio::post(_strand, [this, take] { take_lock(take); });
+}
+
+Filesystem::Ticket Filesystem::wait_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  auto take = std::make_shared<Take>();
+  take->handle = handle;
+  take->ask = ask;
+  take->waits = true;
+  take->ticket = _next_ticket.fetch_add(1);
+  take->due = due_in(deadline);
+  take->executor = std::move(executor);
+  take->done = std::move(done);
+  boost::asio::post(_strand, [this, take] {
+    if (_stopped) return end_take(take, stopped<Nothing>());
+    _takes.emplace(take->ticket, take);
+    take_lock(take);
+  });
+  return take->ticket;
+}
+
+void Filesystem::interrupt_lock(Ticket ticket) {
+  boost::asio::post(_strand, [this, ticket] {
+    const auto found = _takes.find(ticket);
+    if (found != _takes.end()) interrupt_take(TakePtr(found->second));
+  });
+}
+
+void Filesystem::interrupt_take(const TakePtr& take) {
+  take->interrupted = true;
+  if (take->asked) _locks.interrupt(*take->asked);
+}
+
+void Filesystem::end_take(const TakePtr& take, Outcome<Reply<Nothing>> out) {
+  _takes.erase(take->ticket);
+  answer(take->executor, std::move(take->done), std::move(out));
+}
+
+void Filesystem::take_lock(const TakePtr& take) {
+  const auto open = _open.find(take->handle);
+  if (open == _open.end()) return end_take(take, refused<Nothing>(Error::bad_handle));
+  const bool record = take->ask.holder.kind == lock::Kind::record;
+  const bool allowed = take->ask.range.mode == lock::Mode::write ? open->second.flags.write : open->second.flags.read;
+  if (record && !allowed) return end_take(take, refused<Nothing>(Error::bad_handle));
+  const meta::InodeRef ref = open->second.ref();
+  const LockKey key{ref.generation, take->ask.holder};
+  stand(take->handle, take->due, [this, take, ref, key](Outcome<Reply<Nothing>> stands) {
+    if (!went_well(stands)) return end_take(take, std::move(stands));
+    // A loss through another handle is that handle's: this one takes its lock afresh.
+    check_locks(ref.ino, {key}, take->due, [this, take, ref, key](Outcome<Reply<Nothing>> known) {
+      if (!went_well(known)) return end_take(take, std::move(known));
+      const lock::Range& range = take->ask.range;
+      const Inode& inode = _inodes[ref.ino];
+      const auto held = inode.locks.find(key);
+      if (held == inode.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, range.first, range.last, range.mode))) return ask_lock(take);
+      flush_inode(ref.ino, take->due, [this, take](Outcome<Reply<Nothing>> flushed) {
+        if (!went_well(flushed)) return end_take(take, std::move(flushed));
+        ask_lock(take);
+      });
+    });
+  });
+}
+
+void Filesystem::ask_lock(const TakePtr& take) {
+  const auto open = _open.find(take->handle);
+  if (open == _open.end()) return end_take(take, refused<Nothing>(Error::bad_handle));
+  if (open->second.lost) return end_take(take, lock_lost());
+  if (take->interrupted) return end_take(take, failed<Nothing>(Fault::cancelled, "interrupted"));
+  const meta::InodeRef ref = open->second.ref();
+  const lock::Want want{ref, take->ask.holder, take->ask.pid, take->ask.range};
+  auto granted = [this, take, ref](Outcome<> out) {
+    if (!out.ok()) return end_take(take, failed<Nothing>(out.fault, out.message));
+    const lock::Holder& holder = take->ask.holder;
+    const auto still = _open.find(take->handle);
+    if (still == _open.end()) {
+      // Let go while the lock was waited for: nothing is left to hold it by.
+      _locks.forget(ref, holder, aside, _strand, [](Outcome<>) {});
+      return end_take(take, refused<Nothing>(Error::bad_handle));
+    }
+    lock::Ranges& held = _inodes[ref.ino].locks[{ref.generation, holder}];
+    held = lock::lay(held, take->ask.range.first, take->ask.range.last, take->ask.range.mode);
+    still->second.holders.insert(holder);
+    end_take(take, succeeded());
+  };
+  if (take->waits) {
+    take->asked = _locks.lock(want, _strand, std::move(granted));
+    return;
+  }
+  const auto rest = left(take->due);
+  if (!rest) return end_take(take, expired<Nothing>());
+  _locks.try_lock(want, *rest, _strand, std::move(granted));
+}
+
+void Filesystem::drop_lock(Handle handle, lock::Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, holder, first, last, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    auto finish = [this, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
+      answer(executor, std::move(done), std::move(out));
+    };
+    stand(handle, due, [this, handle, holder, first, last, due, finish = std::move(finish)](Outcome<Reply<Nothing>> stands) mutable {
+      if (!went_well(stands)) return finish(std::move(stands));
+      const meta::InodeRef ref = _open.at(handle).ref();
+      const LockKey key{ref.generation, holder};
+      auto give = [this, handle, ref, key, first, last, due, finish = std::move(finish)](Outcome<Reply<Nothing>> flushed) mutable {
+        if (!went_well(flushed)) return finish(std::move(flushed));
+        const auto open = _open.find(handle);
+        if (open != _open.end() && open->second.lost) return finish(lock_lost());
+        const auto rest = left(due);
+        if (!rest) return finish(expired<Nothing>());
+        _locks.unlock(ref, key.second, first, last, *rest, _strand, [this, ref, key, first, last, finish = std::move(finish)](Outcome<> out) mutable {
+          // Past its deadline it is still given up, as soon as it can be.
+          const auto inode = _inodes.find(ref.ino);
+          if (inode != _inodes.end()) {
+            const auto held = inode->second.locks.find(key);
+            if (held != inode->second.locks.end()) {
+              held->second = lock::lay(held->second, first, last, std::nullopt);
+              if (held->second.empty()) clear_holder(ref.ino, key);
+            }
+          }
+          finish(out.ok() ? succeeded() : failed<Nothing>(out.fault, out.message));
+        });
+      };
+      const Inode& inode = _inodes[ref.ino];
+      const auto held = inode.locks.find(key);
+      if (held == inode.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, first, last, std::nullopt))) return give(succeeded());
+      flush_inode(ref.ino, due, std::move(give));
+    });
+  });
+}
+
+void Filesystem::test_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<std::optional<lock::Table::Conflict>> done) {
+  using Found = std::optional<lock::Table::Conflict>;
+  if (_stopped) return answer(executor, std::move(done), stopped<Found>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, ask, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    stand(handle, due, [this, handle, ask, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
+      if (!went_well(stands)) return answer(executor, std::move(done), carry<Found>(stands));
+      const auto rest = left(due);
+      if (!rest) return answer(executor, std::move(done), expired<Found>());
+      _locks.test({_open.at(handle).ref(), ask.holder, ask.pid, ask.range}, *rest, _strand,
+                  [this, executor = std::move(executor), done = std::move(done)](Outcome<Found> found) mutable {
+                    if (!found.ok()) return answer(executor, std::move(done), failed<Found>(found.fault, found.message));
+                    answer(executor, std::move(done), Outcome<Reply<Found>>::success(Reply<Found>::success(std::move(found.value))));
+                  });
+    });
+  });
+}
+
+void Filesystem::stands(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<Nothing>());
+  boost::asio::post(_strand, [this, handle, due = due_in(deadline), executor = std::move(executor), done = std::move(done)]() mutable {
+    stand(handle, due, [this, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
+      answer(executor, std::move(done), std::move(out));
+    });
+  });
+}
+
+void Filesystem::stand(Handle handle, Due due, Ready ready) {
+  const auto open = _open.find(handle);
+  if (open == _open.end()) return ready(refused<Nothing>(Error::bad_handle));
+  if (open->second.lost) return ready(lock_lost());
+  if (open->second.holders.empty()) return ready(succeeded());
+  std::vector<LockKey> keys;
+  for (const lock::Holder& holder : open->second.holders) keys.emplace_back(open->second.generation, holder);
+  check_locks(open->second.ino, keys, due, [this, handle, ready = std::move(ready)](Outcome<Reply<Nothing>> known) {
+    if (!went_well(known)) return ready(std::move(known));
+    const auto now = _open.find(handle);
+    if (now == _open.end()) return ready(refused<Nothing>(Error::bad_handle));
+    ready(now->second.lost ? lock_lost() : succeeded());
+  });
+}
+
+void Filesystem::check_locks(meta::Ino ino, const std::vector<LockKey>& keys, Due due, Ready ready) {
+  const auto inode = _inodes.find(ino);
+  std::vector<LockKey> held;
+  if (inode != _inodes.end()) {
+    std::copy_if(keys.begin(), keys.end(), std::back_inserter(held), [&](const LockKey& key) { return inode->second.locks.count(key) != 0; });
+  }
+  if (held.empty()) return ready(succeeded());
+  struct Gather {
+    size_t pending = 0;
+    bool in_doubt = false;
+    Ready ready;
+  };
+  auto gather = std::make_shared<Gather>();
+  gather->pending = held.size();
+  gather->ready = std::move(ready);
+  for (const LockKey& key : held) {
+    _locks.stands({ino, key.first}, key.second, left(due).value_or(Deadline{1}), _strand, [this, ino, key, gather](Outcome<> out) {
+      if (out.fault == Fault::failed) {
+        note_lost(ino, key);
+      } else if (!out.ok()) {
+        gather->in_doubt = true;
+      }
+      if (--gather->pending != 0) return;
+      gather->ready(gather->in_doubt ? failed<Nothing>(Fault::unavailable, "it is not known whether the file's locks stand") : succeeded());
+    });
+  }
+}
+
+void Filesystem::note_lost(meta::Ino ino, const LockKey& key) {
+  const auto inode = _inodes.find(ino);
+  if (inode == _inodes.end()) return;
+  const auto held = inode->second.locks.find(key);
+  // Noted already, by another that asked.
+  if (held == inode->second.locks.end()) return;
+  const lock::Ranges ranges = held->second;
+  _log.warn("a lock on inode " + std::to_string(ino) + " was lost; its descriptors fail until they are closed");
+  for (auto& [handle, open] : _open) {
+    if (open.ino == ino && open.generation == key.first && open.holders.count(key.second) != 0) open.lost = true;
+  }
+  drop_under(ino, ranges);
+  clear_holder(ino, key);
+  // The loss is kept here, by handle, so that the holder may lock again through another.
+  _locks.forget({ino, key.first}, key.second, aside, _strand, [](Outcome<>) {});
+}
+
+void Filesystem::drop_under(meta::Ino ino, const lock::Ranges& ranges) {
+  const auto it = _inodes.find(ino);
+  if (it == _inodes.end()) return;
+  Inode& inode = it->second;
+  const uint64_t before = inode.buffered();
+  for (const lock::Range& range : ranges) {
+    if (range.mode != lock::Mode::write) continue;
+    inode.dirty.drop(range.first, range.last - range.first + 1);
+    if (inode.current) inode.current->gone.push_back(range);
+    // Appended bytes go at the file's end, which only a lock without an end is sure to cover.
+    if (range.last != lock::last_byte) continue;
+    inode.tail.clear();
+    if (inode.busy) continue;
+    inode.appends.clear();
+    inode.in_doubt = false;
+  }
+  if (inode.buffered() == before) return;
+  _dirty -= before - inode.buffered();
+  tell_dropped(ino);
+}
+
+void Filesystem::tell_dropped(meta::Ino ino) {
+  _log.warn("bytes written to inode " + std::to_string(ino) + " under a lock that has gone were dropped");
+  for (auto& [handle, open] : _open) {
+    if (open.ino == ino) open.dropped = true;
+  }
+}
+
+void Filesystem::clear_holder(meta::Ino ino, const LockKey& key) {
+  const auto inode = _inodes.find(ino);
+  if (inode != _inodes.end()) inode->second.locks.erase(key);
+  for (auto& [handle, open] : _open) {
+    if (open.ino == ino && open.generation == key.first) open.holders.erase(key.second);
+  }
+}
+
+Outcome<Reply<Nothing>> Filesystem::told(Handle handle, Outcome<Reply<Nothing>> out) {
+  const auto open = _open.find(handle);
+  if (open == _open.end() || undecided(out)) return out;
+  // A failure of its own tells it too.
+  const bool dropped = std::exchange(open->second.dropped, false);
+  if (!went_well(out)) return out;
+  if (open->second.lost) return lock_lost();
+  if (dropped) return failed<Nothing>(Fault::failed, "bytes written to the file were dropped with a lock");
+  return out;
+}
+
 // Flushing, on the strand.
 
 void Filesystem::flush_inode(meta::Ino ino, Due due, Answer<Nothing> done) {
   const auto it = _inodes.find(ino);
-  const auto succeeded = Outcome<Reply<Nothing>>::success(Reply<Nothing>::success());
-  if (it == _inodes.end() || (!it->second.busy && it->second.buffered() == 0)) return answer(_strand, std::move(done), succeeded);
+  if (it == _inodes.end() || (!it->second.busy && it->second.buffered() == 0)) return answer(_strand, std::move(done), succeeded());
+  std::vector<LockKey> keys;
+  for (const auto& [key, ranges] : it->second.locks) {
+    if (writes(ranges)) keys.push_back(key);
+  }
+  if (keys.empty()) return join_round(ino, due, std::move(done));
+  check_locks(ino, keys, due, [this, ino, due, done = std::move(done)](Outcome<Reply<Nothing>> known) mutable {
+    if (!went_well(known)) return done(std::move(known));
+    join_round(ino, due, std::move(done));
+  });
+}
+
+void Filesystem::join_round(meta::Ino ino, Due due, Answer<Nothing> done) {
+  const auto it = _inodes.find(ino);
+  if (it == _inodes.end() || (!it->second.busy && it->second.buffered() == 0)) return answer(_strand, std::move(done), succeeded());
   Inode& inode = it->second;
   if (!inode.busy) {
     inode.round.emplace_back(due, std::move(done));
@@ -663,7 +1062,7 @@ void Filesystem::start_round(meta::Ino ino) {
 void Filesystem::step_round(const std::shared_ptr<Round>& round) {
   const Inode& inode = _inodes[round->ino];
   const bool ranges_done = round->at == round->pieces.size();
-  if (ranges_done && inode.appends.empty()) return end_round(round, Outcome<Reply<Nothing>>::success(Reply<Nothing>::success()));
+  if (ranges_done && inode.appends.empty()) return end_round(round, succeeded());
   const auto rest = left(round->due);
   if (!rest) return end_round(round, expired<Nothing>());
   const data::Bytes& bytes = ranges_done ? inode.appends.front().bytes : round->pieces[round->at].bytes;
@@ -677,6 +1076,10 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
     const data::Bytes to_hold_object = ref.object;
     _pins.stage(_session, to_hold_object, *to_stage, _strand, [this, round, ref = std::move(ref)](Outcome<Nothing> staged) mutable {
       if (!staged.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(staged.fault, "staging a piece: " + staged.message));
+      if (!round->gone.empty()) {
+        unstage(round, ref.object);
+        return end_round(round, lock_lost());
+      }
       if (round->at == round->pieces.size()) return commit_append(round, std::move(ref));
       commit_range(round, std::move(ref));
     });
@@ -753,7 +1156,16 @@ void Filesystem::end_round(const std::shared_ptr<Round>& round, Outcome<Reply<No
     inode.tail.clear();
     inode.in_doubt = false;
   } else {
-    // What was not committed goes back beneath what was written since.
+    // What was written under a lock that went meanwhile goes with it. The appends in pieces were all
+    // there before it went.
+    for (const lock::Range& range : round->gone) {
+      inode.flushing.drop(range.first, range.last - range.first + 1);
+      if (range.last != lock::last_byte) continue;
+      inode.appends.clear();
+      inode.in_doubt = false;
+    }
+    if (inode.buffered() != before) tell_dropped(round->ino);
+    // What else was not committed goes back beneath what was written since.
     inode.dirty.restore(inode.flushing.take());
   }
   _dirty = _dirty + inode.buffered() - before;
@@ -774,7 +1186,8 @@ void Filesystem::forget_if_idle(meta::Ino ino) {
   const auto it = _inodes.find(ino);
   if (it == _inodes.end()) return;
   const Inode& inode = it->second;
-  if (inode.handles == 0 && !inode.busy && inode.buffered() == 0 && inode.next.empty()) _inodes.erase(it);
+  // The last release still has to give up the locks.
+  if (inode.handles == 0 && !inode.busy && inode.buffered() == 0 && inode.next.empty() && inode.locks.empty()) _inodes.erase(it);
 }
 
 void Filesystem::flush_all(Due due, Answer<Nothing> done) {

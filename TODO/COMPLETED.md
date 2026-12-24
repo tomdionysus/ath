@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## The filesystem over a mount's locks (M.16, 2026-12-24)
+
+Decision 74, step d. `fs::Filesystem` takes, waits for and gives up locks through `lock::Locks`; an unlock or a
+downgrade commits the file first, `fsync` raises the fence, `close` is apart from `flush`, and what was written under a
+lock that has gone is dropped and reported, never committed. The mount does not call it yet: locks are still local to a
+node. Green on saturn, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release` 506 of 506 (17 more than the last gate).
+
+- The first run was red on one test, for a fault in the code: the last release of a file let its inode go, with the
+  record of its locks, before they were given up, so other mounts would have stayed locked out.
+- The code was written before its tests, so each rule was broken once by a mutant. Of 22, 21 were caught, two of them
+  on a second try, as they had not built. The other took out a check before a piece is stored that the one before its
+  commit makes needless; the needless check was removed.
+
 ## A mount's locks and its lease (M.16, 2026-12-24)
 
 Decisions 61 and 73, steps a to c. `ath/lock/`: a file's lock table and its bytes, the register and fence ports with

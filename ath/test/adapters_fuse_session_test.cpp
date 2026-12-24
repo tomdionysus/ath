@@ -44,6 +44,7 @@
 #include "ath/mount/mount_table.h"
 #include "ath/test/fakes/data_fakes.h"
 #include "ath/test/fakes/fs_fakes.h"
+#include "ath/test/fakes/lock_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
 #include "ath/test/fakes/mount_fakes.h"
 
@@ -70,7 +71,7 @@ class FuseSessionTest : public ::testing::Test {
         cutter(1024),
         work(boost::asio::make_work_guard(io)),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, fs::Limits{},
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, strand, session, fs::Limits{},
                    dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")),
         mount(
             filesystem, strand, reach.port(), [] { return capacity_bytes; }, mount::Options{},
@@ -130,6 +131,9 @@ class FuseSessionTest : public ::testing::Test {
   ReachFake reach;
   boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work;
   dannan::contract::Executor strand;
+  LockCluster cluster;
+  TasksFake tasks{io, time};
+  MountLocks held{cluster, tasks, time, strand, 1};
   fs::Filesystem filesystem;
   mount::Mount mount;
   std::filesystem::path path;

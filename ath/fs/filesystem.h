@@ -31,6 +31,14 @@
 // The bound (decision 15): the session buffers at most Limits::dirty_bytes. A write that would pass
 // it flushes every buffered file first, and waits for that within its deadline.
 //
+// Locks (docs/operations.md P.1 to P.6, M.16; decision 73) are lock::Locks's; what is here ties them to
+// the file's bytes. No byte written in a range under a write lock is committed once that lock has gone:
+// giving one up flushes the file first, and what is still buffered in its range when the lease is found
+// ended, or when the file is let go and cannot be flushed, is dropped, since the next holder may have
+// written there. Every descriptor open on the file is then told once, by its next flush. While the lease
+// is in doubt nothing written under it is committed, and an operation on a descriptor holding a lock
+// answers unavailable at its deadline, having changed nothing, so that the mount may wait (C.7).
+//
 // Deadlines: an operation's deadline runs from its call, on the injected TimeSource; each port call
 // is given what is left of it, so the answer comes by the deadline without a timer of Filesystem's
 // own. An answer is posted to the executor the caller passed, never made inline.
@@ -38,7 +46,7 @@
 // Thread safety: every member may be called from any thread. All state lives on the strand given,
 // which serialises it; no lock is held. stop() flushes every file, ends the session's holds and
 // refuses later calls; the owner destroys a Filesystem only after stop() has answered and the
-// strand's executor has stopped running.
+// strand's executor has stopped running, and stops the locks after it, so that they cover the flush.
 
 #include <algorithm>
 #include <atomic>
@@ -48,13 +56,16 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ath/data/extent_map.h"
 #include "ath/data/ports.h"
 #include "ath/fs/ports.h"
 #include "ath/fs/write_buffer.h"
+#include "ath/lock/locks.h"
 #include "ath/meta/ports.h"
 #include "dannan/contract/completion.h"
 #include "dannan/contract/time_source.h"
@@ -71,6 +82,15 @@ struct Ports {
   const data::Hash& hash;
   const Cutter& cutter;
   StagePins& pins;
+  // This mount's alone: every lock it holds is taken through this Filesystem.
+  lock::Locks& locks;
+};
+
+// A lock asked for through an open file.
+struct LockAsk {
+  lock::Holder holder;
+  uint32_t pid = 0;
+  lock::Range range;
 };
 
 struct Limits {
@@ -144,12 +164,38 @@ class Filesystem {
   // Buffers `bytes` (at most io_max) at `offset`, or with append to go at the end the file has when they
   // are committed (D.4, M.7b); answers the bytes taken. bad_handle unless open for writing; file_too_big past the largest size.
   void write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done);
-  // Commits what the file has buffered (close's flush, fsync, fdatasync: D.11, D.12).
+  // Commits what the file has buffered (fsync, fdatasync: D.11, D.12), and under a write lock of this
+  // mount records how far that goes, for the next holder (M.16).
   void flush(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
-  // Flushes, then lets the file go; the hold goes even when the flush fails, which then answers.
+  // One close of the file by `holder`, a process: flushes, then gives up its record locks on the file
+  // (P.2), a flush refused or failed notwithstanding. One the cluster did not decide (unavailable,
+  // timed_out) leaves the locks, to be asked again.
+  void close(Handle handle, lock::Holder holder, Deadline deadline, Executor executor, Answer<Nothing> done);
+  // Flushes, then lets the file go; the hold, and the locks taken through the handle and not given up,
+  // go even when the flush fails, which then answers.
   void release(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
 
-  // Flushes every file, ends the session's holds, and refuses every later call (cancelled).
+  // Locks (P.1 to P.5). A record lock to read needs a handle open for reading, one to write one open for
+  // writing (bad_handle). A write lock turned into a read lock, or given up, flushes the file first; when
+  // that fails it answers so and the lock stays.
+  using Ticket = uint64_t;
+  // Takes a lock, or fails with conflict when another holder has one in its way.
+  void set_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<Nothing> done);
+  // Takes a lock, waiting as long as it takes; fails with cancelled once interrupted. The deadline is
+  // for what comes before the wait.
+  Ticket wait_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<Nothing> done);
+  // Ends a wait. Nothing for one already answered.
+  void interrupt_lock(Ticket ticket);
+  // Gives up bytes `first` to `last` of what `holder` has on the file.
+  void drop_lock(Handle handle, lock::Holder holder, uint64_t first, uint64_t last, Deadline deadline, Executor executor, Answer<Nothing> done);
+  // F_GETLK: a lock in the way of `ask`, or none.
+  void test_lock(Handle handle, LockAsk ask, Deadline deadline, Executor executor, Answer<std::optional<lock::Table::Conflict>> done);
+  // Whether an operation on the handle may go on (P.5), for one this class is asked for by inode:
+  // failed once a lock taken through it was lost, unavailable while that is not known.
+  void stands(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
+
+  // Flushes every file, ends the waits for locks and the session's holds, and refuses every later call
+  // (cancelled).
   void stop(Deadline deadline, Executor executor, Answer<Nothing> done);
 
   // Bytes buffered and not yet committed, for a test or a health report. On the strand only.
@@ -165,7 +211,20 @@ class Filesystem {
     meta::Generation generation = 0;
     OpenFlags flags;
     meta::Caller caller;
+    // Who took locks through this handle and has not given them up.
+    std::set<lock::Holder> holders;
+    // A lock taken through it was lost: it fails until released (P.5).
+    bool lost = false;
+    // Bytes of the file were dropped with a lock, and this handle's next flush is to say so.
+    bool dropped = false;
+
+    meta::InodeRef ref() const noexcept { return {ino, generation}; }
   };
+  // A holder on one file: the inode's number is where the entry is kept.
+  using LockKey = std::pair<meta::Generation, lock::Holder>;
+  // A lock being taken.
+  struct Take;
+  using TakePtr = std::shared_ptr<Take>;
 
   // One flush round's work, kept across its asynchronous steps.
   struct Round;
@@ -212,6 +271,8 @@ class Filesystem {
     meta::Generation generation = 0;
     // The flush under way, while busy.
     std::shared_ptr<Round> current;
+    // What this mount's holders were granted of the file.
+    std::map<LockKey, lock::Ranges> locks;
 
     uint64_t appended() const noexcept;
     // Bytes buffered of every kind.
@@ -228,7 +289,27 @@ class Filesystem {
   std::optional<Deadline> left(Due due) const noexcept;
   Due due_in(Deadline deadline) const noexcept;
 
+  // Locks, on the strand.
+  // Whether the handle may be used, as stands(); at once when no lock was taken through it.
+  void stand(Handle handle, Due due, Ready ready);
+  // Asks whether the locks named still stand, and notes those lost; unavailable when one is in doubt.
+  void check_locks(meta::Ino ino, const std::vector<LockKey>& keys, Due due, Ready ready);
+  void note_lost(meta::Ino ino, const LockKey& key);
+  // The write locks among `ranges` have gone: drops what was written under them and is not committed.
+  void drop_under(meta::Ino ino, const lock::Ranges& ranges);
+  void tell_dropped(meta::Ino ino);
+  // The holder has nothing more of the file.
+  void clear_holder(meta::Ino ino, const LockKey& key);
+  // `out`, or a failure when the handle lost its lock or has dropped bytes to tell of.
+  dannan::contract::Outcome<meta::Reply<Nothing>> told(Handle handle, dannan::contract::Outcome<meta::Reply<Nothing>> out);
+  void take_lock(const TakePtr& take);
+  void ask_lock(const TakePtr& take);
+  void end_take(const TakePtr& take, dannan::contract::Outcome<meta::Reply<Nothing>> out);
+  void interrupt_take(const TakePtr& take);
+
+  // Commits what is buffered, once every write lock it may have been written under is known to stand.
   void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
+  void join_round(meta::Ino ino, Due due, Answer<Nothing> done);
   void start_round(meta::Ino ino);
   void step_round(const std::shared_ptr<Round>& round);
   // Commits the round's piece now stored and staged: the range at the round's place, or, once those are
@@ -262,6 +343,7 @@ class Filesystem {
   const data::Hash& _hash;
   const Cutter& _cutter;
   StagePins& _pins;
+  lock::Locks& _locks;
   const dannan::contract::TimeSource& _time;
   const Executor _strand;
   const meta::SessionId _session;
@@ -276,6 +358,10 @@ class Filesystem {
   // Names the pieces appended, rising (meta::AppendId), and counts the appends sent.
   uint64_t _append_sequence = 0;
   uint64_t _appends_sent = 0;
+  // The waits for a lock not yet answered.
+  std::map<Ticket, TakePtr> _takes;
+  // Given out by wait_lock() on any thread.
+  std::atomic<Ticket> _next_ticket{1};
   // Read by the forwarding calls on any thread.
   std::atomic<bool> _stopped{false};
 };

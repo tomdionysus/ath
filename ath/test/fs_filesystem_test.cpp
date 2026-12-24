@@ -27,6 +27,11 @@
 // - Pieces are stored as foreground work and fetched as loader work (decision 15).
 // - M.23: a read longer than one plan reads part by part to its end or the file's, each part from
 //   one snapshot; read_max bounds it, and a part that fails after others read answers what was read.
+// - Locks (P.1 to P.5, M.16, decision 74), against another mount's on one cluster: giving up a write
+//   lock commits the file first and fails with it; a close gives up its process's record locks, a
+//   release its handle's; fsync records the fence. A lock lost fails every handle that took it, and no
+//   other; what was written under it is never committed, every handle being told once, and what was
+//   written outside it is kept. While the lease is in doubt nothing is committed.
 
 #include <gtest/gtest.h>
 
@@ -41,6 +46,7 @@
 #include "ath/fs/filesystem.h"
 #include "ath/test/fakes/data_fakes.h"
 #include "ath/test/fakes/fs_fakes.h"
+#include "ath/test/fakes/lock_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
 
 namespace ath::test {
@@ -83,7 +89,7 @@ class FilesystemTest : public ::testing::Test {
       : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
         cutter(1024),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session, limits,
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, strand, session, limits,
                    dannan::status::ScopedLogger(dannan::status::null_sink(), "fs")) {}
 
   // Calls `call` with a handler, checks it is not answered inline, then runs the io_context until
@@ -139,6 +145,11 @@ class FilesystemTest : public ::testing::Test {
   CutterFake cutter;
   StagePinsFake pins;
   dannan::contract::Executor strand;
+  LockCluster cluster;
+  TasksFake tasks{io, time};
+  MountLocks own_locks{cluster, tasks, time, strand, 1};
+  // Another mount's.
+  MountLocks other_locks{cluster, tasks, time, strand, 2};
   fs::Filesystem filesystem;
 };
 
@@ -523,7 +534,7 @@ TEST_F(FilesystemTest, AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing)
   const Handle mine = opened(ino, OpenFlags{true, true, true, false});
   ASSERT_TRUE(write(mine, 0, text("mine")).ok());
   // Another session's append reaches the file first, as a merge brings another node's.
-  fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session + 1, fs::Limits{},
+  fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins, other_locks.locks}, time, strand, session + 1, fs::Limits{},
                        dannan::status::ScopedLogger(dannan::status::null_sink(), "fs"));
   const auto theirs = await<Handle>([&](auto done) { other.open(ino, OpenFlags{true, true, true, false}, alice, deadline, io.get_executor(), done); });
   ASSERT_TRUE(theirs.ok() && theirs.value.ok());
@@ -880,6 +891,344 @@ TEST_F(FilesystemTest, AnEngineThatDidNotDecideIsPassedOn) {  // C.5, C.7
   metadata.fail_next(Fault::timed_out);
   const auto attr = getattr(ino);
   EXPECT_EQ(attr.fault, Fault::timed_out);
+}
+
+class FilesystemLockTest : public FilesystemTest {
+ protected:
+  using Answered = std::optional<Outcome<Reply<Nothing>>>;
+
+  static fs::LockAsk ask(lock::Holder holder, lock::Mode mode, uint64_t first = 0, uint64_t last = lock::last_byte) {
+    return {holder, 11, {first, last, mode}};
+  }
+  Outcome<Reply<Nothing>> set_lock(Handle handle, fs::LockAsk what) {
+    return await<Nothing>([&](auto done) { filesystem.set_lock(handle, what, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<Nothing>> drop_lock(Handle handle, lock::Holder holder, uint64_t first = 0, uint64_t last = lock::last_byte) {
+    return await<Nothing>([&](auto done) { filesystem.drop_lock(handle, holder, first, last, deadline, io.get_executor(), done); });
+  }
+  Outcome<Reply<Nothing>> close(Handle handle, lock::Holder holder) {
+    return await<Nothing>([&](auto done) { filesystem.close(handle, holder, deadline, io.get_executor(), done); });
+  }
+  bool locked(Handle handle, fs::LockAsk what) {
+    const auto out = set_lock(handle, what);
+    return out.ok() && out.value.ok();
+  }
+  meta::InodeRef ref(meta::Ino ino) { return {ino, getattr(ino).value.value.generation}; }
+  // What the other mount is told when it asks for a write lock.
+  Fault other_asks(meta::Ino ino, uint64_t first = 0, uint64_t last = lock::last_byte) {
+    const lock::Want want{ref(ino), process, 12, {first, last, lock::Mode::write}};
+    std::optional<Fault> got;
+    other_locks.locks.try_lock(want, deadline, io.get_executor(), [&](Outcome<> out) { got = out.fault; });
+    tasks.drain();
+    EXPECT_TRUE(got.has_value()) << "never answered";
+    return got.value_or(Fault::failed);
+  }
+  // Another mount ends this one's lease, and this one finds out.
+  void lose_lease() {
+    own_locks.end_lease();
+    tasks.pass(std::chrono::seconds(11));
+  }
+
+  const lock::Holder process{lock::Kind::record, 1};
+  const lock::Holder another{lock::Kind::record, 2};
+  const lock::Holder description{lock::Kind::flock, 1};
+};
+
+TEST_F(FilesystemLockTest, AWriteLockGivenUpCommitsTheFileFirst) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  EXPECT_EQ(other_asks(ino), Fault::conflict);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  EXPECT_EQ(committed_size(ino), 0u);
+  const auto out = drop_lock(handle, process);
+  ASSERT_TRUE(out.ok() && out.value.ok()) << out.message;
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(own_locks.fence.publishes, 1);
+  EXPECT_EQ(other_asks(ino), Fault::none);
+}
+
+TEST_F(FilesystemLockTest, AWriteLockTurnedIntoAReadLockCommitsTheFileFirst) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.fail_next(Fault::unavailable);
+  EXPECT_FALSE(locked(handle, ask(process, lock::Mode::read)));
+  EXPECT_EQ(cluster.table(ref(ino)).owners().size(), 1u);
+  EXPECT_EQ(committed_size(ino), 0u);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::read)));
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemLockTest, AnUnlockWhoseFlushFailsKeepsTheLockAndTheBytes) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.fail_next(Fault::unavailable);
+  EXPECT_EQ(drop_lock(handle, process).fault, Fault::unavailable);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  EXPECT_EQ(other_asks(ino), Fault::conflict);
+  EXPECT_TRUE(drop_lock(handle, process).ok());
+  EXPECT_EQ(other_asks(ino), Fault::none);
+}
+
+TEST_F(FilesystemLockTest, ARecordLockNeedsTheAccessItIsFor) {
+  const meta::Ino ino = make("f");
+  const Handle reader = opened(ino, OpenFlags{true, false, false, false});
+  const Handle writer = opened(ino, OpenFlags{false, true, false, false});
+  EXPECT_EQ(set_lock(reader, ask(process, lock::Mode::write)).value.error, Error::bad_handle);
+  EXPECT_EQ(set_lock(writer, ask(process, lock::Mode::read)).value.error, Error::bad_handle);
+  EXPECT_TRUE(locked(reader, ask(process, lock::Mode::read)));
+  EXPECT_TRUE(locked(reader, ask(description, lock::Mode::write)));
+}
+
+TEST_F(FilesystemLockTest, ACloseGivesUpItsProcessesRecordLocksAndNoOthers) {  // P.2
+  const meta::Ino ino = make("f");
+  const Handle first = opened(ino);
+  const Handle second = opened(ino);
+  ASSERT_TRUE(locked(first, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(locked(first, ask(another, lock::Mode::write, 10, 19)));
+  ASSERT_TRUE(close(second, process).ok());
+  EXPECT_EQ(other_asks(ino, 0, 9), Fault::none);
+  EXPECT_EQ(other_asks(ino, 10, 19), Fault::conflict);
+}
+
+TEST_F(FilesystemLockTest, ACloseThatCannotCommitDropsWhatWasUnderTheLockAndKeepsTheRest) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(write(handle, 0, text("locked")).ok());
+  ASSERT_TRUE(write(handle, 100, text("free")).ok());
+  pieces.fail_next(Fault::failed);
+  EXPECT_EQ(close(handle, process).fault, Fault::failed);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+  EXPECT_EQ(other_asks(ino, 0, 9), Fault::none);
+  // The handle that closed has been told; the other is told once.
+  EXPECT_TRUE(flush(handle).ok());
+  EXPECT_EQ(flush(bystander).fault, Fault::failed);
+  EXPECT_TRUE(flush(bystander).ok());
+  const auto got = read(handle, 0, 6);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, data::Bytes(6, 0));
+  EXPECT_EQ(committed_size(ino), 104u);
+}
+
+TEST_F(FilesystemLockTest, ACloseTheClusterDidNotDecideKeepsTheLocks) {  // C.7
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.fail_next(Fault::unavailable);
+  EXPECT_EQ(close(handle, process).fault, Fault::unavailable);
+  EXPECT_EQ(other_asks(ino), Fault::conflict);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  EXPECT_TRUE(close(handle, process).ok());
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(other_asks(ino), Fault::none);
+}
+
+TEST_F(FilesystemLockTest, AReleaseGivesUpWhatWasLockedThroughTheHandle) {  // P.2
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(description, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  ASSERT_TRUE(release(handle).ok());
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(cluster.table(ref(ino)).owners().size(), 0u);
+}
+
+TEST_F(FilesystemLockTest, AnFsyncUnderAWriteLockRaisesTheFence) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  dagda::heads::NodeId node;
+  node.bytes.fill(1);
+  own_locks.fence.advance({{node, 5}});
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::read)));
+  ASSERT_TRUE(flush(handle).ok());
+  EXPECT_EQ(own_locks.fence.publishes, 0);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(flush(handle).ok());
+  EXPECT_EQ(cluster.table(ref(ino)).fence(), (dagda::heads::HeadClock{{node, 5}}));
+  own_locks.fence.cut_off = true;
+  Answered cut;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { cut = std::move(out); });
+  tasks.pass(std::chrono::seconds(6));
+  ASSERT_TRUE(cut.has_value());
+  EXPECT_FALSE(cut->ok());
+}
+
+TEST_F(FilesystemLockTest, ALostLockFailsEveryHandleThatTookItUntilReleased) {  // P.5
+  const meta::Ino ino = make("f");
+  const Handle first = opened(ino);
+  const Handle second = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(first, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(locked(second, ask(process, lock::Mode::write, 10, 19)));
+  ASSERT_TRUE(write(first, 0, text("under")).ok());
+  lose_lease();
+  // Seen first by the process's close of its other descriptor.
+  EXPECT_EQ(close(second, process).fault, Fault::failed);
+  EXPECT_EQ(read(first, 0, 5).fault, Fault::failed);
+  EXPECT_EQ(write(first, 0, text("x")).fault, Fault::failed);
+  EXPECT_EQ(flush(first).fault, Fault::failed);
+  EXPECT_EQ(set_lock(first, ask(process, lock::Mode::write)).fault, Fault::failed);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_TRUE(read(bystander, 0, 5).ok());
+  EXPECT_EQ(flush(bystander).fault, Fault::failed);
+  EXPECT_TRUE(flush(bystander).ok());
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_TRUE(locked(bystander, ask(process, lock::Mode::write)));
+  EXPECT_TRUE(release(first).ok());
+}
+
+TEST_F(FilesystemLockTest, AFlushByAnotherHandleCommitsNothingOfALostLock) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle holder = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(holder, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(write(holder, 0, text("under")).ok());
+  lose_lease();
+  EXPECT_EQ(flush(bystander).fault, Fault::failed);
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemLockTest, NothingIsCommittedWhileTheLeaseIsInDoubt) {  // M.16, C.7
+  const meta::Ino ino = make("f");
+  const Handle holder = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(holder, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(holder, 0, text("under")).ok());
+  own_locks.registers.cut_off = true;
+  tasks.pass(std::chrono::seconds(31));
+  Answered through_holder;
+  Answered through_bystander;
+  filesystem.stands(holder, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { through_holder = std::move(out); });
+  filesystem.flush(bystander, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { through_bystander = std::move(out); });
+  tasks.drain();
+  EXPECT_FALSE(through_holder.has_value());
+  EXPECT_FALSE(through_bystander.has_value());
+  tasks.pass(std::chrono::seconds(6));
+  ASSERT_TRUE(through_holder && through_bystander);
+  EXPECT_EQ(through_holder->fault, Fault::unavailable);
+  EXPECT_EQ(through_bystander->fault, Fault::unavailable);
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  own_locks.registers.cut_off = false;
+  tasks.pass(std::chrono::seconds(11));
+  EXPECT_TRUE(flush(holder).ok());
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemLockTest, ALockLostWhileTheFileIsCommittedStopsTheRest) {  // M.16
+  const meta::Ino ino = make("f");
+  const Handle holder = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(holder, ask(process, lock::Mode::write, 0, 1023)));
+  ASSERT_TRUE(write(holder, 0, pattern(3000, 1)).ok());
+  pieces.hold(true);
+  Answered flushed;
+  // Time enough to outlast the renewal below, so that the lock's end is what stops it.
+  filesystem.flush(bystander, std::chrono::seconds(60), io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  tasks.drain();
+  ASSERT_EQ(pieces.held(), 1u);
+  own_locks.end_lease();
+  tasks.pass(std::chrono::seconds(11));
+  EXPECT_EQ(read(holder, 0, 5).fault, Fault::failed);
+  pieces.hold(false);
+  pieces.release();
+  tasks.drain();
+  ASSERT_TRUE(flushed.has_value());
+  EXPECT_EQ(flushed->fault, Fault::failed);
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 3000u - 1024u);
+  EXPECT_EQ(pins.count(session), 0u);
+  (void)flush(bystander);
+  EXPECT_EQ(committed_size(ino), 3000u);
+  const auto got = read(bystander, 0, 1024);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, data::Bytes(1024, 0));
+}
+
+TEST_F(FilesystemLockTest, AppendsGoOnlyWithALockThatReachesTheEnd) {
+  const meta::Ino bounded = make("bounded");
+  const meta::Ino whole = make("whole");
+  const Handle kept = opened(bounded, appending);
+  const Handle dropped = opened(whole, appending);
+  ASSERT_TRUE(locked(kept, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(locked(dropped, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(kept, 0, text("kept")).ok());
+  ASSERT_TRUE(write(dropped, 0, text("gone!")).ok());
+  lose_lease();
+  EXPECT_EQ(read(kept, 0, 1).fault, Fault::failed);
+  EXPECT_EQ(read(dropped, 0, 1).fault, Fault::failed);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+}
+
+TEST_F(FilesystemLockTest, AWaitIsGrantedInterruptedOrEndedByStop) {  // P.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_EQ(other_asks(ino), Fault::none);
+  EXPECT_EQ(set_lock(handle, ask(process, lock::Mode::write)).fault, Fault::conflict);
+  std::vector<Answered> answers(3);
+  const auto wait = [&](size_t at, lock::Holder holder) {
+    return filesystem.wait_lock(handle, ask(holder, lock::Mode::read), deadline, io.get_executor(),
+                                [&answers, at](Outcome<Reply<Nothing>> out) { answers[at] = std::move(out); });
+  };
+  const auto ticket = wait(0, process);
+  wait(1, another);
+  tasks.drain();
+  EXPECT_FALSE(answers[0] || answers[1]);
+  filesystem.interrupt_lock(ticket);
+  tasks.drain();
+  ASSERT_TRUE(answers[0].has_value());
+  EXPECT_EQ(answers[0]->fault, Fault::cancelled);
+  other_locks.locks.unlock(ref(ino), process, 0, lock::last_byte, deadline, io.get_executor(), [](Outcome<>) {});
+  tasks.drain();
+  ASSERT_TRUE(answers[1].has_value());
+  EXPECT_TRUE(answers[1]->ok());
+  // Another process of this mount now stands in the way of a writer, which stop ends.
+  filesystem.wait_lock(handle, ask(process, lock::Mode::write), deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { answers[2] = std::move(out); });
+  tasks.drain();
+  EXPECT_FALSE(answers[2].has_value());
+  ASSERT_TRUE(await<Nothing>([&](auto done) { filesystem.stop(deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(answers[2].has_value());
+  EXPECT_EQ(answers[2]->fault, Fault::cancelled);
+}
+
+TEST_F(FilesystemLockTest, ALockGrantedAfterItsHandleWentIsGivenBack) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_EQ(other_asks(ino), Fault::none);
+  Answered waited;
+  filesystem.wait_lock(handle, ask(process, lock::Mode::write), deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { waited = std::move(out); });
+  tasks.drain();
+  ASSERT_TRUE(release(handle).ok());
+  EXPECT_FALSE(waited.has_value());
+  other_locks.locks.unlock(ref(ino), process, 0, lock::last_byte, deadline, io.get_executor(), [](Outcome<>) {});
+  tasks.drain();
+  ASSERT_TRUE(waited.has_value());
+  EXPECT_EQ(waited->value.error, Error::bad_handle);
+  EXPECT_EQ(cluster.table(ref(ino)).owners().size(), 0u);
+}
+
+TEST_F(FilesystemLockTest, ATestReportsTheLockInTheWay) {  // P.3
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  using Found = std::optional<lock::Table::Conflict>;
+  const auto test = [&] {
+    return await<Found>([&](auto done) { filesystem.test_lock(handle, ask(process, lock::Mode::write), deadline, io.get_executor(), done); });
+  };
+  const auto none = test();
+  ASSERT_TRUE(none.ok() && none.value.ok());
+  EXPECT_FALSE(none.value.value.has_value());
+  ASSERT_EQ(other_asks(ino, 3, 7), Fault::none);
+  const auto found = test();
+  ASSERT_TRUE(found.ok() && found.value.ok());
+  EXPECT_TRUE(found.value.value.has_value());
 }
 
 }  // namespace

@@ -31,24 +31,23 @@ The range merge and the append merge are done (decisions 63, 68 to 72): `release
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
-     Fencing locks: the rule (M.16), the form (decision 73) and steps a to c (`ath/lock/`: the table, the ports, the
-     mount's locks and lease) are done, `release` 489 of 489 (`TODO/COMPLETED.md`). Nothing uses them yet. Next, each
-     red first:
-     d. `fs::Filesystem`: publish on release and `fsync`, and P.5's wait and `EIO` on a handle holding a lock. No code
-        yet; the shape, from reading `ath/fs/filesystem.h`:
-        - `fs::Ports` gains `lock::Locks&`, as it has `const Cutter&`; its tests run the real `Locks` over
-          `ath/test/fakes/lock_fakes.h`. All four places that build a `Ports` are tests (`fs_filesystem_test.cpp` twice,
-          `mount_mount_test.cpp`, `adapters_fuse_session_test.cpp`).
-        - `Open` keeps the lock holders that locked through it. Each call on the handle first asks `Locks::stands` for
-          each of them; `failed` is `EIO`.
-        - An unlock, and a write lock turned into a read lock, flushes the file first, then asks `Locks`. A flush that
-          fails answers the unlock with its error and the lock stays; at close and release the lock goes regardless.
-        - `flush` does for close and `fsync` alike today. Split them: close's flush then forgets the closing process's
-          record locks (P.2), `fsync` then calls `Locks::record`. `release` forgets the handle's own holder.
-        - `stop` flushes every file before it stops the locks.
+     Fencing locks: the rule (M.16), the form (decision 73) and steps a to d (`ath/lock/`, and
+     `fs::Filesystem` over it, decision 74) are done, `release` 506 of 506 (`TODO/COMPLETED.md`). `Mount` does not use
+     them yet. Next, each red first:
      e. `ath/mount` and `ath/adapters/fuse_session`: getlk, setlk, flock, interrupt.
-        To check first: whether the kernel's cached pages of a file can hide what the last holder wrote, so that a
-        lock granted must drop them.
+        Checked: the kernel's cache cannot hide what the last holder wrote, so a grant drops nothing. Files are opened
+        `direct_io` without `keep_cache`, and names and attributes have no timeout (`fuse_session.cpp`, `info_of`,
+        `entry_of`). Only a private mapping keeps pages, and what one sees of later writes POSIX leaves open.
+        To build:
+        - `Mount` closes through `Filesystem::close`, not `flush`, and asks `stands` before `ftruncate` and
+          `fallocate`.
+        - `op_init` asks for `FUSE_CAP_POSIX_LOCKS` and `FUSE_CAP_FLOCK_LOCKS`; the holder is the request's
+          `lock_owner`; `op_flush` calls `Mount::close` with it, `op_fsync` keeps `flush`.
+        - A waiting lock must not count against `Options::in_flight`: enough waiters would have the unlock they wait
+          for refused `EAGAIN` (C.8). Waits get a bound of their own, `ENOLCK` past it.
+        - `try_once` maps conflict to `EAGAIN` and cancelled to `EINTR` for the lock calls. `Mount::interrupted` acts
+          only on a request waiting for the cluster; it must reach a lock's ticket too.
+        - An interrupt that comes before the wait has its ticket is kept and applied once it has.
      f. The adapters over `dannan::agree::Registers` and `dagda::heads::Space`; the root wires them (step 3).
      Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
      (`AcceptorStore::records`), before 0.1.0. LLMS.yaml says locks are local today: change it when they are not.
@@ -731,3 +730,20 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
       left behind would stand for ever.
     - A take in doubt, or whose head never covers the fence, writes back the weaker of what the holder had and what
       it asked. Reason: nothing is made stronger without a conflict check.
+74. How the filesystem ties locks to a file's bytes (2026-12-24, within decisions 61 and 73).
+    - Nothing written in a range under a write lock is committed once that lock has gone. When the lock is lost, or
+      the file is closed or released and its flush fails, the bytes still buffered in the range are dropped, and those
+      outside it are kept. Appended bytes are dropped only when the lock reaches the end of the file. Reason:
+      committed later, they would land over what the next holder wrote. This narrows "a flush that fails keeps every
+      byte it could not commit" for locked ranges only.
+    - The drop is never silent: every descriptor open on the file gets one failed flush, and one that held the lock
+      fails until it is closed (P.5).
+    - A flush first asks whether every write lock on the file stands. While that is in doubt nothing is committed and
+      the call answers unavailable, so the mount waits (C.7).
+    - The loss is kept by descriptor in `fs::Filesystem`, which asks before it forgets a holder. Reason:
+      `Locks::forget` clears the loss, and the process's other descriptors must still learn of it. `Locks` is
+      unchanged.
+    - `close(handle, holder)` is apart from `flush` (`fsync`): it gives up the process's record locks even when the
+      flush fails, but keeps them when the cluster did not decide, to be asked again.
+    - An unlock, or a write lock turned into a read lock, whose flush fails answers so and the lock stays.
+    - The mount's root stops the locks after `Filesystem::stop`. Reason: the last flush is made under them.

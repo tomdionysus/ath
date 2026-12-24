@@ -52,29 +52,11 @@ struct World {
   boost::asio::io_context io;
   test::TimeFake time;
   test::LockCluster cluster;
-  std::multimap<dannan::contract::TimePoint, std::function<void()>> tasks;
+  test::TasksFake tasks{io, time};
 
-  dannan::contract::Schedule schedule() {
-    return [this](std::chrono::milliseconds after, std::function<void()> task) { tasks.emplace(time.now() + after, std::move(task)); };
-  }
-  void drain() {
-    io.restart();
-    io.poll();
-  }
-  // Moves time on, running each task when it is due.
-  void pass(std::chrono::milliseconds by) {
-    const auto end = time.now() + by;
-    drain();
-    while (!tasks.empty() && tasks.begin()->first <= end) {
-      const auto due = tasks.begin()->first;
-      auto task = std::move(tasks.begin()->second);
-      tasks.erase(tasks.begin());
-      if (due > time.now()) time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(due - time.now()));
-      task();
-      drain();
-    }
-    if (end > time.now()) time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(end - time.now()));
-  }
+  dannan::contract::Schedule schedule() { return tasks.schedule(); }
+  void drain() { tasks.drain(); }
+  void pass(std::chrono::milliseconds by) { tasks.pass(by); }
 };
 
 struct Mount {
