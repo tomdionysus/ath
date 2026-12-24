@@ -319,7 +319,54 @@ class Merging {
   static Range range_of(const std::string& key, const Item& item) {
     const auto& entry = std::get<ExtentEntry>(item);
     const uint64_t end = extent_of_key(key)->second;
-    return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp};
+    return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group};
+  }
+
+  // Gives each side of a file keyed on both the entries the heads differ on, and any past the smaller
+  // size last set, alike or not (decision 70): a large file costs its changes alone. With `leave_run`
+  // the appends alike from the first are left out of both and answered (decision 72): contiguous, they
+  // end where the first that differs starts, or at the file's end.
+  AppendRun give_entries(Ino ino, uint64_t size, bool leave_run, RangeSide& mine, RangeSide& theirs) {
+    std::map<uint64_t, Range> p, s;
+    std::set<std::string> differing;
+    std::optional<Range> changed;
+    const auto give = [&](std::map<uint64_t, Range>& side, const Range& range) {
+      side.emplace(range.end(), range);
+      if (range.appended() && (!changed || range.end() < changed->end())) changed = range;
+    };
+    if (const auto entries = _entries.find(ino); entries != _entries.end()) {
+      for (const auto& [key, difference] : entries->second) {
+        if (!extent_of_key(key)) continue;
+        differing.insert(key);
+        if (difference.before) give(p, range_of(key, *difference.before));
+        if (difference.after) give(s, range_of(key, *difference.after));
+      }
+    }
+    AppendRun run;
+    const std::string prefix = extent_prefix(ino);
+    // Gives the alike entries that end from `end` on, up to a run to leave out.
+    const auto walk = [&](uint64_t end, bool leave) {
+      pause();
+      _tree.walk_from(*_p.root, _reader, extent_key(ino, end), [&](Tree::Item&& item) {
+        if (item.first.compare(0, prefix.size(), prefix) != 0) return false;
+        if (differing.count(item.first) != 0) return true;
+        const Range range = range_of(item.first, item.second);
+        if (leave && range.appended() && (!changed || range.end() < changed->end())) {
+          run = AppendRun{range.offset, changed ? changed->offset : size};
+          return false;
+        }
+        p.emplace(range.end(), range);
+        s.emplace(range.end(), range);
+        return true;
+      });
+    };
+    walk(std::min(mine.bounds.size_set, theirs.bounds.size_set) + 1, leave_run);
+    if (!run.empty() && changed) walk(changed->end(), false);
+    mine.ranges.clear();
+    theirs.ranges.clear();
+    for (auto& [end, range] : p) mine.ranges.push_back(std::move(range));
+    for (auto& [end, range] : s) theirs.ranges.push_back(std::move(range));
+    return run;
   }
 
   // M.7a: the data of a file both sides hold, merged into `settled`, and into the version the changes
@@ -329,47 +376,35 @@ class Merging {
     const auto& secondary = *version.secondary;
     RangeSide mine{{}, primary.extents.bounds(), primary.size()};
     RangeSide theirs{{}, secondary.extents.bounds(), secondary.size()};
+    const auto merge_given = [&](const AppendRun& left_out) {
+      return merge_ranges(
+          mine, theirs, primary.born,
+          [&](const Stamp& a, const Stamp& b) {
+            Picked picked;
+            picked.secondary = pick(a, b, picked.concurrent) == Side::secondary;
+            return picked;
+          },
+          [&](bool secondary_saw, const Stamp& stamp) { return clock_covers(secondary_saw ? _s.clock : _p.clock, stamp.dot); }, left_out);
+    };
     // What the primary stores in entries the merge is not given.
     uint64_t aside = 0;
+    RangesMerged merged;
     if (primary.keyed && secondary.keyed && _moved.count(ino) == 0) {
-      // The entries the heads differ on, and any past the smaller size last set, alike or not
-      // (decision 70): a large file costs its changes alone.
-      std::map<uint64_t, Range> p, s;
-      std::set<std::string> differing;
-      if (const auto entries = _entries.find(ino); entries != _entries.end()) {
-        for (const auto& [key, difference] : entries->second) {
-          const auto at = extent_of_key(key);
-          if (!at) continue;
-          differing.insert(key);
-          if (difference.before) p.emplace(at->second, range_of(key, *difference.before));
-          if (difference.after) s.emplace(at->second, range_of(key, *difference.after));
-        }
+      const AppendRun run = give_entries(ino, primary.size(), true, mine, theirs);
+      if (run.to < run.from) return std::nullopt;
+      merged = merge_given(run);
+      if (!run.empty() && merged.appends_at != run.from) {
+        give_entries(ino, primary.size(), false, mine, theirs);
+        merged = merge_given({});
       }
-      const uint64_t set = std::min(mine.bounds.size_set, theirs.bounds.size_set);
-      const std::string prefix = extent_prefix(ino);
-      pause();
-      _tree.walk_from(*_p.root, _reader, extent_key(ino, set + 1), [&](Tree::Item&& item) {
-        if (item.first.compare(0, prefix.size(), prefix) != 0) return false;
-        if (differing.count(item.first) != 0) return true;
-        const Range range = range_of(item.first, item.second);
-        p.emplace(range.end(), range);
-        s.emplace(range.end(), range);
-        return true;
-      });
-      for (auto& [end, range] : p) mine.ranges.push_back(std::move(range));
-      for (auto& [end, range] : s) theirs.ranges.push_back(std::move(range));
       const uint64_t given = stored_in(mine.ranges);
       if (given > primary.stored) return std::nullopt;
       aside = primary.stored - given;
     } else {
       mine.ranges = ranges_on(ino, primary, Side::primary);
       theirs.ranges = ranges_on(ino, secondary, Side::secondary);
+      merged = merge_given({});
     }
-    auto merged = merge_ranges(mine, theirs, primary.born, [&](const Stamp& a, const Stamp& b) {
-      Picked picked;
-      picked.secondary = pick(a, b, picked.concurrent) == Side::secondary;
-      return picked;
-    });
 
     settled.keyed = primary.keyed || secondary.keyed || merged.ranges.size() > held_extents_max;
     auto held = Ranges::of(merged.bounds, settled.keyed ? std::vector<Range>{} : merged.ranges);
@@ -386,7 +421,7 @@ class Merging {
     }
     for (const auto& range : merged.ranges) {
       const std::string key = extent_key(ino, range.end());
-      Item entry = ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp};
+      Item entry = ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group};
       const auto was = changes.find(key);
       const bool alike = was != changes.end() && std::find(mine.ranges.begin(), mine.ranges.end(), range) != mine.ranges.end();
       if (alike) {

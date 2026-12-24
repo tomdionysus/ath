@@ -22,9 +22,16 @@
 // last name goes in a change made here while it is held here is kept here, whole, until its last
 // hold goes. The copy is taken inside the change, before the head without the file can be read.
 // Where this node's head no longer has the file, getattr, readlink, the extended attributes,
-// extents, setattr, write and punch run on that copy, with no names (nlink 0); nothing else names
+// extents, setattr, write, append and punch run on that copy, with no names (nlink 0); nothing else names
 // it. A hold on another node does not keep a file this node removes, nor one removed elsewhere: the
 // mount's adoption of a moved head (step 3d) answers stale for it.
+//
+// An append whose answer was lost to its deadline may have landed, and landing twice would lay it twice
+// (decision 71). The engine keeps the attempt, in memory, under the file and session: the same append
+// asked again joins it while it runs, and is given what it committed once it has. An answer delivered,
+// the session's next append to the file or the session's end forgets it: so one is kept only for an append
+// the session still has buffered, and its buffer bounds them. The engine outlives the
+// answers it owes.
 //
 // Every member is thread-safe. The holds are bounded by Limits, and so the kept files, each held;
 // past the bound a hold is refused with too_many_files.
@@ -33,7 +40,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ath/merged/edit.h"
@@ -105,6 +114,8 @@ class Engine final : public meta::Metadata {
   void extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, meta::Answer<data::ExtentRange> done) override;
   void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller, Deadline deadline,
              Executor executor, meta::Answer<meta::Attr> done) override;
+  void append(meta::InodeRef ino, meta::AppendId id, Bytes group, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
+              Deadline deadline, Executor executor, meta::Answer<meta::Appended> done) override;
   void punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
              meta::Answer<meta::Attr> done) override;
 
@@ -119,7 +130,21 @@ class Engine final : public meta::Metadata {
   void volume(Deadline deadline, Executor executor, meta::Answer<Volume> done);
 
  private:
-  // A file kept for its holds: a tree of its record alone, in memory.
+  using AppendAnswer = dannan::contract::Outcome<meta::Reply<meta::Appended>>;
+  // An append asked for and not yet known to be answered (decision 71). Every member is guarded by _mutex.
+  struct Attempt {
+    uint64_t sequence = 0;
+    // What it committed, once it has; none while it runs.
+    std::optional<AppendAnswer> result;
+    // Who waits for it: the first call, and each that asked again.
+    std::vector<std::shared_ptr<dannan::contract::Completion<AppendAnswer>>> waiters;
+  };
+  using AttemptKey = std::pair<meta::SessionId, meta::Ino>;
+
+  // Drops the attempt under `key`, if it is still this one.
+  void forget(const AttemptKey& key, const std::shared_ptr<Attempt>& attempt) DANNAN_REQUIRES(_mutex);
+
+  // A file kept for its holds: a tree of its record and content entries alone, in memory.
   struct Kept {
     std::unique_ptr<dagda::heads::MemoryTreeNodeStore> store;
     ObjectId root;
@@ -138,8 +163,9 @@ class Engine final : public meta::Metadata {
   // for its holds. `changes` says whether it changes the file.
   template <typename T>
   meta::Reply<T> on_inode(meta::Ino ino, bool changes, const std::function<meta::Reply<T>(Edit&)>& operation);
-  // Keeps a copy of each removed file this node holds (K.9).
-  void keep_held(const std::vector<FileRecord>& removed) DANNAN_EXCLUDES(_mutex);
+  // Keeps a copy of each file the change removes that this node holds (K.9), whole: its record and its
+  // content entries, in memory. Reads the head's tree, so outside the mutex.
+  void keep_held(const Edit& edit) DANNAN_EXCLUDES(_mutex);
   // Drops the copy of a file no longer held.
   void settle(meta::Ino ino) DANNAN_REQUIRES(_mutex);
 
@@ -163,6 +189,8 @@ class Engine final : public meta::Metadata {
   std::map<meta::Ino, std::map<meta::SessionId, uint64_t>> _holds DANNAN_GUARDED_BY(_mutex);
   size_t _hold_count DANNAN_GUARDED_BY(_mutex) = 0;
   std::map<meta::Ino, Kept> _kept DANNAN_GUARDED_BY(_mutex);
+  // One for each file and session with an append running or in doubt.
+  std::map<AttemptKey, std::shared_ptr<Attempt>> _attempts DANNAN_GUARDED_BY(_mutex);
 };
 
 }  // namespace ath::merged

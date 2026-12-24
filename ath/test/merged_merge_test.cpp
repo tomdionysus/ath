@@ -481,6 +481,18 @@ class MergedMergeRangeTest : public MergedMergeTest {
     on(branch, author, [&](Edit& e) { return e.setattr(f, set, owner).error; });
   }
 
+  // One flush's append of a page for each tag, a commit each, in the group of the first.
+  void append(Branch& branch, uint8_t author, const std::vector<uint8_t>& tags) {
+    Stamp group;
+    for (const uint8_t tag : tags) {
+      on(branch, author, [&](Edit& e) {
+        const auto laid = e.append(f, group, piece(tag, page), 0, page, owner);
+        group = laid.value.group;
+        return laid.error;
+      });
+    }
+  }
+
   // The file page by page, up to its size: the tag of the piece each page is from, 0 for a hole.
   std::vector<int> pages(const Branch& branch) {
     const auto range = reader(branch).extents(f, 0, meta::extents_range_max);
@@ -521,6 +533,31 @@ TEST_F(MergedMergeRangeTest, OnlyTheOverlapGoesToTheLaterAndTheOtherFileIsKeptWh
     EXPECT_EQ(kept[0].piece, piece(2, 2 * page));
     EXPECT_EQ(kept[0].length, 2 * page);
   }
+}
+
+// M.7b: both nodes' appends stand, one flush's kept together, and nothing is a conflict.
+TEST_F(MergedMergeRangeTest, AppendsOnBothSidesBothStand) {
+  write(base, 1, 1, 0, 1);
+  Branch a = base, b = base;
+  append(a, 2, {2, 3});
+  append(b, 3, {4});
+  append(a, 2, {5});
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(pages(m), (std::vector<int>{1, 2, 3, 4, 5}));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// M.3: three nodes' appends give one file in whatever order their heads merge.
+TEST_F(MergedMergeRangeTest, ThreeNodesAppendsConvergeInAnyOrder) {
+  Branch a = base, b = base, c = base;
+  append(a, 2, {2});
+  append(b, 3, {3});
+  append(c, 4, {4});
+  const std::vector<int> all{2, 3, 4};
+  EXPECT_EQ(pages(merged(merge(merged(merge(a, b)), c))), all);
+  EXPECT_EQ(pages(merged(merge(a, merged(merge(c, b))))), all);
+  EXPECT_EQ(pages(merged(merge(b, merged(merge(c, a))))), all);
 }
 
 // A hole punched is a change, though it leaves nothing to compare but its stamp.
@@ -1133,6 +1170,109 @@ TEST_F(MergedMergeKeyedTest, AnEntryBothSidesHoldPastTheSizeLastSetStillGivesThe
   for (const auto& n : {merged(merge(c, d)), merged(merge(d, c))}) {
     EXPECT_EQ(attr(n, f.ino).size, 5005u);
     EXPECT_TRUE(conflicts(n).empty());
+  }
+}
+
+// Decision 72: two nodes' appends to a log cost what was appended, however long the log they share.
+TEST_F(MergedMergeKeyedTest, AMergeOfALogReadsWhatWasAppendedAndNotTheLog) {
+  std::map<size_t, size_t> reads;
+  for (const size_t held : {2 * held_extents_max, 32 * held_extents_max}) {
+    const Attr f = make(base, 1, root_ino, "log" + std::to_string(held), regular());
+    const auto append = [&](Branch& branch, uint8_t author, uint8_t tag) {
+      on(branch, author, [&](Edit& e) { return e.append(f.ino, Stamp{}, piece(tag, 10), 0, 10, owner).error; });
+    };
+    for (size_t i = 0; i < held; ++i) append(base, 1, 1);
+    ASSERT_TRUE(record(base, f.ino).keyed);
+    Branch a = base, b = base;
+    append(a, 2, 2);
+    append(b, 3, 3);
+    append(a, 2, 4);
+    for (const bool flip : {false, true}) {
+      const auto pa = flip ? state(b) : state(a), pb = flip ? state(a) : state(b);
+      store.forget_reads();
+      const auto result = merge_states(pa, pb);
+      reads[held] = std::max(reads[held], store.reads());
+      const Branch m = merged(result);
+      EXPECT_EQ(attr(m, f.ino).size, 10 * (held + 3)) << flip;
+      EXPECT_EQ(record(m, f.ino).stored, 10 * (held + 3)) << flip;
+      EXPECT_EQ(entries(m, f.ino).size(), held + 3) << flip;
+      const auto last = reader(m).extents(f.ino, 10 * (held - 1), 40);
+      ASSERT_TRUE(last.ok()) << flip;
+      std::vector<int> tags;
+      for (const auto& extent : last.value.extents) tags.push_back(extent.piece.name[0]);
+      EXPECT_EQ(tags, (std::vector<int>{1, 2, 3, 4})) << flip;
+      EXPECT_TRUE(conflicts(m).empty()) << flip;
+    }
+  }
+  EXPECT_LE(reads[32 * held_extents_max], 2 * reads[2 * held_extents_max]);
+}
+
+// Decision 72: an append both sides hold alike after one they do not is given to the merge. `a` and `b`
+// each merged `c`, whose append is later than theirs, so it lies at one place in both.
+TEST_F(MergedMergeKeyedTest, AnAppendHeldAlikeAfterOneThatDiffersIsKept) {
+  const Attr f = make(base, 1, root_ino, "log", regular());
+  const auto append = [&](Branch& branch, uint8_t author, uint8_t tag) {
+    on(branch, author, [&](Edit& e) { return e.append(f.ino, Stamp{}, piece(tag, 10), 0, 10, owner).error; });
+  };
+  const size_t held = 2 * held_extents_max;
+  for (size_t i = 0; i < held; ++i) append(base, 1, 1);
+  ASSERT_TRUE(record(base, f.ino).keyed);
+  Branch a = base, b = base, c = base;
+  append(a, 2, 2);
+  append(b, 3, 3);
+  append(c, 4, 4);
+  const Branch ac = merged(merge(a, c)), bc = merged(merge(b, c));
+  const auto tail = [&](const Branch& branch) {
+    std::vector<int> tags;
+    const auto last = reader(branch).extents(f.ino, 10 * held, 100);
+    for (const auto& extent : last.value.extents) tags.push_back(extent.piece.name[0]);
+    return tags;
+  };
+  ASSERT_EQ(tail(ac), (std::vector<int>{2, 4}));
+  ASSERT_EQ(tail(bc), (std::vector<int>{3, 4}));
+  for (const auto& m : {merged(merge(ac, bc)), merged(merge(bc, ac))}) {
+    EXPECT_EQ(tail(m), (std::vector<int>{2, 3, 4}));
+    EXPECT_EQ(attr(m, f.ino).size, 10 * (held + 3));
+    EXPECT_EQ(record(m, f.ino).stored, 10 * (held + 3));
+    EXPECT_EQ(entries(m, f.ino).size(), held + 3);
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// Decision 72: the merged file ends before the appends both sides hold alike, so they move to its end.
+// `a` set the size to 30. On `b` the size set is 10 and a hole of the shrink before it lies past that.
+TEST_F(MergedMergeKeyedTest, AppendsBothSidesHoldAlikeMoveWithTheEndOfTheRest) {
+  const Attr f = make(base, 1, root_ino, "f", regular());
+  const auto stamped = [&](int64_t time, uint8_t author, uint64_t sequence) { return Stamp{time, node(author), Dot{node(dot_author(author)), sequence}}; };
+  const Stamp shrunk = stamped(2000, 1, 100), appended = stamped(2001, 1, 101), of_a = stamped(2002, 2, 1), of_b = stamped(2003, 3, 1);
+  base.clock[shrunk.dot.author] = 101;
+  const auto lay = [&](const Bounds& bounds, const Stamp& last, bool hole) {
+    Branch out = base;
+    FileRecord file = record(base, f.ino);
+    file.extents = *Ranges::of(bounds, {});
+    file.keyed = true;
+    file.apart_size = 50;
+    file.stored = 20;
+    file.content_stamp = last;
+    Tree::Changes changes;
+    changes[file_key(f.ino)] = file;
+    if (hole) changes[extent_key(f.ino, 30)] = ExtentEntry{10, 0, std::nullopt, shrunk, {}};
+    changes[extent_key(f.ino, 40)] = ExtentEntry{10, 0, piece(4, 10), appended, appended};
+    changes[extent_key(f.ino, 50)] = ExtentEntry{10, 0, piece(5, 10), stamped(2002, 1, 101), appended};
+    out.root = tree.update(*base.root, store, changes);
+    out.clock[last.dot.author] = last.dot.sequence;
+    return out;
+  };
+  const Branch a = lay(Bounds{30, of_a, shrunk}, of_a, false);
+  const Branch b = lay(Bounds{10, of_b, Stamp{}}, of_b, true);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f.ino).size, 30u);
+    const auto map = extents(m, f.ino);
+    ASSERT_EQ(map.extents.size(), 2u);
+    EXPECT_EQ(map.extents[0].offset, 10u);
+    EXPECT_EQ(map.extents[0].piece, piece(4, 10));
+    EXPECT_EQ(map.extents[1].offset, 20u);
+    EXPECT_EQ(map.extents[1].piece, piece(5, 10));
   }
 }
 

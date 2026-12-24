@@ -25,7 +25,12 @@
 //                not yet started is not started.
 //   K.9          a file whose last name goes while held here keeps working, with no names, until
 //                its last hold goes; a hold of nothing is stale, a release of none invalid; the
-//                holds are bounded; end_session drops a session's holds.
+//                holds are bounded; end_session drops a session's holds. It keeps all its content:
+//                extents past the record's bound and extended attributes with it.
+//   Decision 71  an append goes at the end, and its later pieces give the group it answered; one asked
+//                again after its answer was lost is laid once, whether it had landed, was running or
+//                was never started; one whose answer came is forgotten; a group the engine never gave
+//                is invalid.
 
 #include <gtest/gtest.h>
 
@@ -495,6 +500,178 @@ TEST_F(MergedEngineTest, EndingASessionDropsItsHolds) {
   EXPECT_EQ(release(f.ino, 7).error, Error::invalid);
   // Its holds are counted no more: the bound has room for four again.
   for (int i = 0; i < 4; ++i) ASSERT_TRUE(hold(root_ino, 9).ok());
+}
+
+TEST_F(MergedEngineTest, AHeldFileKeepsItsKeyedContentAfterItsLastNameGoes) {
+  const Attr f = make(root_ino, "f").value;
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  // Every other block, so no two join and the file is keyed.
+  const uint64_t blocks = held_extents_max + 2;
+  for (uint64_t i = 0; i < blocks; ++i) {
+    const auto written = ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, i * 8192, piece(5, 4096), 0, 4096, owner, deadline, executor, done); });
+    ASSERT_TRUE(written.value.ok()) << meta::error_name(written.value.error);
+  }
+  ASSERT_TRUE(ask<Nothing>([&](auto executor, auto done) {
+                engine.setxattr(f.ino, "user.a", Bytes{1, 2}, meta::XattrFlag::either, owner, deadline, executor, done);
+              }).value.ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+
+  const auto map = ask<data::ExtentRange>([&](auto executor, auto done) { engine.extents(f.ino, 0, blocks * 8192, deadline, executor, done); });
+  ASSERT_TRUE(map.value.ok()) << meta::error_name(map.value.error);
+  EXPECT_EQ(map.value.value.extents.size(), blocks);
+  const auto value = ask<Bytes>([&](auto executor, auto done) { engine.getxattr(f.ino, "user.a", owner, deadline, executor, done); });
+  ASSERT_TRUE(value.value.ok()) << meta::error_name(value.value.error);
+  EXPECT_EQ(value.value.value, (Bytes{1, 2}));
+}
+
+class MergedEngineAppendTest : public MergedEngineTest {
+ protected:
+  using Answer = Outcome<Reply<meta::Appended>>;
+
+  MergedEngineAppendTest() : f(make(root_ino, "f").value) { timers.clear(); }
+
+  // Asks for 100 bytes of a piece of their own at the end, the answer to go to `got`.
+  void start(uint64_t sequence, std::optional<Answer>& got, Bytes group = {}, meta::SessionId session = 7) {
+    engine.append(f.ino, meta::AppendId{session, sequence}, std::move(group), piece(5, 100), 0, 100, owner, deadline, caller.get_executor(),
+                  [&got](Answer answer) { got = std::move(answer); });
+  }
+  Answer append(uint64_t sequence, Bytes group = {}, meta::SessionId session = 7) {
+    std::optional<Answer> got;
+    start(sequence, got, std::move(group), session);
+    drain();
+    EXPECT_TRUE(got.has_value());
+    return got ? *got : Answer::failure(Fault::failed, "not answered");
+  }
+  uint64_t size() { return getattr(f.ino).value.size; }
+
+  const Attr f;
+};
+
+TEST_F(MergedEngineAppendTest, AnAppendGoesAtTheEndAndItsNextPieceIsOfItsGroup) {
+  const Answer first = append(1);
+  ASSERT_TRUE(first.ok() && first.value.ok());
+  EXPECT_EQ(first.value.value.attr.size, 100u);
+  EXPECT_FALSE(first.value.value.group.empty());
+  const Answer second = append(2, first.value.value.group);
+  ASSERT_TRUE(second.ok() && second.value.ok());
+  EXPECT_EQ(second.value.value.attr.size, 200u);
+  EXPECT_EQ(second.value.value.group, first.value.value.group);
+  // Another write's first piece begins another group.
+  const Answer third = append(3);
+  ASSERT_TRUE(third.ok() && third.value.ok());
+  EXPECT_EQ(third.value.value.attr.size, 300u);
+  EXPECT_NE(third.value.value.group, first.value.value.group);
+}
+
+TEST_F(MergedEngineAppendTest, AGroupTheEngineNeverGaveIsInvalid) {
+  EXPECT_EQ(append(1, Bytes{1, 2, 3}).value.error, Error::invalid);
+  EXPECT_EQ(append(2, Bytes(48, 0)).value.error, Error::invalid);
+  EXPECT_EQ(size(), 0u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendThatLandedAfterItsDeadlineIsLaidOnce) {
+  // The deadline passes inside the commit: the append lands and its only caller hears timed_out.
+  std::optional<Answer> lost;
+  start(1, lost);
+  heads.before_commit([this] { timers.back()(); });
+  const uint64_t before = heads.commits();
+  drain();
+  ASSERT_TRUE(lost.has_value());
+  EXPECT_EQ(lost->fault, Fault::timed_out);
+  EXPECT_EQ(heads.commits(), before + 1);
+  EXPECT_EQ(size(), 100u);
+
+  const Answer again = append(1);
+  ASSERT_TRUE(again.ok() && again.value.ok());
+  EXPECT_EQ(again.value.value.attr.size, 100u);
+  EXPECT_EQ(heads.commits(), before + 1);
+  EXPECT_EQ(size(), 100u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendAskedAgainWhileItRunsJoinsIt) {
+  const uint64_t before = heads.commits();
+  std::optional<Answer> lost;
+  std::optional<Answer> joined;
+  start(1, lost);
+  timers.back()();
+  start(1, joined);
+  drain();
+  ASSERT_TRUE(lost.has_value());
+  EXPECT_EQ(lost->fault, Fault::timed_out);
+  ASSERT_TRUE(joined.has_value());
+  ASSERT_TRUE(joined->ok() && joined->value.ok());
+  EXPECT_EQ(joined->value.value.attr.size, 100u);
+  EXPECT_EQ(heads.commits(), before + 1);
+  EXPECT_EQ(size(), 100u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendNeverStartedIsLaidWhenAskedAgain) {
+  std::optional<Answer> lost;
+  start(1, lost);
+  timers.back()();
+  drain();
+  ASSERT_TRUE(lost.has_value());
+  EXPECT_EQ(lost->fault, Fault::timed_out);
+  EXPECT_EQ(size(), 0u);
+  EXPECT_TRUE(append(1).value.ok());
+  EXPECT_EQ(size(), 100u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendThatFailedIsLaidWhenAskedAgain) {
+  heads.fail_next();
+  EXPECT_EQ(append(1).fault, Fault::unavailable);
+  EXPECT_EQ(size(), 0u);
+  EXPECT_TRUE(append(1).value.ok());
+  EXPECT_EQ(size(), 100u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendThatFailedAfterItsDeadlineIsLaidWhenAskedAgain) {
+  // Its caller heard timed_out, not that it failed: the failure is not what asking again answers.
+  std::optional<Answer> lost;
+  start(1, lost);
+  heads.before_commit([this] {
+    timers.back()();
+    heads.fail_next();
+  });
+  drain();
+  ASSERT_TRUE(lost.has_value());
+  EXPECT_EQ(lost->fault, Fault::timed_out);
+  EXPECT_EQ(size(), 0u);
+  EXPECT_TRUE(append(1).value.ok());
+  EXPECT_EQ(size(), 100u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendKeptForItsSessionIsNotAnothersAnswer) {
+  std::optional<Answer> lost;
+  start(1, lost, {}, 7);
+  heads.before_commit([this] { timers.back()(); });
+  drain();
+  ASSERT_TRUE(lost.has_value());
+  ASSERT_EQ(lost->fault, Fault::timed_out);
+  // Another session's first append is its own, and leaves the kept one to be asked for.
+  const Answer other = append(1, {}, 8);
+  ASSERT_TRUE(other.ok() && other.value.ok());
+  EXPECT_EQ(other.value.value.attr.size, 200u);
+  const Answer again = append(1, {}, 7);
+  ASSERT_TRUE(again.ok() && again.value.ok());
+  EXPECT_EQ(again.value.value.attr.size, 100u);
+  EXPECT_EQ(size(), 200u);
+}
+
+TEST_F(MergedEngineAppendTest, SessionsNameTheirAppendsApart) {
+  EXPECT_TRUE(append(1, {}, 7).value.ok());
+  EXPECT_TRUE(append(1, {}, 8).value.ok());
+  EXPECT_EQ(size(), 200u);
+}
+
+TEST_F(MergedEngineAppendTest, AnAppendToAHeldFileWithNoNameIsLaidInItsCopy) {
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(append(1).value.ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  const Answer kept = append(2);
+  ASSERT_TRUE(kept.ok() && kept.value.ok());
+  EXPECT_EQ(kept.value.value.attr.size, 200u);
+  EXPECT_EQ(kept.value.value.attr.nlink, 0u);
 }
 
 }  // namespace

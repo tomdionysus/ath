@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "ath/meta/namespace.h"
 #include "ath/meta/ports.h"
@@ -100,6 +101,22 @@ class MetadataFake final : public meta::Metadata {
     run(std::move(executor), std::move(done),
         [&] { return checked({ino}, [&] { return _space.write(ino.ino, offset, piece, piece_offset, length, caller); }); });
   }
+  void append(meta::InodeRef ino, meta::AppendId id, meta::Bytes group, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
+              Deadline, Executor executor, meta::Answer<meta::Appended> done) override {
+    run(std::move(executor), std::move(done), [&] {
+      return checked({ino}, [&]() -> meta::Reply<meta::Appended> {
+        appends.push_back(Append{id, group, length});
+        const auto key = std::make_pair(id.session, ino.ino);
+        const auto held = _laid.find(key);
+        if (held != _laid.end() && held->second.first == id.sequence) return meta::Reply<meta::Appended>::success(held->second.second);
+        auto laid = _space.append(ino.ino, piece, piece_offset, length, caller);
+        if (!laid.ok()) return meta::refuse(laid.error);
+        meta::Appended out{std::move(laid.value), group.empty() ? meta::Bytes{++_groups} : group};
+        _laid.insert_or_assign(key, std::make_pair(id.sequence, out));
+        return meta::Reply<meta::Appended>::success(std::move(out));
+      });
+    });
+  }
   void punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
     run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.punch(ino.ino, offset, length, caller); }); });
   }
@@ -121,6 +138,8 @@ class MetadataFake final : public meta::Metadata {
     _failure = fault;
     _failures = count;
   }
+  // The next `count` calls are decided and kept, and their answers lost: the caller is told timed_out.
+  void lose_next(int count = 1) { _losses = count; }
   // While held, answers wait in order until release_answers().
   void hold_answers(bool on) { _holding = on; }
   void release_answers() {
@@ -137,6 +156,13 @@ class MetadataFake final : public meta::Metadata {
   void rebirth(meta::Ino ino) { _reborn[ino] = generation(ino) + 1; }
 
   int calls = 0;
+  // Every append asked for that named a file, in order, a repeat too.
+  struct Append {
+    meta::AppendId id;
+    meta::Bytes group;
+    uint64_t length = 0;
+  };
+  std::vector<Append> appends;
 
  private:
   template <typename T, typename Op>
@@ -148,6 +174,10 @@ class MetadataFake final : public meta::Metadata {
       answer = dannan::contract::Outcome<meta::Reply<T>>::failure(_failure, "the fake was told to fail");
     } else {
       answer = dannan::contract::Outcome<meta::Reply<T>>::success(op());
+      if (_losses > 0) {
+        --_losses;
+        answer = dannan::contract::Outcome<meta::Reply<T>>::failure(dannan::contract::Fault::timed_out, "the fake was told to lose the answer");
+      }
     }
     std::function<void()> deliver = [done = std::move(done), answer = std::move(answer)]() mutable { done(std::move(answer)); };
     if (_holding) {
@@ -162,6 +192,7 @@ class MetadataFake final : public meta::Metadata {
     return it == _reborn.end() ? meta::Namespace::generation : it->second;
   }
   void restamp(meta::Attr& attr) const { attr.generation = generation(attr.ino); }
+  void restamp(meta::Appended& appended) const { restamp(appended.attr); }
   void restamp(meta::DirPage& page) const {
     for (auto& entry : page.entries) restamp(entry.attr);
   }
@@ -182,6 +213,10 @@ class MetadataFake final : public meta::Metadata {
   std::map<meta::Ino, meta::Generation> _reborn;
   dannan::contract::Fault _failure = dannan::contract::Fault::none;
   int _failures = 0;
+  int _losses = 0;
+  // The last append each session laid on each file, by its sequence, and the groups begun.
+  std::map<std::pair<meta::SessionId, meta::Ino>, std::pair<uint64_t, meta::Appended>> _laid;
+  uint8_t _groups = 0;
   bool _holding = false;
   std::deque<std::pair<Executor, std::function<void()>>> _held;
 };

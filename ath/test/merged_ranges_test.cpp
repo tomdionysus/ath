@@ -16,6 +16,13 @@
 // - merged, each range is the side's whose change to it stands, whichever side is the primary;
 // - a side yields a change only where the two changed one range unseen, and then its latest;
 // - the size is the one set by the change that stands, and no less than the end of the data.
+//
+// And against M.7b and decision 71, for appends:
+// - an append goes at the end and leaves the size last set alone;
+// - a change at an offset inside the appends fixes those up to the last it touches, and no others;
+// - appends neither side saw both stand, ordered by group and then stamp, so a group is never split;
+// - an append the other side saw and no longer holds stays gone;
+// - appends out of order, apart, before other ranges or without a piece are refused.
 
 #include <gtest/gtest.h>
 
@@ -144,8 +151,9 @@ struct Sides {
       if (there != here) return Picked{there, false};
       return Picked{mine < theirs, !there};
     };
+    const auto saw = [&](bool by_secondary, const Stamp& stamp) { return (by_secondary ? secondary_saw : primary_saw).contains(stamp.time); };
     return merge_ranges(RangeSide{primary.ranges(), primary.bounds(), primary.size()}, RangeSide{secondary.ranges(), secondary.bounds(), secondary.size()},
-                        born, pick);
+                        born, pick, saw);
   }
 };
 
@@ -226,6 +234,110 @@ TEST(MergedRangesTest, AnEarlierShrinkLeavesALaterUnseenWritePastIt) {
   ASSERT_TRUE(sides.secondary.truncate(20, stamp(3)));
   // Between the shrink's size and the write, the hole is the shrink's.
   expect_merged(sides, {laid(0, 20, 1, 40, 0, 2), hole(20, 10, 3), laid(30, 10, 4, 10, 0, 4)}, 40, std::nullopt, stamp(3));
+}
+
+// A whole piece of `length` bytes appended by the change at `time`, in the group of the change at `group`.
+Range appended(uint64_t offset, uint64_t length, uint8_t tag, int64_t group, int64_t time) {
+  Range out = laid(offset, length, tag, length, 0, time);
+  out.group = stamp(group);
+  return out;
+}
+
+TEST(MergedRangesTest, AnAppendGoesAtTheEndAndLeavesTheSizeLastSet) {
+  Ranges r;
+  ASSERT_TRUE(r.write(0, piece(1, 10), 0, 10, stamp(2)));
+  ASSERT_TRUE(r.append(piece(3, 5), 0, 5, stamp(3), stamp(3)));
+  ASSERT_TRUE(r.append(piece(4, 6), 0, 6, stamp(3), stamp(4)));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 1, 10, 0, 2), appended(10, 5, 3, 3, 3), appended(15, 6, 4, 3, 4)}));
+  EXPECT_EQ(r.size(), 21u);
+  EXPECT_EQ(r.bounds(), (Bounds{10, stamp(2), Stamp{}}));
+}
+
+TEST(MergedRangesTest, AWriteInsideTheAppendsFixesThoseUpToTheLastItTouches) {
+  Ranges r;
+  ASSERT_TRUE(r.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
+  ASSERT_TRUE(r.append(piece(3, 10), 0, 10, stamp(3), stamp(3)));
+  ASSERT_TRUE(r.append(piece(4, 10), 0, 10, stamp(4), stamp(4)));
+  ASSERT_TRUE(r.write(12, piece(5, 3), 0, 3, stamp(5)));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 10, 2, 10, 0, 5), laid(10, 2, 3, 10, 0, 5), laid(12, 3, 5, 3, 0, 5), laid(15, 5, 3, 10, 5, 5),
+                                            appended(20, 10, 4, 4, 4)}));
+  EXPECT_EQ(r.bounds(), (Bounds{20, stamp(5), Stamp{}}));
+  EXPECT_EQ(r.size(), 30u);
+}
+
+TEST(MergedRangesTest, AppendsNeitherSawBothStandInOrder) {
+  Ranges base;
+  ASSERT_TRUE(base.write(0, piece(1, 10), 0, 10, stamp(2)));
+  Sides sides{base, base, {1, 2, 3, 6}, {1, 2, 4}};
+  ASSERT_TRUE(sides.primary.append(piece(3, 5), 0, 5, stamp(3), stamp(3)));
+  ASSERT_TRUE(sides.primary.append(piece(6, 5), 0, 5, stamp(6), stamp(6)));
+  ASSERT_TRUE(sides.secondary.append(piece(4, 7), 0, 7, stamp(4), stamp(4)));
+  expect_merged(sides, {laid(0, 10, 1, 10, 0, 2), appended(10, 5, 3, 3, 3), appended(15, 7, 4, 4, 4), appended(22, 5, 6, 6, 6)}, 27, std::nullopt,
+                std::nullopt);
+}
+
+TEST(MergedRangesTest, AnotherNodesAppendNeverSplitsAGroup) {
+  Sides sides{{}, {}, {1, 3, 5}, {1, 4}};
+  ASSERT_TRUE(sides.primary.append(piece(3, 5), 0, 5, stamp(3), stamp(3)));
+  ASSERT_TRUE(sides.primary.append(piece(5, 5), 0, 5, stamp(3), stamp(5)));
+  ASSERT_TRUE(sides.secondary.append(piece(4, 5), 0, 5, stamp(4), stamp(4)));
+  expect_merged(sides, {appended(0, 5, 3, 3, 3), appended(5, 5, 5, 3, 5), appended(10, 5, 4, 4, 4)}, 15, std::nullopt, std::nullopt);
+}
+
+TEST(MergedRangesTest, AnAppendTheOtherSideSawAndCutStaysGone) {
+  Ranges base;
+  ASSERT_TRUE(base.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
+  Sides sides{base, base, {1, 2, 3}, {1, 2, 4}};
+  ASSERT_TRUE(sides.primary.append(piece(3, 5), 0, 5, stamp(3), stamp(3)));
+  ASSERT_TRUE(sides.secondary.truncate(0, stamp(4)));
+  // The append the truncate had not seen stands; nothing was lost unseen, so neither side yields.
+  expect_merged(sides, {appended(0, 5, 3, 3, 3)}, 5, std::nullopt, std::nullopt);
+}
+
+TEST(MergedRangesTest, AnAppendGoesPastAHoleAMergeLeftBeyondTheSize) {
+  auto r = Ranges::of(Bounds{10, stamp(4), Stamp{}}, {hole(20, 10, 3)});
+  ASSERT_TRUE(r.has_value());
+  ASSERT_TRUE(r->append(piece(5, 5), 0, 5, stamp(5), stamp(5)));
+  EXPECT_EQ(r->ranges(), (std::vector<Range>{hole(20, 10, 3), appended(30, 5, 5, 5, 5)}));
+  EXPECT_EQ(r->size(), 35u);
+  EXPECT_TRUE(r->whole());
+  // A part of a file may start its appends anywhere past the size; a whole one may not.
+  const auto apart = Ranges::of(Bounds{10, stamp(4), Stamp{}}, {appended(30, 5, 5, 5, 5)});
+  ASSERT_TRUE(apart.has_value());
+  EXPECT_FALSE(apart->whole());
+}
+
+TEST(MergedRangesTest, APunchInsideTheAppendsFixesThoseUpToTheLastItTouches) {
+  Ranges r;
+  ASSERT_TRUE(r.append(piece(2, 10), 0, 10, stamp(2), stamp(2)));
+  ASSERT_TRUE(r.append(piece(3, 10), 0, 10, stamp(3), stamp(3)));
+  r.punch(5, 5, stamp(4));
+  EXPECT_EQ(r.ranges(), (std::vector<Range>{laid(0, 5, 2, 10, 0, 4), hole(5, 5, 4), appended(10, 10, 3, 3, 3)}));
+  EXPECT_EQ(r.bounds(), (Bounds{10, stamp(4), Stamp{}}));
+  EXPECT_EQ(r.size(), 20u);
+}
+
+TEST(MergedRangesTest, AGroupsLaterPieceGoesBeforeALaterGroup) {
+  auto r = Ranges::of(Bounds{}, {appended(0, 5, 3, 3, 3), appended(5, 5, 4, 4, 4)});
+  ASSERT_TRUE(r.has_value());
+  ASSERT_TRUE(r->append(piece(6, 7), 0, 7, stamp(3), stamp(6)));
+  EXPECT_EQ(r->ranges(), (std::vector<Range>{appended(0, 5, 3, 3, 3), appended(5, 7, 6, 3, 6), appended(12, 5, 4, 4, 4)}));
+}
+
+TEST(MergedRangesTest, AppendsThatCannotStandAreRefused) {
+  const Bounds none{};
+  EXPECT_TRUE(Ranges::of(none, {appended(0, 5, 3, 3, 3), appended(5, 5, 4, 4, 4)}).has_value());
+  // Out of order, with a gap, before a range that is no append, and without a piece.
+  EXPECT_FALSE(Ranges::of(none, {appended(0, 5, 4, 4, 4), appended(5, 5, 3, 3, 3)}).has_value());
+  EXPECT_FALSE(Ranges::of(none, {appended(0, 5, 3, 3, 3), appended(6, 5, 4, 4, 4)}).has_value());
+  EXPECT_FALSE(Ranges::of(none, {appended(0, 5, 3, 3, 3), laid(5, 5, 4, 5, 0, 4)}).has_value());
+  Range empty = hole(0, 5, 3);
+  empty.group = stamp(3);
+  EXPECT_FALSE(Ranges::of(none, {empty}).has_value());
+  Ranges r;
+  EXPECT_FALSE(r.append(piece(1, 10), 5, 6, stamp(2), stamp(2)));
+  EXPECT_FALSE(r.append(piece(1, 10), 0, 0, stamp(2), stamp(2)));
+  EXPECT_EQ(r, Ranges{});
 }
 
 }  // namespace

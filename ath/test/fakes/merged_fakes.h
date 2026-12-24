@@ -62,6 +62,12 @@ class HeadsFake final : public merged::Heads {
   }
 
   void commit(const dagda::heads::MutationFactory& factory) override {
+    std::function<void()> first;
+    {
+      dannan::contract::Lock lock(_mutex);
+      first = std::exchange(_before_commit, nullptr);
+    }
+    if (first) first();
     dannan::contract::Lock lock(_mutex);
     if (_failures > 0) {
       --_failures;
@@ -91,6 +97,11 @@ class HeadsFake final : public merged::Heads {
   void adopt(dagda::heads::State head) {
     dannan::contract::Lock lock(_mutex);
     _head = std::move(head);
+  }
+  // The next commit, once begun, runs `what` first: what happens while it is under way.
+  void before_commit(std::function<void()> what) {
+    dannan::contract::Lock lock(_mutex);
+    _before_commit = std::move(what);
   }
   // The next `count` reads and commits throw, changing nothing.
   void fail_next(int count = 1) {
@@ -135,6 +146,7 @@ class HeadsFake final : public merged::Heads {
   const dannan::contract::WallClock& _wall;
   uint64_t _sequence DANNAN_GUARDED_BY(_mutex) = 0;
   int _failures DANNAN_GUARDED_BY(_mutex) = 0;
+  std::function<void()> _before_commit DANNAN_GUARDED_BY(_mutex);
   Reconfigure _reconfigure DANNAN_GUARDED_BY(_mutex);
   uint64_t _policy_commits DANNAN_GUARDED_BY(_mutex) = 0;
 };

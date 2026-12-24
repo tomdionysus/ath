@@ -28,6 +28,8 @@
 //   (inode, end) each; a keyed write, punch or truncate reads and changes only its range's entries
 //   and its neighbours', and answers as the same change to one whole map would; growing a keyed
 //   file changes its record alone; unlink leaves its entries for collection (decision 41);
+// - M.7b: an append goes at the end and answers its group; a keyed one changes one entry, and a change
+//   inside a keyed file's appends answers as the same to its ranges whole;
 // - decision 45: the volume's record is written once, never over another, and read back;
 // - M.26: every operation is judged by the limits in the volume's record, the defaults before it;
 // - a mutation's delta, applied to its parent, gives the head the mutation made; its claims name
@@ -41,6 +43,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -128,8 +131,10 @@ class MergedEditTest : public ::testing::Test {
   Edit edit(Prefix prefix = 1) {
     ++_time;
     ++_sequence;
-    return Edit(tree, root, store, stamp(_time, 1, _sequence), prefix, draws.draw());
+    return Edit(tree, root, store, last_stamp(), prefix, draws.draw());
   }
+  // The stamp of the change last made.
+  Stamp last_stamp() const { return stamp(_time, 1, _sequence); }
 
   // Commits a change: its set on the tree.
   void keep(const Edit& change) {
@@ -1042,6 +1047,132 @@ TEST_F(MergedEditKeyedTest, AKeyedChangeTouchesOnlyItsRange) {
   ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_size(1005), owner); }).ok());
   ASSERT_TRUE(model.truncate(1005));
   expect_as(f.ino, model);
+}
+
+// A keyed file of appends, each change beside the same one to its ranges whole.
+class MergedEditAppendTest : public MergedEditKeyedTest {
+ protected:
+  static constexpr uint64_t each = 10;
+
+  MergedEditAppendTest() {
+    f = make(root_ino, "f", regular()).ino;
+    for (size_t i = 0; i < held_extents_max + 8; ++i) append({});
+    EXPECT_TRUE(record(f).keyed);
+  }
+
+  // Appends ten bytes and answers the group.
+  Stamp append(const Stamp& group) {
+    const auto laid = run([&](Edit& e) { return e.append(f, group, piece(3, each), 0, each, owner); });
+    EXPECT_TRUE(laid.ok()) << meta::error_name(laid.error);
+    const Stamp made = last_stamp();
+    EXPECT_EQ(laid.value.group, group == Stamp{} ? made : group);
+    EXPECT_TRUE(whole.append(piece(3, each), 0, each, laid.value.group, made));
+    EXPECT_EQ(laid.value.attr.size, whole.size());
+    return laid.value.group;
+  }
+
+  // Makes a change to the file, and the same to the ranges with its stamp.
+  void both(const std::function<bool(Edit&)>& change, const std::function<void(const Stamp&)>& model) {
+    EXPECT_TRUE(run(change));
+    model(last_stamp());
+    expect_whole();
+  }
+
+  void expect_whole() {
+    std::vector<Range> held;
+    for (const auto& [key, entry] : entries(f)) {
+      held.push_back(Range{extent_of_key(key)->second - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group});
+    }
+    EXPECT_EQ(held, whole.ranges());
+    const FileRecord r = record(f);
+    EXPECT_EQ(r.extents.bounds(), whole.bounds());
+    EXPECT_EQ(r.size(), whole.size());
+    uint64_t stored = 0;
+    for (const auto& range : held) stored += range.piece ? range.length : 0;
+    EXPECT_EQ(r.stored, stored);
+  }
+
+  Ino f = 0;
+  Ranges whole;
+};
+
+// M.7b: an append to a long file is its own entry and the record, whatever the file's length.
+TEST_F(MergedEditAppendTest, AKeyedAppendChangesOneEntry) {
+  expect_whole();
+  const uint64_t end = whole.size();
+  Edit change = edit();
+  ASSERT_TRUE(change.append(f, {}, piece(3, each), 0, each, owner).ok());
+  EXPECT_EQ(change.changes().size(), 2u);
+  EXPECT_TRUE(change.changes().count(file_key(f)));
+  EXPECT_TRUE(change.changes().count(extent_key(f, end + each)));
+  EXPECT_EQ(change.introduced().size(), 1u);
+}
+
+TEST_F(MergedEditAppendTest, AKeyedGroupsLaterPieceMovesALaterGroupAlong) {
+  const Stamp first = append({});
+  append({});
+  append(first);
+  expect_whole();
+}
+
+// M.7b: an append goes at the end the file has when it is committed, though the committing node's clock
+// is behind the appends held, or stands still, or steps back within one flush.
+TEST_F(MergedEditAppendTest, AnAppendByAClockBehindGoesAtTheEnd) {
+  const Ino short_file = make(root_ino, "short", regular()).ino;
+  ASSERT_TRUE(run([&](Edit& e) { return e.append(short_file, {}, piece(3, each), 0, each, owner); }).ok());
+  uint8_t tag = 10;
+  uint64_t sequence = 5000;
+  for (const Ino ino : {short_file, f}) {
+    // Each a change at one early time, its piece told by its tag.
+    const auto late = [&](const Stamp& group) {
+      const uint64_t end = attr(ino).size;
+      Edit change(tree, root, store, stamp(1, 1, ++sequence), 1, draws.draw());
+      const auto laid = change.append(ino, group, piece(++tag, each), 0, each, owner);
+      EXPECT_TRUE(laid.ok()) << meta::error_name(laid.error);
+      keep(change);
+      const auto at_end = edit().extents(ino, end, each);
+      EXPECT_TRUE(at_end.ok());
+      EXPECT_EQ(at_end.value.size, end + each);
+      EXPECT_EQ(at_end.value.extents, (std::vector<data::Extent>{{end, each, piece(tag, each), 0}}));
+      return laid.value.group;
+    };
+    const Stamp group = late({});
+    EXPECT_EQ(late(group), group);
+    EXPECT_EQ(late(group), group);
+    EXPECT_LT(group, late({}));
+  }
+}
+
+// K.9's changes carry a time alone: two appends in one reading of the clock are two appends.
+TEST_F(MergedEditAppendTest, AppendsUnderOneStampAreEachLaid) {
+  for (int i = 0; i < 2; ++i) {
+    const uint64_t end = attr(f).size;
+    Stamp only_time;
+    only_time.time = 1000000;
+    Edit change(tree, root, store, only_time, 1, draws.draw());
+    ASSERT_TRUE(change.append(f, {}, piece(3, each), 0, each, owner).ok());
+    keep(change);
+    EXPECT_EQ(attr(f).size, end + each);
+  }
+}
+
+TEST_F(MergedEditAppendTest, KeyedChangesInsideTheAppendsAnswerAsTheWholeRangesDo) {
+  both([&](Edit& e) { return e.write(f, 105, piece(5, 20), 0, 20, owner).ok(); },
+       [&](const Stamp& at) { ASSERT_TRUE(whole.write(105, piece(5, 20), 0, 20, at)); });
+  // Those past the change are appends still.
+  EXPECT_TRUE(whole.ranges().back().appended());
+  both([&](Edit& e) { return e.punch(f, 200, 15, owner).ok(); }, [&](const Stamp& at) { whole.punch(200, 15, at); });
+  // Below the appends that are left, which stay as they are.
+  both([&](Edit& e) { return e.write(f, 0, piece(6, 10), 0, 10, owner).ok(); }, [&](const Stamp& at) { ASSERT_TRUE(whole.write(0, piece(6, 10), 0, 10, at)); });
+  append({});
+  expect_whole();
+  const uint64_t past = whole.size() + 100;
+  both([&](Edit& e) { return e.write(f, past, piece(7, 10), 0, 10, owner).ok(); },
+       [&](const Stamp& at) { ASSERT_TRUE(whole.write(past, piece(7, 10), 0, 10, at)); });
+  append({});
+  both([&](Edit& e) { return e.setattr(f, set_size(305), owner).ok(); }, [&](const Stamp& at) { ASSERT_TRUE(whole.truncate(305, at)); });
+  append({});
+  expect_whole();
 }
 
 TEST_F(MergedEditKeyedTest, KeyedChangesAnswerAsOneWholeMap) {

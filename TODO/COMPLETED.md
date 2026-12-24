@@ -2,6 +2,24 @@
 
 The record, newest first, with the gate counts.
 
+## The append merge on the merged engine (M.7b, 2026-12-24)
+
+Decisions 71 and 72. Twenty-one mutants, each one handling taken out, run once each. Eighteen were caught at once.
+Three passed unseen and got a forced test, each then shown red on its mutant: a refusal kept for the retry
+(`AnAppendThatFailedAfterItsDeadlineIsLaidWhenAskedAgain`), two sessions sharing one attempt
+(`AnAppendKeptForItsSessionIsNotAnothersAnswer`), and an append held alike after one that differs left out of the merge
+(`AnAppendHeldAlikeAfterOneThatDiffersIsKept`). Green on mars, Dannan 0.14.2 and Dagda 0.8.5: `check` clean, `release`
+438 of 438 (45 more than the last gate). The fuzz target was checked with `-fsyntax-only`; it was not run.
+
+- An `O_APPEND` write is laid at the end the file has when it commits. Two sides' appends all stand, in M.7's order,
+  with no conflict; the pieces of one write stay together by their group.
+- An append is named by its session and a number. One whose answer was lost is asked again under its name and lands once.
+- The filesystem queues a file's appends: a look waits for one being committed, and settles one in doubt first.
+- A keyed log's merge leaves out the appends both sides hold alike from the first, so it costs what was appended. When
+  that run would move, the merge is done again with every entry.
+- Mended with it (K.9): a file removed while open lost its keyed extents and its extended attributes; its kept copy
+  now holds them.
+
 ## The range merge on the merged engine (M.7a, M.24, 2026-12-23)
 
 Decisions 63 and 68 to 70. Red first: on the old code 7 of the first 8 range tests failed on their merge asserts and

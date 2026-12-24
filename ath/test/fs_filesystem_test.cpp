@@ -18,7 +18,9 @@
 //   against the handle bound (ENFILE), and with O_TRUNC empties the file; a handle is used only for
 //   the access it was opened for (EBADF).
 // - A size change and a punch land after every write made before them (D.7 to D.9); append writes at
-//   the end (D.4).
+//   the end the file has when it is committed (D.4, M.7b), one flush's appends sharing a group.
+// - An append whose answer was lost is asked for again under its name and lands once, and this session
+//   never sees appended bytes twice or misses them (decision 71).
 // - Each operation answers by its deadline, on the injected time; every answer is posted to the
 //   executor given, never made inline.
 // - stop commits what is buffered, ends the session's holds and refuses every later call.
@@ -514,6 +516,246 @@ TEST_F(FilesystemTest, AppendWritesAtTheEnd) {  // D.4
   const auto got = read(plain, 0, 100);
   ASSERT_TRUE(got.ok() && got.value.ok());
   EXPECT_EQ(got.value.value, text("abcdeXY"));
+}
+
+TEST_F(FilesystemTest, AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing) {  // M.7b
+  const meta::Ino ino = make("f");
+  const Handle mine = opened(ino, OpenFlags{true, true, true, false});
+  ASSERT_TRUE(write(mine, 0, text("mine")).ok());
+  // Another session's append reaches the file first, as a merge brings another node's.
+  fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins}, time, strand, session + 1, fs::Limits{},
+                       dannan::status::ScopedLogger(dannan::status::null_sink(), "fs"));
+  const auto theirs = await<Handle>([&](auto done) { other.open(ino, OpenFlags{true, true, true, false}, alice, deadline, io.get_executor(), done); });
+  ASSERT_TRUE(theirs.ok() && theirs.value.ok());
+  ASSERT_TRUE(await<uint64_t>([&](auto done) { other.write(theirs.value.value, 0, text("theirs"), deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(await<Nothing>([&](auto done) { other.flush(theirs.value.value, deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(flush(mine).ok());
+  EXPECT_EQ(committed_size(ino), 10u);
+  const auto got = read(mine, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("theirsmine"));
+}
+
+constexpr OpenFlags appending{true, true, true, false};
+
+TEST_F(FilesystemTest, OneFlushsAppendsShareAGroup) {  // M.7b
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  const data::Bytes first = pattern(3000, 1);
+  const data::Bytes second = pattern(100, 9);
+  ASSERT_TRUE(write(handle, 0, first).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_TRUE(write(handle, 0, second).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  // Three pieces, then one of a later flush: the first of each flush begins a group.
+  ASSERT_EQ(metadata.appends.size(), 4u);
+  EXPECT_TRUE(metadata.appends[0].group.empty());
+  EXPECT_FALSE(metadata.appends[1].group.empty());
+  EXPECT_EQ(metadata.appends[2].group, metadata.appends[1].group);
+  EXPECT_TRUE(metadata.appends[3].group.empty());
+  for (size_t i = 1; i < metadata.appends.size(); ++i) EXPECT_GT(metadata.appends[i].id.sequence, metadata.appends[i - 1].id.sequence);
+  EXPECT_EQ(metadata.appends[0].id.session, session);
+  EXPECT_EQ(pins.count(session), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  data::Bytes whole = first;
+  whole.insert(whole.end(), second.begin(), second.end());
+  const auto got = read(handle, 0, 4096);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, whole);
+}
+
+TEST_F(FilesystemTest, AnAppendWhoseAnswerWasLostIsAskedAgainAndLandsOnce) {  // decision 71
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("once")).ok());
+  metadata.lose_next();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+  // Bytes appended since are another piece: the one in doubt keeps its bytes and its name.
+  ASSERT_TRUE(write(handle, 0, text("more")).ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+  ASSERT_EQ(metadata.appends.size(), 3u);
+  EXPECT_EQ(metadata.appends[1].id.sequence, metadata.appends[0].id.sequence);
+  EXPECT_EQ(metadata.appends[1].length, 4u);
+  EXPECT_NE(metadata.appends[2].id.sequence, metadata.appends[1].id.sequence);
+  EXPECT_EQ(committed_size(ino), 8u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, AReadSettlesAnAppendInDoubtFirst) {  // read-your-writes, decision 71
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("once")).ok());
+  metadata.lose_next();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, text("once"));
+  EXPECT_EQ(committed_size(ino), 4u);
+}
+
+TEST_F(FilesystemTest, ALookThatCannotSettleAnAppendFails) {  // decision 71
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("once")).ok());
+  metadata.lose_next();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  pieces.fail_next(Fault::unavailable);
+  EXPECT_EQ(getattr(ino).fault, Fault::unavailable);
+  const auto attr = getattr(ino);
+  ASSERT_TRUE(attr.ok() && attr.value.ok());
+  EXPECT_EQ(attr.value.value.size, 4u);
+}
+
+TEST_F(FilesystemTest, ALookDuringAnAppendsCommitWaitsForIt) {  // read-your-writes, decision 71
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  metadata.hold_answers(true);
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  std::optional<Outcome<Reply<data::Bytes>>> got;
+  std::optional<Outcome<Reply<meta::Attr>>> attr;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(metadata.held(), 1u);
+  // The append has landed and this session does not know it. More is appended behind it.
+  ASSERT_TRUE(write(handle, 0, text("de")).ok());
+  filesystem.read(handle, 0, 100, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> out) { got = std::move(out); });
+  filesystem.getattr(ino, deadline, io.get_executor(), [&](Outcome<Reply<meta::Attr>> out) { attr = std::move(out); });
+  io.restart();
+  io.run();
+  EXPECT_EQ(metadata.held(), 1u);
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(flushed && flushed->ok() && flushed->value.ok());
+  ASSERT_TRUE(got && got->ok() && got->value.ok());
+  EXPECT_EQ(got->value.value, text("abcde"));
+  ASSERT_TRUE(attr && attr->ok() && attr->value.ok());
+  EXPECT_EQ(attr->value.value.size, 5u);
+}
+
+TEST_F(FilesystemTest, ALookOvertakenByAnAppendLooksAgain) {  // read-your-writes, decision 71
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  std::optional<Outcome<Reply<data::Bytes>>> got;
+  std::optional<Outcome<Reply<meta::Attr>>> attr;
+  // Both look at the file before the append is committed, and hear of it after.
+  metadata.hold_answers(true);
+  filesystem.read(handle, 0, 100, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> out) { got = std::move(out); });
+  filesystem.getattr(ino, deadline, io.get_executor(), [&](Outcome<Reply<meta::Attr>> out) { attr = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(metadata.held(), 2u);
+  metadata.hold_answers(false);
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_EQ(committed_size(ino), 3u);
+  metadata.release_answers();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(got && got->ok() && got->value.ok());
+  EXPECT_EQ(got->value.value, text("abc"));
+  ASSERT_TRUE(attr && attr->ok() && attr->value.ok());
+  EXPECT_EQ(attr->value.value.size, 3u);
+}
+
+TEST_F(FilesystemTest, AReadLeavesOutWhatWasAppendedAfterItAsked) {
+  const meta::Ino ino = make("f");
+  const Handle appender = opened(ino, appending);
+  const Handle plain = opened(ino);
+  std::optional<Outcome<Reply<data::Bytes>>> got;
+  metadata.hold_answers(true);
+  filesystem.read(plain, 0, 100, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> out) { got = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(metadata.held(), 1u);
+  // The append follows the range, which the read has not seen.
+  ASSERT_TRUE(write(plain, 0, text("abc")).ok());
+  ASSERT_TRUE(write(appender, 0, text("de")).ok());
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(got && got->ok() && got->value.ok());
+  EXPECT_TRUE(got->value.value.empty());
+}
+
+TEST_F(FilesystemTest, GetattrCountsARangeCommittedWhileItLooks) {  // read-your-writes
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  std::optional<Outcome<Reply<meta::Attr>>> attr;
+  metadata.hold_answers(true);
+  filesystem.getattr(ino, deadline, io.get_executor(), [&](Outcome<Reply<meta::Attr>> out) { attr = std::move(out); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(metadata.held(), 1u);
+  metadata.hold_answers(false);
+  ASSERT_TRUE(flush(handle).ok());
+  metadata.release_answers();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(attr && attr->ok() && attr->value.ok());
+  EXPECT_EQ(attr->value.value.size, 3u);
+}
+
+TEST_F(FilesystemTest, AWriteAfterAnAppendLiesOverIt) {  // read-your-writes
+  const meta::Ino ino = make("f");
+  const Handle appender = opened(ino, appending);
+  const Handle plain = opened(ino);
+  ASSERT_TRUE(write(appender, 0, text("abcdef")).ok());
+  ASSERT_TRUE(write(plain, 2, text("XY")).ok());
+  ASSERT_TRUE(write(appender, 0, text("gh")).ok());
+  const auto before = read(plain, 0, 100);
+  ASSERT_TRUE(before.ok() && before.value.ok());
+  EXPECT_EQ(before.value.value, text("abXYefgh"));
+  ASSERT_TRUE(flush(plain).ok());
+  const auto after = read(plain, 0, 100);
+  ASSERT_TRUE(after.ok() && after.value.ok());
+  EXPECT_EQ(after.value.value, text("abXYefgh"));
+  EXPECT_EQ(committed_size(ino), 8u);
+}
+
+TEST_F(FilesystemTest, ASizeChangeAndAPunchLandAfterEarlierAppends) {  // D.7 to D.9
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("abcdef")).ok());
+  meta::SetAttr set;
+  set.size = 4;
+  ASSERT_TRUE(await<meta::Attr>([&](auto done) { filesystem.setattr(ino, set, alice, deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(write(handle, 0, text("gh")).ok());
+  ASSERT_TRUE(await<meta::Attr>([&](auto done) { filesystem.punch(ino, 3, 2, alice, deadline, io.get_executor(), done); }).ok());
+  const auto got = read(handle, 0, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, (data::Bytes{'a', 'b', 'c', 0, 0, 'h'}));
+}
+
+TEST_F(FilesystemBoundTest, AnAppendPastTheBoundFlushesFirst) {  // decision 15
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, pattern(4096, 1)).ok());
+  ASSERT_TRUE(write(handle, 0, pattern(4096, 2)).ok());
+  EXPECT_EQ(filesystem.dirty_bytes(), 8192u);
+  EXPECT_EQ(committed_size(ino), 0u);
+  const auto wrote = write(handle, 0, pattern(10, 3));
+  ASSERT_TRUE(wrote.ok() && wrote.value.ok());
+  EXPECT_EQ(committed_size(ino), 8192u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 10u);
+}
+
+TEST_F(FilesystemTest, AStaleFileTakesItsAppends) {  // C.6
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, pattern(2000, 1)).ok());
+  metadata.rebirth(ino);
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok());
+  EXPECT_EQ(flushed.value.error, Error::stale);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
 }
 
 TEST_F(FilesystemTest, AnOpenFileOutlivesItsLastName) {  // K.9

@@ -20,34 +20,21 @@ sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`T
 Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
 in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
 truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
-further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), hard links (decision 66) and
-the range merge (`TODO/COMPLETED.md`). Dagda's H9 (an empty delta commits
+further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), hard links (decision 66), the
+range merge and the append merge (`TODO/COMPLETED.md`). Dagda's H9 (an empty delta commits
 the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
 Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
 carries it.
 
-The range merge is done (decisions 63, 68 to 70): `release` 393 of 393 (`TODO/COMPLETED.md`). Next on the critical
-path is the append merge: both sides' appends kept, in M.7's order; on develop two appends conflict over the
-range they share. Its rule (M.7b, `docs/operations.md`) and form (decisions 71 and 72) are written, and LLMS.yaml says
-so; what is left is below.
-- Written, uncommitted and unformatted: `ath/merged/{ranges,merge,format,edit,engine}`, `ath/meta/{ports.h,namespace}`,
-  `ath/fs/filesystem.{h,cpp}`, the fakes, the format fuzz target and the tests. Built and run once on the mars node
-  (`build/append-run.log`): 433 of 433, the buffered append's test, red before, among them. The `release` step does not
-  build the fuzz target: check it with g++ `-fsyntax-only -Werror`.
-- With it, a fault in K.9: `Engine::keep_held` copied a removed file's record alone, so an open file lost its keyed
-  extents and its extended attributes. The copy takes the content entries too, with a test.
-- The keyed merge's narrower reads (decision 72) are written, not built: `AppendRun`, `RangesMerged::appends_at` and
-  `merge_ranges`' `left_out` (`ath/merged/ranges.{h,cpp}`); `give_entries` in `ath/merged/merge.cpp`; tests
-  `AMergeOfALogReadsWhatWasAppendedAndNotTheLog` and `AppendsBothSidesHoldAlikeMoveWithTheEndOfTheRest` in
-  `merged_merge_test.cpp`. The mars tree does not have them yet.
-- Next, in order:
-  1. The sixteen mutants of the engine's append, the queue and `keep_held`, running on the mars node (started 23:51Z,
-     about 27 minutes; patches in `build/mutants/`, result in `build/mutants/result.log` there). e1 and e2 are caught.
-     A mutant that passes every test gets a forced test. Do not rsync to that tree until the result ends in `done`.
-  2. Send the narrower reads, build, run the suite once. Then their mutants: `leave_run` false (the read count must
-     fail), no second merge when the run moved (the moved appends must fail), and the run left whole past the first
-     append that differs. Release the mars claim (it ends 00:38Z).
-  3. Format, `check`, `release`, the fuzz target's syntax check, COMPLETED.md, the commit.
+The range merge and the append merge are done (decisions 63, 68 to 72): `release` 438 of 438 (`TODO/COMPLETED.md`).
+
+Next, in order:
+  1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
+     Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
+  2. In the gaps, low priority (Tom's dependency order, 2026-12-23): `actions/checkout` v5 to v7 in
+     `.github/workflows/ci.yml`, Ath's only own pin, on a feature branch off develop. Its changelog has nothing that
+     breaks a plain checkout on push (v7.0.0 refuses a fork's pull request under `pull_request_target` and
+     `workflow_run`, which Ath does not use). CI green, squash onto develop, report to the coordinator.
 
 Behind that work (relayed by the coordinator, 2026-12-23, as Tom's standing rule): while an upstream release is
 awaited, Ath builds and tests against the upstream's develop, in a private prefix on a feature branch. For Ath that
@@ -82,6 +69,9 @@ Who waits on what, in order:
    cluster key is now an optional (`ath/node/settings.cpp`); `ProgramSpec` hands the root a `crypto::Suite&`
    (`tools/athd.cpp`); `net::CallHandle` has no default constructor (`merged_nodes_test.cpp`); `dannan::Node`'s
    constructor changed (`adapters_object_piece_store_test.cpp`). More may show once Dagda's headers compile.
+   The 0.9.0 tag is held (Tom's ruling, relayed by the coordinator, 2026-12-23) until Dagda keeps both sides of a
+   register write when a split heals: about one stage longer, no date. Ath has no register space, so only the tag
+   moves; the coordinator says when it lands.
 3. The same Dagda 0.9.0 (DurableStore): step 7b, the real `PrefixClaim` adapter.
 4. Dannan's signed-char mend (decision 53): the deploy, and any amd64 package.
 5. Tom's word: the deb, and the install on the three volume nodes.

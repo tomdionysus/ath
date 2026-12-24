@@ -61,10 +61,11 @@ constexpr uint8_t extents_child = 2;
 constexpr uint8_t extents_keyed = 3;
 
 // One range as a child sequence or a record holds it: offset, piece name, object id, length, piece
-// offset, piece size, stamp. The boundary is the offset and piece name; the DATA, the object id. A
-// punched range has no piece: its piece fields are all zero, which no piece's size is.
+// offset, piece size, stamp, and an append's group. The boundary is the offset and piece name; the
+// DATA, the object id. A punched range has no piece: its piece fields are all zero, which no piece's
+// size is.
 constexpr size_t stamp_bytes = 8 + 16 + 16 + 8;
-constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8 + stamp_bytes;
+constexpr size_t extent_record_bytes = 8 + data::piece_name_size + object_id_size + 8 + 8 + 8 + 2 * stamp_bytes;
 constexpr size_t boundary_bytes = 8 + data::piece_name_size;
 constexpr size_t object_at = boundary_bytes;
 constexpr size_t piece_size_at = object_at + object_id_size + 8 + 8;
@@ -129,7 +130,10 @@ std::optional<std::string> piece_fault(uint64_t length, const std::optional<data
 }
 
 // Why an extent entry cannot be stored whatever its offset, or nothing when it can.
-std::optional<std::string> entry_fault(const ExtentEntry& entry) { return piece_fault(entry.length, entry.piece, entry.piece_offset); }
+std::optional<std::string> entry_fault(const ExtentEntry& entry) {
+  if (!entry.piece && entry.group != Stamp{}) return "an append with no piece";
+  return piece_fault(entry.length, entry.piece, entry.piece_offset);
+}
 
 // A piece as its name, object id and size, each zero for none; its reader refuses a part of one.
 constexpr std::array<uint8_t, data::piece_name_size> no_name{};
@@ -186,6 +190,7 @@ void write_entry(Writer& out, const ExtentEntry& entry) {
   out.raw(name_bytes(entry.piece));
   out.raw(object_bytes(entry.piece));
   write_stamp(out, entry.stamp);
+  write_stamp(out, entry.group);
 }
 
 ExtentEntry read_entry(Reader& in) {
@@ -197,6 +202,7 @@ ExtentEntry read_entry(Reader& in) {
   const auto object = in.view(object_id_size);
   entry.piece = piece_of(name, object, piece_size);
   entry.stamp = read_stamp(in);
+  entry.group = read_stamp(in);
   if (const auto fault = entry_fault(entry)) throw DecodeError("merged format: " + *fault);
   return entry;
 }
@@ -263,6 +269,7 @@ Bytes extent_records(const Ranges& ranges) {
     out.u64(range.piece_offset);
     out.u64(range.piece ? range.piece->size : 0);
     write_stamp(out, range.stamp);
+    write_stamp(out, range.group);
   }
   return out.take();
 }
@@ -282,6 +289,7 @@ Ranges rebuild(const Bounds& bounds, std::span<const uint8_t> records, uint64_t 
     range.piece_offset = in.u64();
     range.piece = piece_of(name, object, in.u64());
     range.stamp = read_stamp(in);
+    range.group = read_stamp(in);
     ranges.push_back(std::move(range));
   }
   auto built = Ranges::of(bounds, ranges);
@@ -859,6 +867,22 @@ bool valid_entry(std::string_view key, const Item& item) {
   }
 }
 
+Bytes group_bytes(const Stamp& group) {
+  if (group == Stamp{}) return {};
+  Writer out;
+  write_stamp(out, group);
+  return out.take();
+}
+
+std::optional<Stamp> group_of_bytes(std::span<const uint8_t> bytes) {
+  if (bytes.empty()) return Stamp{};
+  if (bytes.size() != stamp_bytes) return std::nullopt;
+  Reader in(bytes);
+  const Stamp group = read_stamp(in);
+  if (group == Stamp{}) return std::nullopt;
+  return group;
+}
+
 std::optional<std::string> record_fault(const FileRecord& record) {
   if (record.ino == 0) return "inode 0";
   if (!known_type(record.type)) return "a file type not known";
@@ -895,6 +919,7 @@ std::optional<std::string> record_fault(const FileRecord& record) {
   } else if (record.apart_size != 0) {
     return "a size beside the extents it is of";
   }
+  if (!record.partial && !record.extents.whole()) return "appends that do not start at the file's end";
   if (record.keyed && record.stored > record.apart_size) return "a keyed record storing more than its size";
   for (size_t i = 0; i < record.joined_stamps.size(); ++i) {
     const Stamp& after = i + 1 < record.joined_stamps.size() ? record.joined_stamps[i + 1] : record.content_stamp;

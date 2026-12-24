@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace ath::merged {
@@ -20,7 +21,7 @@ constexpr Stamp birth{};
 
 // Whether `right` continues `left`: one change laid both, from one piece or as one hole.
 bool continues(const Range& left, const Range& right) {
-  if (left.end() != right.offset || left.stamp != right.stamp || left.piece != right.piece) return false;
+  if (left.end() != right.offset || left.stamp != right.stamp || left.group != right.group || left.piece != right.piece) return false;
   return !left.piece || left.piece_offset + left.length == right.piece_offset;
 }
 
@@ -47,6 +48,9 @@ void append(std::vector<Range>& out, Range range) {
   }
 }
 
+// The order appends stand in.
+bool sorts_before(const Range& left, const Range& right) { return left.group != right.group ? left.group < right.group : left.stamp < right.stamp; }
+
 }  // namespace
 
 std::optional<Ranges> Ranges::of(const Bounds& bounds, const std::vector<Range>& ranges) {
@@ -56,8 +60,15 @@ std::optional<Ranges> Ranges::of(const Bounds& bounds, const std::vector<Range>&
   for (const auto& range : ranges) {
     if (range.length == 0 || range.offset < reached || !in_file(range.offset, range.length)) return std::nullopt;
     if (range.piece ? !piece_holds(*range.piece, range.piece_offset, range.length) : range.piece_offset != 0) return std::nullopt;
+    const bool follows_append = !joined.empty() && joined.back().appended();
+    if (range.appended()) {
+      if (!range.piece || range.offset < bounds.size_set) return std::nullopt;
+      if (follows_append && (range.offset != reached || !sorts_before(joined.back(), range))) return std::nullopt;
+    } else if (follows_append) {
+      return std::nullopt;
+    }
     reached = range.end();
-    append(joined, range);
+    merged::append(joined, range);
   }
   Ranges out;
   out._bounds = bounds;
@@ -73,6 +84,21 @@ uint64_t Ranges::size() const noexcept {
   return _bounds.size_set;
 }
 
+bool Ranges::whole() const noexcept {
+  auto first = _ranges.end();
+  while (first != _ranges.begin() && std::prev(first)->second.appended()) --first;
+  if (first == _ranges.end()) return true;
+  const uint64_t before = first == _ranges.begin() ? 0 : std::prev(first)->second.end();
+  return first->first == std::max(_bounds.size_set, before);
+}
+
+uint64_t Ranges::rest_size() const noexcept {
+  for (auto it = _ranges.rbegin(); it != _ranges.rend(); ++it) {
+    if (it->second.piece && !it->second.appended()) return std::max(_bounds.size_set, it->second.end());
+  }
+  return _bounds.size_set;
+}
+
 std::vector<Range> Ranges::ranges() const {
   std::vector<Range> out;
   out.reserve(_ranges.size());
@@ -83,7 +109,8 @@ std::vector<Range> Ranges::ranges() const {
 bool Ranges::write(uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& stamp) {
   if (!piece_holds(piece, piece_offset, length) || !in_file(offset, length)) return false;
   const uint64_t end = offset + length;
-  if (end > size()) {
+  fix(end, stamp);
+  if (end > rest_size()) {
     fill_gap(offset);
     _bounds.size_set = end;
     _bounds.size_stamp = stamp;
@@ -93,15 +120,55 @@ bool Ranges::write(uint64_t offset, const data::PieceRef& piece, uint64_t piece_
   return true;
 }
 
+bool Ranges::append(const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Stamp& group, const Stamp& stamp) {
+  if (group == Stamp{} || !piece_holds(piece, piece_offset, length)) return false;
+  Range range{0, length, piece, piece_offset, stamp, group};
+  // Those that sort after it move along; there are none but when a merge came between a group's pieces.
+  auto at = _ranges.end();
+  while (at != _ranges.begin() && std::prev(at)->second.appended() && sorts_before(range, std::prev(at)->second)) --at;
+  if (at != _ranges.begin() && std::prev(at)->second.appended() && !sorts_before(std::prev(at)->second, range)) return false;
+  const uint64_t last = _ranges.empty() ? 0 : _ranges.rbegin()->second.end();
+  if (!in_file(std::max(_bounds.size_set, last), length)) return false;
+  range.offset = at != _ranges.end() ? at->first : std::max(_bounds.size_set, last);
+  std::vector<Range> after;
+  for (auto it = at; it != _ranges.end(); ++it) after.push_back(it->second);
+  _ranges.erase(at, _ranges.end());
+  _ranges.emplace(range.offset, std::move(range));
+  for (auto& moved : after) {
+    moved.offset += length;
+    _ranges.emplace(moved.offset, std::move(moved));
+  }
+  return true;
+}
+
+AppendStamps Ranges::append_stamps(const Stamp& group, const Stamp& now) const {
+  const auto after = [&](const Stamp& held) {
+    Stamp raised = now;
+    if (raised <= held && held.time != std::numeric_limits<int64_t>::max()) raised.time = held.time + 1;
+    return raised;
+  };
+  if (group == Stamp{}) {
+    const bool held = !_ranges.empty() && _ranges.rbegin()->second.appended();
+    const Stamp first = held ? after(_ranges.rbegin()->second.group) : now;
+    return AppendStamps{first, first};
+  }
+  for (auto it = _ranges.rbegin(); it != _ranges.rend() && it->second.appended(); ++it) {
+    if (it->second.group == group) return AppendStamps{group, after(it->second.stamp)};
+  }
+  return AppendStamps{group, now};
+}
+
 void Ranges::punch(uint64_t offset, uint64_t length, const Stamp& stamp) {
   const uint64_t now = size();
   if (offset >= now || length == 0) return;
   const uint64_t end = length > now - offset ? now : offset + length;
+  fix(end, stamp);
+  const uint64_t rest = rest_size();
   cut(offset, end);
   // The piece the size rested on may go, and the size stays what it was: this change now sets it. One
   // size stamp never stands for two sizes, or a merge would turn on which head was the primary.
-  if (size() < now) {
-    _bounds.size_set = now;
+  if (rest_size() < rest) {
+    _bounds.size_set = rest;
     _bounds.size_stamp = stamp;
   }
   lay(Range{offset, end - offset, std::nullopt, 0, stamp});
@@ -111,6 +178,7 @@ bool Ranges::truncate(uint64_t size, const Stamp& stamp) {
   if (size > data::max_file_size) return false;
   const uint64_t now = this->size();
   if (size == now) return true;
+  fix(data::max_file_size, stamp);
   if (size < now) {
     cut(size, data::max_file_size);
     _bounds.tail_stamp = stamp;
@@ -153,8 +221,28 @@ void Ranges::lay(Range range) {
   }
 }
 
+void Ranges::fix(uint64_t end, const Stamp& stamp) {
+  auto first = _ranges.end();
+  while (first != _ranges.begin() && std::prev(first)->second.appended()) --first;
+  if (first == _ranges.end() || first->first >= end) return;
+  // Below the size from now on, so what the tail stamp said of the gap before them is held.
+  fill_gap(first->first);
+  std::vector<Range> fixed;
+  while (first != _ranges.end() && first->first < end) {
+    fixed.push_back(std::move(first->second));
+    first = _ranges.erase(first);
+  }
+  _bounds.size_set = fixed.back().end();
+  _bounds.size_stamp = stamp;
+  for (auto& range : fixed) {
+    range.group = Stamp{};
+    range.stamp = stamp;
+    lay(std::move(range));
+  }
+}
+
 void Ranges::fill_gap(uint64_t to) {
-  const uint64_t from = size();
+  const uint64_t from = rest_size();
   if (from >= to || _bounds.tail_stamp == Stamp{}) return;
   // A merge may have left punched ranges past the size; what they do not cover is the tail's.
   std::vector<Range> gaps;
@@ -169,7 +257,20 @@ void Ranges::fill_gap(uint64_t to) {
   for (auto& gap : gaps) lay(std::move(gap));
 }
 
-RangesMerged merge_ranges(const RangeSide& primary, const RangeSide& secondary, const Stamp& born, const PickStamp& pick) {
+RangesMerged merge_ranges(const RangeSide& primary_side, const RangeSide& secondary_side, const Stamp& born, const PickStamp& pick, const SawStamp& saw,
+                          const AppendRun& left_out) {
+  std::vector<Range> primary_appends, secondary_appends;
+  // A side without its appends. A range left out of it ends within the size set, so the size is right.
+  const auto rest_of = [](const RangeSide& side, std::vector<Range>& appends) {
+    RangeSide rest{{}, side.bounds, side.bounds.size_set};
+    for (const auto& range : side.ranges) {
+      (range.appended() ? appends : rest.ranges).push_back(range);
+      if (range.piece && !range.appended()) rest.size = std::max(rest.size, range.end());
+    }
+    return rest;
+  };
+  const RangeSide primary = rest_of(primary_side, primary_appends);
+  const RangeSide secondary = rest_of(secondary_side, secondary_appends);
   const auto resolved = [&](const Stamp& stamp) -> const Stamp& { return stamp == Stamp{} ? born : stamp; };
   RangesMerged out;
   const auto note = [&](const Picked& picked, const Stamp& mine, const Stamp& theirs) {
@@ -244,6 +345,32 @@ RangesMerged merge_ranges(const RangeSide& primary, const RangeSide& secondary, 
     kept.push_back(std::move(range));
   }
   out.ranges = std::move(kept);
+
+  std::vector<Range> appends;
+  const auto stands = [&](const Range& range, bool other_is_secondary) {
+    if (!saw(other_is_secondary, range.stamp)) appends.push_back(range);
+  };
+  auto mine = primary_appends.begin(), theirs = secondary_appends.begin();
+  while (mine != primary_appends.end() || theirs != secondary_appends.end()) {
+    if (theirs == secondary_appends.end() || (mine != primary_appends.end() && sorts_before(*mine, *theirs))) {
+      stands(*mine++, true);
+    } else if (mine == primary_appends.end() || sorts_before(*theirs, *mine)) {
+      stands(*theirs++, false);
+    } else {
+      appends.push_back(*mine++);
+      ++theirs;
+    }
+  }
+  uint64_t at = out.size;
+  if (!out.ranges.empty()) at = std::max(at, out.ranges.back().end());
+  out.appends_at = at;
+  at += left_out.to - left_out.from;
+  for (auto& range : appends) {
+    range.offset = at;
+    at = range.end();
+    out.ranges.push_back(std::move(range));
+  }
+  if (!appends.empty() || !left_out.empty()) out.size = at;
   return out;
 }
 

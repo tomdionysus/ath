@@ -46,6 +46,12 @@
 
 namespace ath::merged {
 
+// What an append answers: the file after it, and the group its flush's next piece gives.
+struct Appended {
+  meta::Attr attr;
+  Stamp group;
+};
+
 class Edit {
  public:
   // Randomness for a made file's counter (decision 50): each call a fresh 64-bit draw, of which
@@ -109,6 +115,11 @@ class Edit {
   // The piece's object id must be the store's (object_id_size bytes).
   meta::Reply<meta::Attr> write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
                                 const meta::Caller& caller);
+  // Lays the bytes at the file's end, wherever that is (M.7b). An empty `group` is a flush's first piece,
+  // whose group is this edit's stamp, raised where Ranges::append_stamps says; its later pieces give the
+  // group the first answered.
+  meta::Reply<Appended> append(meta::InodeRef ino, const Stamp& group, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
+                               const meta::Caller& caller);
   meta::Reply<meta::Attr> punch(meta::InodeRef ino, uint64_t offset, uint64_t length, const meta::Caller& caller);
 
   // Every file record and its stored bytes. Walks every record: its cost follows the filesystem.
@@ -118,6 +129,8 @@ class Edit {
   const Tree::Changes& changes() const noexcept { return _changes; }
   // The records whose name went, as they were last: the engine keeps those still held (K.9).
   const std::vector<FileRecord>& removed() const noexcept { return _removed; }
+  // The file's content entries (content_prefixes) as they stand, a removed file's too.
+  std::map<std::string, Item> contents(meta::Ino ino) const;
   // The pieces the change's writes point at, each once: what the commit claims.
   const std::vector<Bytes>& introduced() const noexcept { return _introduced; }
 
@@ -171,15 +184,26 @@ class Edit {
 
   // A keyed file's entries ending at or after `from` and starting at or before `to`: the extents
   // over [from, to) and the neighbour touching either end, the change set's over the tree's. One
-  // forward scan from 'e' ino from. Nothing, having stopped, past `most`.
-  std::optional<std::map<std::string, ExtentEntry>> keyed_extents(meta::Ino ino, uint64_t from, uint64_t to, size_t most) const;
-  // Applies `change`, which alters the file only within [from, to), to the file's ranges: the held
+  // forward scan from 'e' ino from. Nothing, having stopped, past `most`. With `to_appends`, every
+  // entry before the first append too, past `to` or not.
+  std::optional<std::map<std::string, ExtentEntry>> keyed_extents(meta::Ino ino, uint64_t from, uint64_t to, size_t most, bool to_appends = false) const;
+  // A keyed file's last piece, when its size rests on that and not on the size last set.
+  std::optional<ExtentEntry> last_past_set(const FileRecord& node) const;
+  // Applies `change`, which alters the bytes only within [from, to), to the file's ranges: the held
   // ones themselves, keying the file when they pass held_extents_max; or for a keyed file, a window
   // of the entries over the range and touching it, with the file's bounds and size. The entries that
   // differ after are written, and the record's bounds, size and stored count follow; its stamps are
   // the caller's. False, and nothing changed, when `change` refuses. A keyed range is one change
   // however many entries it erases (decision 42): no operation is refused for its size.
   bool change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(Ranges&)>& change);
+  // The same for an append in `group`: a keyed file's window is its last entry, however long the file.
+  bool append_content(FileRecord& node, const Stamp& group, const std::function<bool(Ranges&)>& change);
+  // The two forms' parts of both: a record's own ranges, and a keyed file's entries `old`.
+  // `appends_after` says appends may follow the window, which the change leaves alone.
+  bool change_held(FileRecord& node, const std::function<bool(Ranges&)>& change);
+  bool change_window(FileRecord& node, const std::map<std::string, ExtentEntry>& old, bool appends_after, const std::function<bool(Ranges&)>& change);
+  // Puts the record of a file `piece` was just laid in, and answers its attributes.
+  meta::Attr put_written(FileRecord& node, const data::PieceRef& piece, const meta::Caller& caller);
 
   const Tree& _tree;
   const std::optional<ObjectId> _root;

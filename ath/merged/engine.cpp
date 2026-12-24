@@ -113,7 +113,7 @@ Reply<T> Engine::change(const std::function<Reply<T>(Edit&)>& operation) {
       return std::make_unique<EditMutation>(_tree, parent, _draw, [&](Edit& edit) {
         reply = operation(edit);
         // Before the commit, so no read finds the head without the file and no copy of it.
-        if (reply.ok()) keep_held(edit.removed());
+        if (reply.ok()) keep_held(edit);
         return reply.error;
       });
     });
@@ -137,19 +137,31 @@ Reply<T> Engine::on_inode(meta::Ino ino, bool changes, const std::function<Reply
   if (changes && local.ok() && !copy.changes().empty()) kept->second.root = _tree.update(kept->second.root, *kept->second.store, copy.changes());
   if constexpr (std::is_same_v<T, meta::Attr>) {
     if (local.ok()) local.value.nlink = 0;
+  } else if constexpr (std::is_same_v<T, meta::Appended>) {
+    if (local.ok()) local.value.attr.nlink = 0;
   }
   return local;
 }
 
-void Engine::keep_held(const std::vector<FileRecord>& removed) {
-  Lock lock(_mutex);
-  for (const FileRecord& record : removed) {
-    if (!_holds.contains(record.ino) || _kept.contains(record.ino)) continue;
+void Engine::keep_held(const Edit& edit) {
+  for (const FileRecord& record : edit.removed()) {
+    {
+      Lock lock(_mutex);
+      if (!_holds.contains(record.ino)) continue;
+    }
+    auto whole = edit.contents(record.ino);
+    whole.emplace(file_key(record.ino), record);
     Kept kept;
     kept.store = std::make_unique<dagda::heads::MemoryTreeNodeStore>();
-    kept.root = _tree.build({{file_key(record.ino), Item{record}}}, *kept.store);
-    _kept.emplace(record.ino, std::move(kept));
+    kept.root = _tree.build(whole, *kept.store);
+    // Over one an attempt that did not commit left: the head has the file, so this is the file now.
+    Lock lock(_mutex);
+    if (_holds.contains(record.ino)) _kept.insert_or_assign(record.ino, std::move(kept));
   }
+}
+
+void Engine::forget(const AttemptKey& key, const std::shared_ptr<Attempt>& attempt) {
+  if (const auto held = _attempts.find(key); held != _attempts.end() && held->second == attempt) _attempts.erase(held);
 }
 
 void Engine::settle(meta::Ino ino) {
@@ -273,6 +285,74 @@ void Engine::write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, ui
                   });
 }
 
+void Engine::append(meta::InodeRef ino, meta::AppendId id, Bytes group, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
+                    Deadline deadline, Executor executor, meta::Answer<meta::Appended> done) {
+  const AttemptKey key{id.session, ino.ino};
+  std::shared_ptr<Attempt> attempt;
+  {
+    Lock lock(_mutex);
+    const auto held = _attempts.find(key);
+    const bool again = held != _attempts.end() && held->second->sequence == id.sequence;
+    attempt = again ? held->second : std::make_shared<Attempt>();
+    // The answer the caller really gets says whether the attempt may still be asked for: on their
+    // executor, since the deadline and the commit race to give it.
+    auto delivered = [this, key, attempt, done = std::move(done)](AppendAnswer answer) {
+      if (answer.fault != Fault::timed_out) {
+        Lock forgetting(_mutex);
+        forget(key, attempt);
+      }
+      done(std::move(answer));
+    };
+    auto completion = Completion<AppendAnswer>::start(
+        deadline, std::move(executor), std::move(delivered), [] { return AppendAnswer::failure(Fault::timed_out, "the merged engine did not answer in time"); },
+        _schedule);
+    if (again && attempt->result) {
+      completion->finish(*attempt->result);
+      return;
+    }
+    attempt->waiters.push_back(std::move(completion));
+    if (again) return;
+    attempt->sequence = id.sequence;
+    _attempts.insert_or_assign(key, attempt);
+  }
+
+  boost::asio::post(_work, [this, key, attempt, ino, group = std::move(group), piece = std::move(piece), piece_offset, length, caller = std::move(caller)] {
+    {
+      // One nobody waits for any longer is not started, and is as if never asked.
+      Lock lock(_mutex);
+      if (std::all_of(attempt->waiters.begin(), attempt->waiters.end(), [](const auto& waiter) { return waiter->answered(); })) {
+        forget(key, attempt);
+        return;
+      }
+    }
+    AppendAnswer answer;
+    try {
+      const auto in = group_of_bytes(group);
+      answer = AppendAnswer::success(!in ? Reply<meta::Appended>::refusal(Error::invalid)
+                                         : on_inode<meta::Appended>(ino.ino, true, [&](Edit& e) -> Reply<meta::Appended> {
+                                             auto laid = e.append(ino, *in, piece, piece_offset, length, caller);
+                                             if (!laid.ok()) return meta::refuse(laid.error);
+                                             return Reply<meta::Appended>::success(meta::Appended{std::move(laid.value.attr), group_bytes(laid.value.group)});
+                                           }));
+    } catch (const std::exception& e) {
+      // The space throws before it commits: nothing changed.
+      answer = AppendAnswer::failure(Fault::unavailable, e.what());
+    }
+    decltype(attempt->waiters) waiters;
+    {
+      Lock lock(_mutex);
+      waiters.swap(attempt->waiters);
+      // One that changed nothing runs again when asked again.
+      if (answer.ok() && answer.value.ok()) {
+        attempt->result = answer;
+      } else {
+        forget(key, attempt);
+      }
+    }
+    for (const auto& waiter : waiters) waiter->finish(answer);
+  });
+}
+
 void Engine::punch(meta::InodeRef ino, uint64_t offset, uint64_t length, meta::Caller caller, Deadline deadline, Executor executor,
                    meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, ino, offset, length, caller = std::move(caller)] {
@@ -328,6 +408,7 @@ void Engine::end_session(meta::SessionId session, Deadline deadline, Executor ex
       held = held->second.empty() ? _holds.erase(held) : std::next(held);
       settle(ino);
     }
+    std::erase_if(_attempts, [&](const auto& held) { return held.first.first == session; });
     return Reply<Nothing>::success();
   });
 }

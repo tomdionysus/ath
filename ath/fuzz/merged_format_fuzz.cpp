@@ -112,6 +112,7 @@ merged::FileRecord sample_file() {
   piece.size = 100;
   file.extents.write(0, piece, 0, 100, file.name_stamp);
   file.extents.punch(20, 10, file.content_stamp);
+  file.extents.append(piece, 0, 100, file.content_stamp, file.content_stamp);
   return file;
 }
 
@@ -127,6 +128,8 @@ merged::ExtentEntry sample_entry() {
   entry.length = 8192;
   entry.stamp.time = 5;
   entry.stamp.dot.sequence = 1;
+  // An append's (M.7b).
+  entry.group = entry.stamp;
   return entry;
 }
 
@@ -134,6 +137,7 @@ merged::ExtentEntry sample_hole() {
   auto entry = sample_entry();
   entry.piece.reset();
   entry.piece_offset = 0;
+  entry.group = {};
   return entry;
 }
 

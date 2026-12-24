@@ -317,12 +317,12 @@ TEST_F(MergedFormatTest, ReferencesNameEveryExtentsObject) {
 }
 
 TEST_F(MergedFormatTest, ChildRecordsAreBoundedByTheirOffsetAndName) {
-  Bytes record(144, 7);
+  Bytes record(192, 7);
   EXPECT_EQ(values.child_boundary(record).size(), 40u);
   const auto data = values.child_data(record);
   ASSERT_TRUE(data.has_value());
   EXPECT_EQ(data->bytes[0], 7);
-  EXPECT_THROW(values.child_boundary(Bytes(143)), DecodeError);
+  EXPECT_THROW(values.child_boundary(Bytes(191)), DecodeError);
   // A punched range's: no name, no object, and past its length, a piece of no offset and no size.
   std::fill(record.begin() + 8, record.begin() + 72, uint8_t{0});
   std::fill(record.begin() + 80, record.begin() + 96, uint8_t{0});
@@ -867,6 +867,34 @@ TEST_F(MergedFormatTest, ExtentEntriesAndKeyedRecordsRoundTrip) {
   TreeChildWriter writer(store, form, values);
   Writer out;
   EXPECT_THROW(values.encode(out, bad, writer), std::invalid_argument);
+}
+
+// M.7b: an append keeps its group in every form: an entry, a record's own ranges and a child sequence.
+TEST_F(MergedFormatTest, AnAppendKeepsItsGroup) {
+  auto e = entry(3, 10);
+  e.group = stamp(10, 1, 1);
+  EXPECT_EQ(round_trip(e), Item(e));
+  for (const uint64_t count : {uint64_t{2}, uint64_t{40}}) {
+    auto f = file(make_ino(1, 1), "a", 0);
+    for (uint64_t i = 0; i < count; ++i) ASSERT_TRUE(f.extents.append(piece(3, 10), 0, 10, stamp(10, 1, 1), stamp(10, 1, 1 + i)));
+    ASSERT_EQ(f.extents.count(), count);
+    EXPECT_FALSE(record_fault(f).has_value());
+    EXPECT_EQ(round_trip(f), Item(f));
+  }
+}
+
+TEST_F(MergedFormatTest, AnAppendThatCannotStandIsNotWritten) {
+  auto empty = hole(10);
+  empty.group = stamp(10, 1, 1);
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  EXPECT_THROW(values.encode(out, empty, writer), std::invalid_argument);
+  // A record's appends start where its other ranges end.
+  auto f = file(make_ino(1, 1), "a", 0);
+  auto apart = Ranges::of(Bounds{}, {Range{5, 10, piece(3, 10), 0, stamp(11, 1, 2), stamp(11, 1, 2)}});
+  ASSERT_TRUE(apart.has_value());
+  f.extents = *apart;
+  EXPECT_TRUE(record_fault(f).has_value());
 }
 
 TEST_F(MergedFormatTest, AnExtentEntryNamesItsPieceAndAKeyedRecordNone) {

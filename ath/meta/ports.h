@@ -221,6 +221,20 @@ struct StatFs {
   uint32_t max_name = static_cast<uint32_t>(name_max);
 };
 
+// Names one append, so that asking again after a timed_out answer lays it once. A session's sequence
+// rises with each append it names, and an append is asked again only before the next on that file.
+struct AppendId {
+  SessionId session = 0;
+  uint64_t sequence = 0;
+};
+
+// What an append answers: the file after it, and the group the same write's next piece gives, which is
+// the engine's own and opaque to a caller.
+struct Appended {
+  Attr attr;
+  Bytes group;
+};
+
 // An engine's decision: done, with a value, or refused with an error.
 template <typename T = dannan::contract::Nothing>
 struct Reply {
@@ -293,6 +307,13 @@ class Metadata {
   // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
   virtual void write(InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
                      Executor executor, Answer<Attr> done) = 0;
+  // Lays bytes of a piece already stored at the file's end, wherever that is when it is committed (D.2;
+  // M.7b in the merged engine). `group` is empty for a write's first piece, and what that answered for
+  // the pieces after it, which stay together. After timed_out, the same append asked again under the
+  // same id is laid once, whether or not the first landed, until the session ends. invalid for a group no
+  // engine gave.
+  virtual void append(InodeRef ino, AppendId id, Bytes group, data::PieceRef piece, uint64_t piece_offset, uint64_t length, Caller caller, Deadline deadline,
+                      Executor executor, Answer<Appended> done) = 0;
   // fallocate's punch (D.9): the range reads as zeros; the size is kept.
   virtual void punch(InodeRef ino, uint64_t offset, uint64_t length, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
 
@@ -301,7 +322,7 @@ class Metadata {
   virtual void hold(InodeRef ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
   // One hold less; invalid when the session holds none. An inode with no names and no holds is freed.
   virtual void release(InodeRef ino, SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
-  // Every hold of the session goes, as when it ends.
+  // Every hold of the session goes, as when it ends, and what is kept of its appends.
   virtual void end_session(SessionId session, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
 
   // F.1: the filesystem's own usage; the mount adds quota and capacity.

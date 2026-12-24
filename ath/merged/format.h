@@ -252,12 +252,14 @@ struct Conflict {
 };
 
 // One extent of a keyed file, under 'e' ino end: the `length` bytes of the file before `end`, from
-// `piece_offset` in the piece, or a punched range when it has none; and the change that laid it.
+// `piece_offset` in the piece, or a punched range when it has none; the change that laid it; and an
+// append's group (M.7b), empty for any other.
 struct ExtentEntry {
   uint64_t length = 0;
   uint64_t piece_offset = 0;
   std::optional<data::PieceRef> piece;
   Stamp stamp;
+  Stamp group = {};
 
   bool operator==(const ExtentEntry&) const = default;
 };
@@ -360,14 +362,18 @@ inline constexpr size_t key_max_bytes = 1 + 8 + 1 + 16 + 8 + meta::xattr_name_ma
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);
+// An append's group as the metadata port carries it (meta::Appended), opaque to a caller, and back:
+// empty bytes are the empty stamp, a write's first piece. Nothing for bytes group_bytes never gives.
+Bytes group_bytes(const Stamp& group);
+std::optional<Stamp> group_of_bytes(std::span<const uint8_t> bytes);
 // Why a file record cannot be stored (a bad name, a type's fields on another type, a bound
 // passed), or nothing when it can.
 std::optional<std::string> record_fault(const FileRecord& record);
 
 // The tree's value codec. Extents go in the record while there are few (the tree form's
-// child_inline_max), else in a child sequence of fixed 144-byte records: offset, piece name, object
-// id, length, piece offset, piece size, stamp. A punched range's piece fields are all zero, and it
-// names no piece. A record's ranges are read back through Ranges::of, so a tree can hold only ranges
+// child_inline_max), else in a child sequence of fixed 192-byte records: offset, piece name, object
+// id, length, piece offset, piece size, stamp, and an append's group, zero for any other. A punched
+// range's piece fields are all zero, and it names no piece. A record's ranges are read back through Ranges::of, so a tree can hold only ranges
 // an edit could have made.
 class Values final : public dagda::heads::TreeValues<Item> {
  public:

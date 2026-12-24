@@ -19,6 +19,15 @@
 // flush could not commit goes back beneath newer writes and the flush answers why. fsync is a flush:
 // the engine's write is committed when answered (A.5), so it covers every acknowledged write.
 //
+// Appends (decision 71) are buffered apart, with no offset: where they go is the engine's to say when
+// each is committed, since another node may append meanwhile. A flush commits the buffered ranges, then
+// the appends in order. Bytes once cut into a piece keep the piece and its sequence until it is
+// committed, so an append whose answer was lost is asked for again under its name and lands once. What
+// this session sees of them is at the file's end: a look at the file (a read's plan, getattr) waits for
+// an append being committed, asks again if one was sent meanwhile, and first settles one whose answer
+// was lost, so appended bytes are never seen twice or missed. A write at an offset commits the file's
+// appends first, as it may lie over them.
+//
 // The bound (decision 15): the session buffers at most Limits::dirty_bytes. A write that would pass
 // it flushes every buffered file first, and waits for that within its deadline.
 //
@@ -31,8 +40,11 @@
 // refuses later calls; the owner destroys a Filesystem only after stop() has answered and the
 // strand's executor has stopped running.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -129,8 +141,8 @@ class Filesystem {
   // Up to `length` bytes (at most read_max) from `offset`, fewer only at the end of the file; holes
   // read as zeros (D.2, D.3). Each part of at most io_max sees a change whole or not at all (M.23).
   void read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done);
-  // Buffers `bytes` (at most io_max) at `offset`, or at the end with append (D.4); answers the bytes
-  // taken. bad_handle unless open for writing; file_too_big past the largest size.
+  // Buffers `bytes` (at most io_max) at `offset`, or with append to go at the end the file has when they
+  // are committed (D.4, M.7b); answers the bytes taken. bad_handle unless open for writing; file_too_big past the largest size.
   void write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done);
   // Commits what the file has buffered (close's flush, fsync, fdatasync: D.11, D.12).
   void flush(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
@@ -158,11 +170,35 @@ class Filesystem {
   // One flush round's work, kept across its asynchronous steps.
   struct Round;
 
+  // Appended bytes cut into a piece, and the name its append keeps until it is committed.
+  struct AppendPiece {
+    uint64_t sequence = 0;
+    data::Bytes bytes;
+    // The first of the bytes a flush took together: it begins their group.
+    bool begins = false;
+  };
+  // Told whether the file may be looked at: a failure when an append's lost answer could not be had.
+  using Ready = std::function<void(dannan::contract::Outcome<meta::Reply<Nothing>>)>;
+
   struct Inode {
     // Written and not yet taken by a flush.
     WriteBuffer dirty;
     // Taken by the flush under way and not yet committed.
     WriteBuffer flushing;
+    // Appended, after everything in the two above: pieces cut, then bytes no flush has taken.
+    std::deque<AppendPiece> appends;
+    data::Bytes tail;
+    // The group the last piece's append answered, given with the pieces after it.
+    data::Bytes group;
+    // An append is with the engine; the last one's answer was lost, so it may have landed.
+    bool appending = false;
+    bool in_doubt = false;
+    // The last append sent, by the session's count of them; 0 for none.
+    uint64_t append_sent = 0;
+    // Looks at the file waiting for the append with the engine.
+    std::vector<std::pair<Due, Ready>> looks;
+    // The file's committed size as last seen; another node may have changed it since.
+    uint64_t size_seen = 0;
     // Whose writes the next commit carries.
     meta::Caller writer;
     bool busy = false;
@@ -176,6 +212,14 @@ class Filesystem {
     meta::Generation generation = 0;
     // The flush under way, while busy.
     std::shared_ptr<Round> current;
+
+    uint64_t appended() const noexcept;
+    // Bytes buffered of every kind.
+    uint64_t buffered() const noexcept { return dirty.bytes() + flushing.bytes() + appended(); }
+    // The end of the ranges buffered; the appends come after it.
+    uint64_t ranges_end() const noexcept { return std::max(dirty.end(), flushing.end()); }
+    // Whether anything was written that no flush has taken.
+    bool untaken() const noexcept { return !dirty.empty() || !tail.empty(); }
   };
 
   template <typename T>
@@ -187,15 +231,28 @@ class Filesystem {
   void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
   void start_round(meta::Ino ino);
   void step_round(const std::shared_ptr<Round>& round);
+  // Commits the round's piece now stored and staged: the range at the round's place, or, once those are
+  // done, the first append.
+  void commit_range(const std::shared_ptr<Round>& round, data::PieceRef piece);
+  void commit_append(const std::shared_ptr<Round>& round, data::PieceRef piece);
+  void unstage(const std::shared_ptr<Round>& round, const data::Bytes& object);
   void end_round(const std::shared_ptr<Round>& round, dannan::contract::Outcome<meta::Reply<Nothing>> result);
   void forget_if_idle(meta::Ino ino);
+  // Runs `ready` once no append's place in the file is unknown: at once when none is.
+  void settle(meta::Ino ino, Due due, Ready ready);
+  // The last append sent to the file, for a look to see whether one was sent since it asked.
+  uint64_t append_sent(meta::Ino ino) const;
+  void look_attr(meta::InodeRef ino, Due due, Executor executor, Answer<meta::Attr> done);
   // Flushes every buffered file; `done` gets the first failure, or success.
   void flush_all(Due due, Answer<Nothing> done);
-  void write_when_room(Handle handle, uint64_t offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
-  void place(Open& open, uint64_t offset, data::Bytes bytes, Executor executor, Answer<uint64_t> done);
+  // At `offset`, or at the end with none.
+  void write_when_room(Handle handle, std::optional<uint64_t> offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
+  void place(Open& open, std::optional<uint64_t> offset, const data::Bytes& bytes, Executor executor, Answer<uint64_t> done);
   // Reads [offset, offset + length) part by part onto `got`, answering when it is all read or the
   // file ends.
   void read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
+  // The next `part` bytes of it, once no append's place is unknown.
+  void read_part(meta::InodeRef ref, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
   void read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
                     Executor executor, Answer<data::Bytes> done);
   void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
@@ -216,6 +273,9 @@ class Filesystem {
   std::map<meta::Ino, Inode> _inodes;
   Handle _next_handle = 1;
   uint64_t _dirty = 0;
+  // Names the pieces appended, rising (meta::AppendId), and counts the appends sent.
+  uint64_t _append_sequence = 0;
+  uint64_t _appends_sent = 0;
   // Read by the forwarding calls on any thread.
   std::atomic<bool> _stopped{false};
 };

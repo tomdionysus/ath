@@ -462,6 +462,12 @@ Reply<Attr> Namespace::write(Ino ino, uint64_t offset, const data::PieceRef& pie
   return Reply<Attr>::success(attr_of(*node));
 }
 
+Reply<Attr> Namespace::append(Ino ino, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller) {
+  const Node* node = find(ino);
+  if (node == nullptr) return refuse(Error::stale);
+  return write(ino, node->extents.size(), piece, piece_offset, length, caller);
+}
+
 Reply<Attr> Namespace::punch(Ino ino, uint64_t offset, uint64_t length, const Caller&) {
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);

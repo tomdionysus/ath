@@ -49,14 +49,26 @@ Ranges ranges_of(const Bounds& bounds, const std::vector<Range>& ranges) {
   return std::move(*out);
 }
 
-ExtentEntry entry_of(const Range& range) { return ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp}; }
+ExtentEntry entry_of(const Range& range) { return ExtentEntry{range.length, range.piece_offset, range.piece, range.stamp, range.group}; }
 
-Range range_of(uint64_t end, const ExtentEntry& entry) { return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp}; }
+Range range_of(uint64_t end, const ExtentEntry& entry) {
+  return Range{end - entry.length, entry.length, entry.piece, entry.piece_offset, entry.stamp, entry.group};
+}
 
 // A change to the file's data covers every change to it before (decision 68).
 void data_changed(FileRecord& record, const Stamp& stamp) {
   record.content_stamp = stamp;
   record.joined_stamps.clear();
+}
+
+// Why `length` bytes of the piece cannot be laid at `offset` of the file; none when they can.
+Error write_refusal(const FileRecord& record, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length) {
+  if (record.type == Type::directory) return Error::is_directory;
+  if (record.type != Type::regular || length == 0) return Error::invalid;
+  if (offset > data::max_file_size || length > data::max_file_size - offset) return Error::file_too_big;
+  if (piece_offset > piece.size || length > piece.size - piece_offset) return Error::invalid;
+  if (piece.object.size() != object_id_size || piece.name.size() != data::piece_name_size) return Error::invalid;
+  return Error::none;
 }
 
 // The kept fields of an Attr, back into the record.
@@ -346,6 +358,16 @@ bool Edit::holds_content(Ino ino) const {
   return false;
 }
 
+std::map<std::string, Item> Edit::contents(Ino ino) const {
+  std::map<std::string, Item> out;
+  for (const auto& prefix : content_prefixes(ino)) {
+    for (const auto& key : keys_with_prefix(prefix)) {
+      if (auto held = item(key, true)) out.emplace(key, std::move(*held));
+    }
+  }
+  return out;
+}
+
 Reply<data::ExtentRange> Edit::extents(meta::InodeRef ino_ref, uint64_t offset, uint64_t length) const {
   const Ino ino = ino_ref.ino;
   const auto node = record(ino_ref);
@@ -374,7 +396,7 @@ Reply<data::ExtentRange> Edit::extents(meta::InodeRef ino_ref, uint64_t offset, 
   return Reply<data::ExtentRange>::success(std::move(out));
 }
 
-std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, uint64_t from, uint64_t to, size_t most) const {
+std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, uint64_t from, uint64_t to, size_t most, bool to_appends) const {
   const std::string prefix = extent_prefix(ino);
   const std::string start = extent_key(ino, from);
   std::map<std::string, ExtentEntry> found;
@@ -385,7 +407,7 @@ std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, u
     const auto* entry = std::get_if<ExtentEntry>(&value);
     const auto at = extent_of_key(key);
     if (entry == nullptr || !at) throw dannan::net::DecodeError("merged edit: an extent key holding something else");
-    if (at->second - entry->length > to) return false;
+    if (at->second - entry->length > to && (!to_appends || entry->group != Stamp{})) return false;
     if (found.size() == most) {
       over = true;
       return false;
@@ -409,41 +431,69 @@ std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, u
 }
 
 bool Edit::change_content(FileRecord& node, uint64_t from, uint64_t to, const std::function<bool(Ranges&)>& change) {
-  if (!node.keyed) {
-    if (!change(node.extents)) return false;
-    if (node.extents.count() <= held_extents_max) return true;
-    for (const auto& range : node.extents.ranges()) put(extent_key(node.ino, range.end()), entry_of(range));
-    node.stored = stored_bytes(node.extents);
-    node.apart_size = node.extents.size();
-    node.extents = ranges_of(node.extents.bounds(), {});
-    node.keyed = true;
-    return true;
-  }
+  if (!node.keyed) return change_held(node, change);
 
+  const uint64_t set = node.extents.bounds().size_set;
+  const auto last = last_past_set(node);
+  const bool appends = last && last->group != Stamp{};
+  // A change that reaches past the size last set may fix appends (M.7b): the window then runs from
+  // there, through what a merge left before them, to the last append the change touches.
+  const bool reaches = appends && to > set;
   // Every entry of the range, however many (decision 42): a change is one commit.
-  auto old = keyed_extents(node.ino, from, to, std::numeric_limits<size_t>::max());
+  auto old = keyed_extents(node.ino, reaches ? std::min(from, set) : from, to, std::numeric_limits<size_t>::max(), reaches);
   if (!old) return false;
   // A size a merge gave may rest on the last piece alone: the window holds it, so its size is the
-  // file's. A piece ending at the size is under the size's key.
-  if (node.extents.bounds().size_set < node.apart_size) {
-    const std::string last = extent_key(node.ino, node.apart_size);
-    const auto held = item(last, false);
-    const auto* entry = held ? std::get_if<ExtentEntry>(&*held) : nullptr;
-    if (entry == nullptr || !entry->piece) throw dannan::net::DecodeError("merged edit: a size no change set and no extent ends at");
-    old->emplace(last, *entry);
-  }
+  // file's. Appends past the window stay as they are, and the size with them.
+  if (last && !appends) old->emplace(extent_key(node.ino, node.apart_size), *last);
+  return change_window(node, *old, appends, change);
+}
+
+bool Edit::append_content(FileRecord& node, const Stamp& group, const std::function<bool(Ranges&)>& change) {
+  if (!node.keyed) return change_held(node, change);
+  // The last append is all one of a later place needs, a new group's or the last group's next piece; a
+  // piece of an earlier group moves the later along, so its window is the whole appended part. Without
+  // appends, punched ranges may follow the size.
+  const auto last = last_past_set(node);
+  const bool between = last && last->group != Stamp{} && group != Stamp{} && group < last->group;
+  const uint64_t from = between ? node.extents.bounds().size_set : node.apart_size;
+  const auto old = keyed_extents(node.ino, from, data::max_file_size, std::numeric_limits<size_t>::max());
+  return old && change_window(node, *old, false, change);
+}
+
+std::optional<ExtentEntry> Edit::last_past_set(const FileRecord& node) const {
+  if (node.extents.bounds().size_set >= node.apart_size) return std::nullopt;
+  // A piece ending at the size is under the size's key.
+  const auto held = item(extent_key(node.ino, node.apart_size), false);
+  const auto* entry = held ? std::get_if<ExtentEntry>(&*held) : nullptr;
+  if (entry == nullptr || !entry->piece) throw dannan::net::DecodeError("merged edit: a size no change set and no extent ends at");
+  return *entry;
+}
+
+bool Edit::change_held(FileRecord& node, const std::function<bool(Ranges&)>& change) {
+  if (!change(node.extents)) return false;
+  if (node.extents.count() <= held_extents_max) return true;
+  for (const auto& range : node.extents.ranges()) put(extent_key(node.ino, range.end()), entry_of(range));
+  node.stored = stored_bytes(node.extents);
+  node.apart_size = node.extents.size();
+  node.extents = ranges_of(node.extents.bounds(), {});
+  node.keyed = true;
+  return true;
+}
+
+bool Edit::change_window(FileRecord& node, const std::map<std::string, ExtentEntry>& old, bool appends_after, const std::function<bool(Ranges&)>& change) {
   std::vector<Range> held;
-  held.reserve(old->size());
-  for (const auto& [key, entry] : *old) held.push_back(range_of(extent_of_key(key)->second, entry));
+  held.reserve(old.size());
+  for (const auto& [key, entry] : old) held.push_back(range_of(extent_of_key(key)->second, entry));
   Ranges window = ranges_of(node.extents.bounds(), held);
-  if (window.size() != node.apart_size) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
+  const bool short_of_end = appends_after && window.size() < node.apart_size;
+  if (!short_of_end && window.size() != node.apart_size) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
   const uint64_t before = stored_bytes(window);
   if (!change(window)) return false;
 
   std::map<std::string, ExtentEntry> now;
   const uint64_t after = stored_bytes(window);
   for (const auto& range : window.ranges()) now.emplace(extent_key(node.ino, range.end()), entry_of(range));
-  for (const auto& [key, entry] : *old) {
+  for (const auto& [key, entry] : old) {
     if (const auto it = now.find(key); it != now.end() && it->second == entry) continue;
     // An entry this change set made, and the tree lacks, is simply dropped from the set.
     if (_changes.count(key) != 0 && !(_root && _tree.lookup(*_root, key, _store, false))) {
@@ -453,10 +503,10 @@ bool Edit::change_content(FileRecord& node, uint64_t from, uint64_t to, const st
     }
   }
   for (const auto& [key, entry] : now) {
-    if (const auto it = old->find(key); it == old->end() || !(it->second == entry)) put(key, entry);
+    if (const auto it = old.find(key); it == old.end() || !(it->second == entry)) put(key, entry);
   }
   node.extents = ranges_of(window.bounds(), {});
-  node.apart_size = window.size();
+  if (!short_of_end) node.apart_size = window.size();
   node.stored = node.stored - before + after;
   return true;
 }
@@ -875,26 +925,41 @@ Reply<> Edit::removexattr(meta::InodeRef ino, const std::string& name, const met
 Reply<Attr> Edit::write(meta::InodeRef ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
-  if (node->type == Type::directory) return refuse(Error::is_directory);
-  if (node->type != Type::regular) return refuse(Error::invalid);
-  if (length == 0) return refuse(Error::invalid);
-  if (offset > data::max_file_size || length > data::max_file_size - offset) return refuse(Error::file_too_big);
-  if (piece_offset > piece.size || length > piece.size - piece_offset) return refuse(Error::invalid);
-  if (piece.object.size() != object_id_size || piece.name.size() != data::piece_name_size) return refuse(Error::invalid);
+  if (const Error e = write_refusal(*node, offset, piece, piece_offset, length); e != Error::none) return refuse(e);
   // A write past the end changes the gap before it too.
   const uint64_t from = std::min(offset, node->size());
   if (!change_content(*node, from, offset + length, [&](Ranges& ranges) { return ranges.write(offset, piece, piece_offset, length, _stamp); })) {
     return refuse(Error::again);
   }
-  Attr attr = attr_of(*node);
+  return Reply<Attr>::success(put_written(*node, piece, caller));
+}
+
+Reply<Appended> Edit::append(meta::InodeRef ino, const Stamp& group, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length,
+                             const meta::Caller& caller) {
+  auto node = record(ino);
+  if (!node) return refuse(Error::stale);
+  if (const Error e = write_refusal(*node, node->size(), piece, piece_offset, length); e != Error::none) return refuse(e);
+  Stamp in;
+  const auto laid = [&](Ranges& ranges) {
+    const AppendStamps at = ranges.append_stamps(group, _stamp);
+    in = at.group;
+    return ranges.append(piece, piece_offset, length, at.group, at.stamp);
+  };
+  // The one refusal left: punched ranges past the size leave no room before the largest file's end.
+  if (!append_content(*node, group, laid)) return refuse(Error::file_too_big);
+  return Reply<Appended>::success(Appended{put_written(*node, piece, caller), in});
+}
+
+Attr Edit::put_written(FileRecord& node, const data::PieceRef& piece, const meta::Caller& caller) {
+  Attr attr = attr_of(node);
   meta::apply_write(attr, caller, _stamp.time);
   // The set-id bits a write clears are the attributes' (M.24).
-  if ((attr.mode & meta::mode_bits) != node->mode) node->attr_stamp = _stamp;
-  take_attr(*node, attr);
-  data_changed(*node, _stamp);
-  put_record(*node);
+  if ((attr.mode & meta::mode_bits) != node.mode) node.attr_stamp = _stamp;
+  take_attr(node, attr);
+  data_changed(node, _stamp);
+  put_record(node);
   if (std::find(_introduced.begin(), _introduced.end(), piece.object) == _introduced.end()) _introduced.push_back(piece.object);
-  return Reply<Attr>::success(attr_of(*node));
+  return attr_of(node);
 }
 
 Reply<Attr> Edit::punch(meta::InodeRef ino, uint64_t offset, uint64_t length, const meta::Caller&) {

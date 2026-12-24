@@ -85,8 +85,9 @@ project:
         Changes to different ranges both stand, and so do a change to a file's
         data on one side and to its attributes on the other. Where both sides
         changed one range, the later change stands and the losing side's file
-        is kept whole as a conflict. Two sides appending to one file still
-        conflict over the range they share. docs/operations.md, M.7a and M.24.
+        is kept whole as a conflict. Appends (O_APPEND) made on both sides all
+        stand, one after another, with no conflict; a merge may move an append
+        along the file, never drop it. docs/operations.md, M.7a, M.7b and M.24.
       - >-
         While both sides of a split stay writable, the merged engine cannot
         give cross-node linearizability, a name unique across the cluster, or
