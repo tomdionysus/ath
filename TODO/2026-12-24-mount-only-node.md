@@ -1,6 +1,7 @@
 # A machine that mounts a volume and stores nothing
 
-Draft 2 (2026-12-24), with the coordinator's three mends. The coordinator accepted draft 1: a client, not a member, and
+Draft 3 (2026-12-24): draft 2, with the coordinator's three mends, and "How an inode is named", which is new and not yet
+accepted. The coordinator accepted draft 1: a client, not a member, and
 the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the
 code; nothing was run.
 
@@ -60,6 +61,27 @@ A read names a file and a range, not only a piece's hash. Otherwise a client cou
 The store node checks uid, gid, subtree, read-only and expiry. Within those limits, the client's kernel checks mode
 bits (C.4). A client whose capability allows any uid is trusted to say who is asking, as with NFS `sys`: such a
 capability is equal to root within its subtree. The docs say so, and issuing one needs a setting of its own.
+
+## How an inode is named (new in draft 3, proposed)
+
+Step 2's messages name an inode by its number and generation alone. A client can guess those, and so reach a file outside
+its subtree. Design 4.3 already asks for more: a handle, given only for an inode the client reached from its root, which a
+store node can authenticate.
+
+- **The handle** is the inode, its generation and an authenticator over both, the volume and the capability. The key is
+  the cluster's, so any store node can check a handle another one gave, and a move needs no table. A set of reached
+  inodes kept by the session would be simpler, but the next store node would not have it.
+- **Where given:** in the answers to `Begin` (the subtree's root), `Lookup`, `Readdir`, `Make` and `Link`. Every request
+  that names an inode carries its handle; one that does not check is refused as `ESTALE`, before the engine is asked.
+- **A directory** is also confirmed on each use to lie inside the subtree, by its chain of parents (4.3), so one moved out
+  stops working. `..` of the subtree's root is the root itself.
+- **A file** is not: it may have several names, and has no one parent. A client that reached it keeps it until its
+  capability ends, even if it is then moved out of the subtree. That is the price, and the docs must say it.
+- **Pieces:** `Write` and `Append` may name only a piece this session staged. Otherwise a client could read any piece
+  whose id it knew, by writing it into a file of its own. After a move, the client puts the piece again.
+
+It changes the messages' form, which nothing uses yet. It needs from Dannan a keyed authenticator in the crypto ports and
+a key every store node has for this one use; whether 0.15.0 gives both is not checked.
 
 ## What it promises while connected
 
