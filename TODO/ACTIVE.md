@@ -74,12 +74,13 @@ Next, in order:
   2. In progress, with the coordinator's word (2026-12-24): the build-ahead for the 0.9.0 pin, on `feature/dagda-0.9`,
      local, off `feature/athd-node`; this plan is current there. `CMakeLists.txt` names Dannan 0.15.0 and Dagda 0.8.6,
      the number Dagda's develop (bbad838c9) still carries; the pin becomes 0.9.0, in `.github/workflows/ci.yml` too,
-     before the merge, which waits for the tag. Nothing has been built yet: it waits in the queue for two cores on
-     neptune, with `claim-board wait` in the background. Then, claimed:
-     `ssh root@<neptune> sh /home/tom/ath/next/next-build.sh` (the original is `build/next-build.sh`) builds both
-     upstreams from `/home/tom/ath/next` into its `prefix`, then Ath's `release` from `next/ath`, and writes `build.log`
-     and `build.exit`. rsync Ath's tree to `next/ath` first if it changed (without `build`, `.git`, `.basemind`).
-     The known breaks are mended ahead of the build, uncompiled and uncommitted, formatted and already on neptune: the
+     before the merge, which waits for the tag. Nothing has been built yet: it waits in the queue for two cores
+     on any node (`claim-board wait --any`, in the background; never prefer a node). The sources are laid out on all
+     four in `/home/tom/ath/next`. Then, on the node claimed: `ssh root@<node> sh /home/tom/ath/next/next-build.sh` (the
+     original is `build/next-build.sh`) builds both upstreams into `next/prefix`, then Ath's `release` from `next/ath`,
+     and writes `build.log` and `build.exit`. rsync Ath's tree to `next/ath` there first if it changed (without `build`,
+     `.git`, `.basemind`).
+     The known breaks are mended ahead of the build, uncompiled and uncommitted, formatted and already on the nodes: the
      null sinks, the root's `StandardSuite`, and the store's key (decision 79). `node::storage_key` is a stub that
      returns nothing, on purpose: `NodeSettings.TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused` must be
      seen red in that first build, and only then is it written (refuse a node without a key as a ConfigError, else
