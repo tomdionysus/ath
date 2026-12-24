@@ -89,12 +89,34 @@ Next, in order:
         - The service's ports, chosen by reading: `Metadata`, `PieceStore`, `Hash`, `StagePins`, `lock::Locks`, a
           function for `RegisterLocks::keep` (only that class has it), `lock::Fence::reach` for `Begin`'s clock, and a
           function giving the head's clock for `Response.seen`. Its owner, not `End`, stops the locks.
-        - The service, nothing of it written yet, red first over the existing fakes
-          (`MetadataFake`, `StagePinsFake`, `MountLocks`' parts): one per session, given its `SessionId`, capability (a
-          plain value: subtree root, read-only, the uids and gids allowed, expiry), `Metadata`, `PieceStore`, `Hash`,
-          `StagePins` and a `RegisterLocks` made `when_asked`. Its tests are step 3's in the client paper.
-          Also to state there: a `Write` or `Append` may name only a piece this session staged, or a client could
-          read any piece whose id it knew by writing it into its own file.
+        - The service, in hand: designed 2026-12-24, no code yet, red first over the existing fakes (`MetadataFake`,
+          `PieceStoreFake`, `HashFake`, `StagePinsFake`, `FenceFake`, and a `RegisterLocks` made `when_asked`, which
+          `MountLocks` in `lock_fakes.h` needs a parameter for). `ath/client/session.{h,cpp}` and
+          `ath/test/client_session_test.cpp`. One `client::Session` per session, its state on one strand:
+          - `ask(Request, Requests::Send)` from any thread; `end(deadline, executor, done)` for its owner, which `End`
+            uses too. It takes its `SessionId`, `Capability`, the ports chosen above, `WallClock` and `TimeSource`.
+          - Order for each request: `Requests::admit`; refused (a fault) before `Begin` has succeeded or after the end;
+            `client::refusal`; `ESTALE` unless `Handles::proven`; the directories confirmed; then the port. `busy` is
+            refused, `past` is not answered. `Response.seen` is read after the answer is known.
+          - A directory is confirmed by `readdir(ino, after 1, max 1)`, whose one entry is `..`: `not_directory` means a
+            file, which passes; go up until the capability's root; reaching the volume's root (its own parent, with
+            links) is `ESTALE`. A removed directory still held is its own parent with `nlink` 0 in the merged engine,
+            and passes: it is empty and has no place. `meta::Namespace` keeps the old parent there and could follow one
+            that is gone: make it answer as the merged engine does, with its own test. No walk when the capability's
+            root is the volume's. Not confirmed, as they only give up or ask after what the session has: `Release`,
+            `Unlock`, `ForgetHolder`, `RecordFlush`, `ConfirmChange`, `LockStands`.
+          - `..` appears only in `Readdir` (an engine's `lookup` refuses it): in the client root's page that entry's
+            attributes are replaced by the root's own.
+          - `Put`: hash, `put`, `stage`, then answer the `PieceRef` and remember it. `Write` and `Append` need that
+            whole `PieceRef`, else `not_found`, which tells a client that moved to put the piece again.
+          - `Get`: `extents(file, at, 1)` must have an extent of that object holding all the bytes asked, at that place in
+            the piece; else `conflict`, and the client asks for the extents again.
+          - `TakeLock`: `no` is `try_lock`, `until_deadline` is `lock_by`, `for_ever` is `lock`, whose ticket is kept by
+            the request's number for `InterruptLock`, which may come before the ticket exists.
+          - The end: later requests are refused, waits for ever are interrupted, and once nothing is under way every
+            staged piece is let go and `end_session` asked. The locks are the owner's to stop.
+          - Left to the root: when a client that is gone has its session ended.
+          Tests: step 3's in the client paper, and one for each rule here.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
