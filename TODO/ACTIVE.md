@@ -112,6 +112,12 @@ Next, in order:
         session of a client that has gone; stopping the session's locks after its end.
         To settle within 4e: `Filesystem` flushes a write that timed out again as new, without `first_sent`, so after a
         move it may lie over newer bytes than M.36 allows.
+        Found by reading (2026-12-25), not decided: `RemoteMetadata` cannot keep that clock by range alone. Bytes the
+        application wrote over the range after the time-out are a new write and must lie on top, and only `Filesystem`
+        knows them from the old ones (`end_round` puts the old back under the newer). So the clock belongs with the
+        bytes `Filesystem` puts back, a piece must not mix bytes of two clocks, and the port has to tell a write's clock
+        when it answers `timed_out`: its `Outcome` has no place for it today. To choose: how the port tells it.
+        The two `fsync` tests come first, in a new `ath/test/client_filesystem_test.cpp`; nothing of it is written.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
