@@ -30,6 +30,7 @@
 
 #include "ath/adapters/engine_capabilities.h"
 #include "ath/client/capabilities.h"
+#include "ath/test/fakes/client_fakes.h"
 #include "ath/test/fakes/merged_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
 #include "dannan/crypto/openssl/adapters.h"
@@ -45,36 +46,6 @@ using meta::Error;
 using meta::Reply;
 
 constexpr std::chrono::seconds deadline{5};
-
-// The capabilities in a map a test may alter, as a node that holds no key may.
-class StoreFake final : public CapabilityStore {
- public:
-  void issue(IssuedCapability issued, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    const bool made = held.emplace(issued.terms.id, issued).second;
-    answer<Nothing>(executor, std::move(done), {made ? Error::none : Error::exists, {}});
-  }
-  void revoke(CapabilityId id, Deadline, Executor executor, meta::Answer<Nothing> done) override {
-    const auto at = held.find(id);
-    if (at != held.end()) at->second.revoked = true;
-    answer<Nothing>(executor, std::move(done), {at != held.end() ? Error::none : Error::no_entry, {}});
-  }
-  void find(CapabilityId id, Deadline, Executor executor, meta::Answer<IssuedCapability> done) override {
-    const auto at = held.find(id);
-    if (at == held.end()) return answer<IssuedCapability>(executor, std::move(done), {Error::no_entry, {}});
-    answer<IssuedCapability>(executor, std::move(done), {Error::none, at->second});
-  }
-
-  std::map<CapabilityId, IssuedCapability> held;
-  bool down = false;
-
- private:
-  template <typename T>
-  void answer(const Executor& executor, meta::Answer<T> done, Reply<T> reply) {
-    using Answered = Outcome<Reply<T>>;
-    dannan::contract::answer_now<Answered>(executor, std::move(done),
-                                           down ? Answered::failure(Fault::unavailable, "no store") : Answered::success(std::move(reply)));
-  }
-};
 
 class Lines : public dannan::status::LogSink {
  public:
@@ -131,7 +102,7 @@ class CapabilitiesTest : public ::testing::Test {
     EXPECT_NE(_lines->said[0].find(why), std::string::npos) << _lines->said[0];
   }
 
-  StoreFake _store;
+  test::CapabilityStoreFake _store;
   boost::asio::io_context _io;
   test::WallFake _wall;
   dannan::crypto::openssl::EvpHmac _mac{dannan::crypto::algorithm::sha384};

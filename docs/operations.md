@@ -426,5 +426,7 @@ with these. "Its store node" is the one it is connected to.
   - **A client is admitted** only with the certificate the capability was issued to, while it is neither revoked nor
     ended and its proof is right. The proof is over the volume's name too, so one volume's capability is no use on another.
     A client refused is told only that it may not connect; the store node's log says why.
-  - **A revocation holds on a store node once that node has the change.** A node cut off by a split does not have it
-    until it is rejoined, so there only the capability's end bounds it.
+  - **A revocation holds on a store node once that node has the change**, and ends the sessions open there under that
+    capability, with any lock they wait for. A node cut off by a split does not have it until it is rejoined, so there
+    only the capability's end bounds it. A session also ends when its capability does. While a node cannot read its
+    capabilities it ends no session for a revocation, and reads them again, 10 s apart at most.

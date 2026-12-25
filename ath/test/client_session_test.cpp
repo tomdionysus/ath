@@ -20,12 +20,16 @@
 #include <utility>
 #include <vector>
 
+#include "ath/client/capabilities.h"
+#include "ath/client/open_sessions.h"
 #include "ath/client/session.h"
+#include "ath/test/fakes/client_fakes.h"
 #include "ath/test/fakes/data_fakes.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "ath/test/fakes/lock_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
 #include "dannan/crypto/openssl/adapters.h"
+#include "dannan/test/fixtures/crypto_fakes.h"
 
 namespace ath::client {
 namespace {
@@ -550,6 +554,47 @@ TEST_F(ClientSessionTest, TheEndLetsGoOfAllTheSessionHadAndRefusesWhatFollows) {
   EXPECT_EQ(metadata.space().getattr(file.ino).error, Error::stale);
   EXPECT_EQ(ask(Getattr{home}).fault, Fault::refused);
   EXPECT_EQ(ask(Begin{}).fault, Fault::refused);
+}
+
+// Nothing more is asked of the session, so it cannot find out for itself.
+TEST_F(ClientSessionTest, AWaitForEverEndsWithTheCapabilityItWasAskedUnder) {
+  test::CapabilityStoreFake store;
+  dannan::test::SeededEntropy entropy{7};
+  const dannan::status::ScopedLogger log(std::make_shared<dannan::status::NullSink>(), "clients");
+  Capabilities capabilities({store, mac, entropy, wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 2)), "media", true, log);
+  const dannan::contract::Schedule schedule = tasks.schedule();
+  const Capability terms = capability;
+  for (const bool revoked : {true, false}) {
+    SCOPED_TRACE(revoked ? "revoked" : "ended");
+    capability = terms;
+    capability.expires_ms = wall.unix_ms() + 60'000;
+    capabilities.issue(capability, Thumbprint{1}, 1s, io.get_executor(), [this](auto got) {
+      ASSERT_TRUE(got.ok() && got.value.ok());
+      capability = got.value.value;
+    });
+    tasks.drain();
+    begin();
+    OpenSessions sessions(capabilities, wall, schedule, io.get_executor(), {}, log);
+    bool over = false;
+    sessions.open(session_id, capability, Thumbprint{1}, [this, &over] { session->end(1s, io.get_executor(), [&over](auto got) { over = got.ok(); }); });
+    ASSERT_EQ(ask(lock_of(file, 1, Waits::no)).fault, Fault::none);
+    const Sent waited = send(request(lock_of(file, 2, Waits::for_ever), 1));
+    sessions.head_moved();
+    tasks.drain();
+    EXPECT_TRUE(waited->empty());
+    if (revoked) {
+      store.held.at(capability.id).revoked = true;
+      sessions.head_moved();
+      tasks.drain();
+    } else {
+      wall.advance_us(60'000'000);
+      tasks.pass(60s);
+    }
+    EXPECT_EQ(only(waited).fault, Fault::cancelled);
+    EXPECT_TRUE(over);
+    sessions.stop(io.get_executor(), [](auto) {});
+    tasks.drain();
+  }
 }
 
 // The pins do not say in which order they took the two, so the piece may not be held.

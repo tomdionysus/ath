@@ -7,7 +7,8 @@
 #pragma once
 
 // A client's connection without a network: each server is a function that serves a request. A test says
-// which servers are up, drops the connection, and loses requests or answers on the way.
+// which servers are up, drops the connection, and loses requests or answers on the way. And a volume's
+// capabilities in memory.
 
 #include <boost/asio/post.hpp>
 #include <cstddef>
@@ -18,8 +19,10 @@
 #include <utility>
 #include <vector>
 
+#include "ath/client/capabilities.h"
 #include "ath/client/connection.h"
 #include "ath/client/requests.h"
+#include "ath/meta/ports.h"
 #include "dannan/contract/time_source.h"
 
 namespace ath::test {
@@ -124,6 +127,38 @@ class ConnectionFake final : public client::Connection {
   std::function<void()> _lost;
   uint64_t _sent = 0;
   std::map<uint64_t, Waiting> _waiting;
+};
+
+// The capabilities in a map a test may alter, as a node that holds no key may.
+class CapabilityStoreFake final : public client::CapabilityStore {
+ public:
+  void issue(client::IssuedCapability issued, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    const bool made = held.emplace(issued.terms.id, issued).second;
+    answer<Nothing>(executor, std::move(done), {made ? meta::Error::none : meta::Error::exists, {}});
+  }
+  void revoke(client::CapabilityId id, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    const auto at = held.find(id);
+    if (at != held.end()) at->second.revoked = true;
+    answer<Nothing>(executor, std::move(done), {at != held.end() ? meta::Error::none : meta::Error::no_entry, {}});
+  }
+  void find(client::CapabilityId id, Deadline, Executor executor, meta::Answer<client::IssuedCapability> done) override {
+    ++finds;
+    const auto at = held.find(id);
+    if (at == held.end()) return answer<client::IssuedCapability>(executor, std::move(done), {meta::Error::no_entry, {}});
+    answer<client::IssuedCapability>(executor, std::move(done), {meta::Error::none, at->second});
+  }
+
+  std::map<client::CapabilityId, client::IssuedCapability> held;
+  bool down = false;
+  size_t finds = 0;
+
+ private:
+  template <typename T>
+  void answer(const Executor& executor, meta::Answer<T> done, meta::Reply<T> reply) {
+    using Answered = dannan::contract::Outcome<meta::Reply<T>>;
+    dannan::contract::answer_now<Answered>(executor, std::move(done),
+                                           down ? Answered::failure(dannan::contract::Fault::unavailable, "no store") : Answered::success(std::move(reply)));
+  }
 };
 
 }  // namespace ath::test

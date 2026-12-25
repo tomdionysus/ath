@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the sessions of a capability that has gone are ended (mount-only step 5b, third part)
+
+`client::OpenSessions` reads the capabilities of the open sessions again when the head moves and as each opens, and ends
+those of one that is refused; by the clock it ends those whose capability has ended, though the store cannot answer. The
+root is to wire it (open, close, head moved, stop). Eight tests, one of them over a real `Session` with a lock waited for for
+ever: all red over a stub that ended every session whenever the head moved and looked at nothing, then green. The suite
+once, 883 of 883, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes over the whole of 5b;
+`release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: a client's capability checked (mount-only step 5b, second part, decision 97)
 
 `client::Capabilities` issues, revokes and admits over the port `CapabilityStore`, which `adapters::EngineCapabilities` keeps
