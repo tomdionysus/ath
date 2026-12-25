@@ -108,7 +108,18 @@ Next, in order:
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
         Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
            (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861). Next: 5b.
-           (5b) issue, check, revoke, and the end of open sessions. (5c) the connection over Dannan's listener and
+           (5b) IN PROGRESS, no code yet, in three parts, each red first:
+             - The engine: `Edit` and `Engine` get `issue_capability(id, entry)`, `revoke_capability(id)` and
+               `capability(id)`. Issuing sets `issued` to the change's stamp and `revoked` to false; `exists` for an id
+               there, `invalid` by `capability_fault`, `stale` or `not_directory` for a root that is not that directory.
+               Revoking gives `no_entry` for none, and changes nothing for one revoked already.
+             - The check: `client/capabilities.h`, over a port of those three, the `Mac` and its key, the volume, the wall
+               clock, randomness for ids and `any_user`. It issues, revokes, and gives a session its `Capability` for an
+               id and the connection's thumbprint, or one refusal whose reason only the log tells.
+             - The watch: the open sessions with their capabilities, read again when the head moves; it ends those that
+               no longer stand. Nothing owns the open sessions today.
+             Left open by it: who removes capabilities that have ended, which nothing else would collect.
+           (5c) the connection over Dannan's listener and
            connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
