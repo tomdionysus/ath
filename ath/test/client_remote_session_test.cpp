@@ -344,6 +344,88 @@ TEST_F(ClientRemoteSessionTest, ARestartedNodeAtTheSameAddressIsAMoveAndALostCha
   EXPECT_EQ(only(read).response.fault, Fault::none);
 }
 
+// The engine knows an append sent twice by its session's number, and the next store node has another.
+TEST_F(ClientRemoteSessionTest, AnAppendLeftUndecidedIsNotSentToTheNextNode) {  // M.36, decision 91
+  start();
+  const Response put = ask(Put{{1, 2}});
+  ASSERT_TRUE(std::holds_alternative<data::PieceRef>(put.result));
+  const Append append{file, 7, {}, std::get<data::PieceRef>(put.result), 0, 2, {}};
+  connection.lose_answers = true;
+  const Answers lost = send(append);
+  ASSERT_EQ(metadata.appends.size(), 1u);
+  connection.lose_answers = false;
+  cut();
+  // Asked again before the move is made, or after it, and however often.
+  move();
+  EXPECT_EQ(only(lost).response.fault, Fault::timed_out);
+  cut();
+  const Answers queued = send(append);
+  move();
+  EXPECT_EQ(only(queued).response.error, Error::io);
+  EXPECT_EQ(ask(append).error, Error::io);
+  EXPECT_EQ(connection.sent_of<Append>().size(), 1u);
+  EXPECT_EQ(metadata.appends.size(), 1u);
+  // The next append is another change.
+  Append next = append;
+  next.sequence = 8;
+  EXPECT_EQ(ask(next).fault, Fault::not_found);
+  EXPECT_EQ(connection.sent_of<Append>().size(), 2u);
+}
+
+TEST_F(ClientRemoteSessionTest, AnAppendWhoseAnswerCameTooLateIsNotSentToTheNextNode) {  // M.36, decision 91
+  start();
+  const Response put = ask(Put{{1, 2}});
+  ASSERT_TRUE(std::holds_alternative<data::PieceRef>(put.result));
+  const Append append{file, 7, {}, std::get<data::PieceRef>(put.result), 0, 2, {}};
+  metadata.hold_answers(true);
+  const Answers late = send(append, 100ms);
+  tasks.pass(100ms);
+  EXPECT_EQ(only(late).response.fault, Fault::timed_out);
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  tasks.drain();
+  ASSERT_EQ(metadata.appends.size(), 1u);
+  cut();
+  move();
+  EXPECT_EQ(ask(append).error, Error::io);
+  EXPECT_EQ(metadata.appends.size(), 1u);
+}
+
+TEST_F(ClientRemoteSessionTest, AnAppendWhoseRepeatWasRefusedMayStillHaveBeenLaidTheFirstTime) {  // M.36, decision 91
+  start();
+  const Response put = ask(Put{{1, 2}});
+  ASSERT_TRUE(std::holds_alternative<data::PieceRef>(put.result));
+  const auto piece = std::get<data::PieceRef>(put.result);
+  const Append append{file, 7, {}, piece, 0, 2, {}};
+  metadata.lose_next();
+  ASSERT_EQ(ask(append).fault, Fault::timed_out);
+  ASSERT_EQ(ask(Unstage{piece.object}).fault, Fault::none);
+  ASSERT_EQ(ask(append).fault, Fault::not_found);
+  cut();
+  move();
+  EXPECT_EQ(ask(append).error, Error::io);
+  EXPECT_EQ(connection.sent_of<Append>().size(), 2u);
+}
+
+TEST_F(ClientRemoteSessionTest, AnAppendAskedAgainOfTheSameNodeOrNeverMadeIsSent) {  // M.36, decision 91
+  start();
+  // Refused by its store node, whose session never had the piece: nothing was laid.
+  Append append{file, 7, {}, {}, 0, 2, {}};
+  EXPECT_EQ(ask(append).fault, Fault::not_found);
+  cut();
+  move();
+  const Response put = ask(Put{{1, 2}});
+  ASSERT_TRUE(std::holds_alternative<data::PieceRef>(put.result));
+  append.piece = std::get<data::PieceRef>(put.result);
+  metadata.lose_next();
+  const Response lost = ask(append);
+  EXPECT_EQ(lost.fault, Fault::timed_out);
+  const Response again = ask(append);
+  EXPECT_EQ(again.fault, Fault::none);
+  EXPECT_EQ(again.error, Error::none);
+  EXPECT_EQ(connection.sent_of<Append>().size(), 3u);
+}
+
 TEST_F(ClientRemoteSessionTest, AChangeNeverSentIsOnlySent) {
   start();
   cut();

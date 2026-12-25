@@ -82,7 +82,8 @@ class RemoteSession {
   // An answer. A fault is the store node's, or this session's: timed_out past the deadline, or for a
   // change whose answer was lost at a move, which may have been made; cancelled once interrupted or
   // stopped; failed for a holder whose locks were lost at a move. The error `again` is also this
-  // session's, for a request past the queue's bound.
+  // session's, for a request past the queue's bound, and `io`, for an append asked again that another
+  // store node may have laid (M.36): this one could not tell that it is the same.
   struct Answer {
     Response response;
     // For a Write sent again to another store node: the clock the client had seen when it was first
@@ -181,6 +182,14 @@ class RemoteSession {
     bool lost = false;
   };
   using LeasedKey = std::pair<lock::Place, lock::Holder>;
+  // An append that was sent and whose caller was not told what became of it.
+  struct Undecided {
+    uint64_t sequence = 0;
+    // The session it was sent in: its store node alone knows a repeat of it.
+    uint64_t session = 0;
+    // Sent more than once: a refusal of the last asking says nothing of those before it.
+    bool repeated = false;
+  };
 
   // Runs `task` on the strand, now or after `after`, unless this has gone.
   void on_strand(std::function<void()> task);
@@ -226,6 +235,10 @@ class RemoteSession {
   void record(const Call& call, const Response& response);
   // The answer of a request by a holder whose locks were lost, or none when it is to be sent.
   std::optional<Response> told_lost(const Operation& operation);
+  // Whether it is an append that an earlier session's store node may have laid.
+  bool may_be_laid(const Operation& operation) const;
+  // Forgets the append once its caller is told by `response` whether it was laid.
+  void decide(const Append& append, const Response& response);
   void answer(const CallPtr& call, Response response);
   void fail(const CallPtr& call, Fault fault);
   void unqueue(const CallPtr& call);
@@ -275,6 +288,8 @@ class RemoteSession {
   std::map<Ticket, CallPtr> _calls;
   std::map<HeldKey, Held> _holds;
   std::map<LeasedKey, Leased> _leases;
+  // The last append of each file, until its caller knows, or the file is let go.
+  std::map<HeldKey, Undecided> _undecided;
 
   std::function<void(Response)> _started;
   std::function<void(Outcome<dannan::contract::Nothing>)> _stopped;

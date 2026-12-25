@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: an append left undecided is not sent to another store node (mount-only step 4e, decision 91)
+
+`client::RemoteSession` keeps the last append of each file whose caller was not told what became of it, with the session
+it was sent in, and answers a repeat in a later session `io`. A late answer, and a refusal of a repeat, leave it
+undecided. Four forced tests: three seen red before the code; `AnAppendAskedAgainOfTheSameNodeOrNeverMadeIsSent` guards
+against refusing too much and passed before it. The fixture 34 of 34, then the suite once, 784 of 784, on neptune (private
+prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## 2026-12-25: bytes refused with `io` are dropped (mount-only step 4e, decision 91)
 
 `Filesystem` no longer asks again for a write or an append its engine refused with `io`: an append goes with the pieces

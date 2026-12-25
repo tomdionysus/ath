@@ -502,6 +502,11 @@ void RemoteSession::pump() {
     const CallPtr call = queue.front();
     queue.pop_front();
     if (auto told = told_lost(call->request.operation)) return answer(call, std::move(*told));
+    if (may_be_laid(call->request.operation)) {
+      Response lost;
+      lost.error = meta::Error::io;
+      return answer(call, std::move(lost));
+    }
     send(call);
   };
   while (!_others.empty() && _under_way.size() < _limits.slots) take(_others);
@@ -517,6 +522,10 @@ void RemoteSession::send(const CallPtr& call) {
   }
   if (const auto* write = std::get_if<Write>(&call->request.operation); write != nullptr && !call->first_sent) {
     call->first_sent = write->first_sent ? *write->first_sent : _seen;
+  }
+  if (const auto* append = std::get_if<Append>(&call->request.operation)) {
+    Undecided& last = _undecided[{append->ino.ino, append->ino.generation}];
+    last = {append->sequence, _session, last.session != 0 && last.sequence == append->sequence};
   }
   _under_way.emplace(call->request.slot, call);
   if (waits(*call)) ++_waits_under_way;
@@ -545,6 +554,8 @@ void RemoteSession::settle(const CallPtr& call, const Response& response) {
   _free.insert(call->request.slot);
   if (waits(*call)) --_waits_under_way;
   if (succeeded(response)) record(*call, response);
+  // One answered already was told that it may have been laid, and may be asked again.
+  if (const auto* append = std::get_if<Append>(&call->request.operation); append != nullptr && !call->answered) decide(*append, response);
   answer(call, response);
   pump();
 }
@@ -575,7 +586,9 @@ void RemoteSession::record(const Call& call, const Response& response) {
     const auto held = _holds.find({release->ino.ino, release->ino.generation});
     if (held == _holds.end()) return;
     --held->second.restored;
-    if (--held->second.count == 0) _holds.erase(held);
+    if (--held->second.count > 0) return;
+    _undecided.erase(held->first);
+    _holds.erase(held);
   } else if (const auto* unlock = std::get_if<Unlock>(&operation)) {
     const auto leased = _leases.find({unlock->place, unlock->holder});
     if (leased == _leases.end()) return;
@@ -605,6 +618,22 @@ std::optional<Response> RemoteSession::told_lost(const Operation& operation) {
     return Response{};
   }
   return std::nullopt;
+}
+
+bool RemoteSession::may_be_laid(const Operation& operation) const {
+  const auto* append = std::get_if<Append>(&operation);
+  if (append == nullptr) return false;
+  const auto last = _undecided.find({append->ino.ino, append->ino.generation});
+  return last != _undecided.end() && last->second.sequence == append->sequence && last->second.session != _session;
+}
+
+void RemoteSession::decide(const Append& append, const Response& response) {
+  const auto last = _undecided.find({append.ino.ino, append.ino.generation});
+  if (last == _undecided.end() || last->second.sequence != append.sequence) return;
+  // These three faults are told before anything is laid.
+  const bool refused =
+      response.fault == Fault::none || response.fault == Fault::not_found || response.fault == Fault::refused || response.fault == Fault::invalid;
+  if (succeeded(response) || (refused && !last->second.repeated)) _undecided.erase(last);
 }
 
 void RemoteSession::answer(const CallPtr& call, Response response) {

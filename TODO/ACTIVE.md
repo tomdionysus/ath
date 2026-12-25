@@ -89,10 +89,8 @@ Next, in order:
            (`COMPLETED.md`). The paper's open points
            are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Under way:
            (1) `Filesystem` drops bytes refused with `io`: done, 780 of 780 (`COMPLETED.md`).
-           (2) `RemoteSession` answers `io` to an append left undecided in an earlier session: three tests are written in
-           `client_remote_session_test.cpp` (`AnAppend...`), not yet run; the code is not written. An append counts as
-           decided when its caller got an answer without a fault, or `not_found`, `refused` or `invalid`; a late
-           success leaves it undecided; the entry goes with the file's last `Release`.
+           (2) `RemoteSession` answers `io` to an append left undecided in an earlier session: done, 784 of 784
+           (`COMPLETED.md`).
            Next, in `ath/client/`: `in_doubt` in `RemoteSession`, headers and stubs of `RemoteVolume`, `RemoteMetadata`,
            `RemotePieces` and `RemoteLocks`, then their red run (neptune, the private
            prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
