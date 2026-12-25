@@ -196,8 +196,8 @@ request, so it needs no list and no new bound.
 | Part | Does |
 |---|---|
 | `Connection` (port) | Sends one message to one store node; answers with the reply, or that the node is lost. The fake now; Dannan's connector in step 5 |
-| `Link` | The session: slots and numbers, the clock seen, `Begin`, `Renew` on a timer, the move, and what is sent again (M.36) |
-| `RemoteMetadata`, `RemotePieces`, `RemoteLocks` | `meta::Metadata`; `data::PieceStore` with `fs::StagePins`; `lock::Locks`. Each turns a call into a request over the `Link` |
+| `RemoteSession` | The session: slots and numbers, the clock seen, `Begin`, `Renew` on a timer, the move, and what is sent again (M.36) |
+| `RemoteMetadata`, `RemotePieces`, `RemoteLocks` | `meta::Metadata`; `data::PieceStore` with `fs::StagePins`; `lock::Locks`. Each turns a call into a request over the `RemoteSession` |
 
 - **Slots.** Some are kept for requests that are not waits for a lock, so an unlock or a renewal always has one. With
   all in use, a request waits in a bounded queue, and past that gives `EAGAIN` (C.8).
@@ -207,32 +207,57 @@ request, so it needs no list and no new bound.
 - **Pieces not yet committed** are kept by `RemotePieces` until the commit or `unstage`, within the write buffer's
   bound. The next node answers `not_found` to a write naming one, and it is put again.
 
-**How `Link` works** (step 4d, 2026-12-25; from reading `Requests`, `Session` and `RegisterLocks`, nothing run):
+**How `RemoteSession` works** (step 4d, 2026-12-25; from reading `Requests`, `Session` and `RegisterLocks`, nothing run).
+The class is `RemoteSession`, as `client::Link` is the message that makes a hard link:
 
-- **`Connection`** connects to one of the servers, by its index, and sends on that connection only. Once lost, every
-  request on it answers `unavailable`, and so does every later one until `Link` connects again. It never connects again
-  by itself: a request must not reach a node that `Link` has not looked at.
-- **Same session or not.** After any loss `Link` first sends `Renew`. An answer without a fault means the node still has
-  the session, so what was under way is sent again under its own numbers and slots, and each change is done once.
-  `refused` means it does not: the node restarted, or it is another one. That is a move, even at the same address, since
-  the node no longer knows what it was asked. Only a session not begun, or ended, answers `Renew` with `refused`; the
-  locks never do.
-- **Which node next.** The same one first, then the others in turn, waiting longer after each round, with jitter, up to
-  a bound. Never a fixed interval.
-- **At a move**, before anything else is sent: `Begin` with the clock seen; `Hold` for each inode held; `TakeOver` for each
-  holder and place. `Link` keeps those in a plain record, filled from the answers that pass through it: holds from `Hold`
-  and `Release`, leases from `TakeLock`, `TakeOver` and `ForgetHolder`. So `Link` needs nothing from the ports above it, and
-  the root has no circle to wire. A hold refused as `ESTALE` is M.38's file. A lock not taken over is kept as lost and
-  told to its holder until `ForgetHolder`.
-- **What was under way at a move:** a read, a `Renew`, a `Put`, an `Unstage`, a `Hold`, a `Release` and a request that gives up a
-  lock are sent again with new numbers, since doing them twice changes nothing. A `Write` is sent again with
-  `first_sent`, the clock seen when it was first sent. An append, and a change of names or attributes, answers `EIO`
-  (M.36). A `TakeLock` is sent again (M.37). Whatever was never sent is only sent.
+- **`Connection`** connects to one of the servers, by its index, with the session's token, and sends on that connection
+  only. The token goes with the connection since `Renew` carries none and the node must find the session by it.
+  Connecting drops the former connection. Once lost, every request on it answers `unavailable`, and so does every
+  later one until `RemoteSession` connects again. It never connects again by itself: a request must not reach a node
+  that `RemoteSession` has not looked at.
+- **Same session or not.** After a loss it connects to the same server and sends `Renew`. An answer other than `refused`
+  means the node still has the session, so what was under way is sent again under its own numbers and slots, and each
+  change is done once. `refused` means it does not: the node restarted. That is a move, even at the same address. Only
+  a session not begun, or ended, answers `Renew` with `refused`; the locks never do. But a number that meets a slot
+  still running is `refused` too, so control requests have a slot of their own (0), one at a time, and a `Renew` that
+  was not answered is sent again under its own number. Another server gets `Begin` at once.
+- **`Begin` always begins a new session.** A node that still has an earlier one of the same token ends that first,
+  without giving up its locks (which `RegisterLocks::stop` would do): its lease runs out, and until then the locks can be
+  taken over. This is a rule for the root's step.
+- **Which node next.** The same one first and at once, then the others in turn, waiting longer after each round, with
+  jitter from an injected draw, up to a bound. The wait starts small again only once a `Renew` sent by the timer is
+  answered, so a server that accepts and then drops cannot make a spin. A control request unanswered for `silent`
+  counts as a loss.
+- **At a move**, before anything else is sent: `Begin` with the clock seen; `Hold` for each inode held, as many times as it
+  is held, since the engine counts holds; `TakeOver` for each holder and place. The record is filled from the answers
+  that pass through: holds from `Hold` and `Release`, leases and the ranges held under them from `TakeLock`, `TakeOver`,
+  `Unlock` and `ForgetHolder`. So it needs nothing from the ports above it, and the root has no circle to wire. The
+  ranges are needed because a holder that unlocked everything has nothing to take over, and is not told of a loss. A
+  move cut off by another loss goes on where it was: each record says in which session it was last restored. A hold
+  refused as `ESTALE` is M.38's file.
+- **A takeover's answers.** Taken: the new lease and the ranges found. `stale`, `refused` or `failed`: lost, kept as lost and
+  told to its holder (`failed`) until it unlocks everything or is forgotten, as `RegisterLocks` does. `timed_out`: asked
+  again, until the lease's period is over. The client counts that period from when it asked the last `Renew` that was
+  answered; past it every lock is lost, and none is asked for.
+- **What was under way at a move.** Sent again with new numbers, in their order and before what waits: a read, `Put`,
+  `Unstage`, `Unlock`, `ForgetHolder`, `TakeLock` (M.37), `TestLock`, `RecordFlush`, `ConfirmChange`, `LockStands`; and
+  `Hold` and `Release`, which are right to send again because the record counts only what was answered. A `Write` is sent
+  again with `first_sent`, the clock seen when it was first sent. An append, and a change of names or attributes, or a
+  punch, answers `timed_out`: its outcome is not known, and the mount makes that `EIO` (M.36). An `InterruptLock` is
+  dropped. The sorting is a visit of every kind of request, so a new kind does not compile until it is sorted.
+  Whatever was never sent is only sent.
 - **A `Write` answered `not_found`** is answered with its `first_sent`, so that whoever puts the piece again and repeats the
   write does not lose that clock.
 - **Deadlines.** The caller is answered `timed_out` at its own deadline. Its slot stays in use until the node answers or
-  the session is lost, or the slot's next request would be refused as `busy`.
-- **Slots.** A few are kept for what is not a wait for a lock. A lock waited for with none left waits in the queue.
+  the session is lost, or the slot's next request would be refused as `busy`. When the same session goes on after a
+  loss, such a request is not sent again as it was, or an old change could be made after a newer one: its number and
+  slot are used for an `InterruptLock` of nothing. If it had arrived, the node answers it as it was.
+- **Slots and queues.** A few slots are kept for what is not a wait for a lock, and those waits have a queue of their own.
+  Past a queue's bound the answer is `EAGAIN`, an unlock's too.
+- **Left to `RemoteLocks` (4e).** A `TakeLock` granted after its caller was told `timed_out` or `cancelled` is given back,
+  restoring what the holder had, as `RegisterLocks::give_back` does; so the late answer is passed up. A move whose
+  `TakeOver` was made but not answered, followed by a move to a third node, loses that lock: the client cannot prove the
+  lease it never heard of. The holder is told.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
