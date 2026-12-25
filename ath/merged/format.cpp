@@ -253,6 +253,8 @@ void write_capability(Writer& out, const CapabilityEntry& entry) {
   out.u64(entry.root.ino);
   out.u64(entry.root.generation);
   out.u64(entry.expires_ms);
+  out.u64(entry.quota.bytes);
+  out.u64(entry.quota.inodes);
   write_ids(out, entry.uids);
   write_ids(out, entry.gids);
   out.fixed(entry.proof);
@@ -270,6 +272,8 @@ CapabilityEntry read_capability(Reader& in) {
   entry.root.ino = in.u64();
   entry.root.generation = in.u64();
   entry.expires_ms = in.u64();
+  entry.quota.bytes = in.u64();
+  entry.quota.inodes = in.u64();
   entry.uids = read_ids(in, (flags & capability_any_user) != 0);
   entry.gids = read_ids(in, (flags & capability_any_group) != 0);
   entry.proof = in.fixed<48>();

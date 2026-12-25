@@ -41,6 +41,8 @@ struct Capability {
   std::optional<std::set<uint32_t>> gids;
   // When it ends, in milliseconds since the Unix epoch.
   uint64_t expires_ms = 0;
+  // The most that may lie under the root, whoever put it there, before this client's writes are refused.
+  meta::Quota quota;
 };
 
 // Why `capability` does not allow `operation` at `now_ms`, or none when nothing in the request itself

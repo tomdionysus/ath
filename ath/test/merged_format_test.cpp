@@ -1262,6 +1262,7 @@ CapabilityEntry capability() {
   entry.uids = std::set<uint32_t>{1000, 1001};
   entry.gids = std::set<uint32_t>{100};
   entry.expires_ms = 5000;
+  entry.quota = {1 << 30, 1000};
   entry.proof.fill(8);
   entry.issued = stamp(1, 1, 7);
   return entry;
@@ -1324,7 +1325,11 @@ TEST_F(MergedFormatTest, ACapabilityRoundTripsAndNamesNoPiece) {
   any_group.gids.reset();
   auto most = capability();
   most.uids = most.gids = ids(capability_ids_max);
-  for (const CapabilityEntry& entry : {capability(), anyone, revoked, any_group, most}) {
+  auto unbounded = capability();
+  unbounded.quota = {};
+  auto files_only = capability();
+  files_only.quota = {0, UINT64_MAX};
+  for (const CapabilityEntry& entry : {capability(), anyone, revoked, any_group, most, unbounded, files_only}) {
     EXPECT_EQ(round_trip(entry), Item(entry));
     EXPECT_EQ(round_trip(entry, false), Item(entry));
     EXPECT_TRUE(references(entry).data.empty());
@@ -1353,8 +1358,9 @@ TEST_F(MergedFormatTest, ACapabilitysReaderRefusesWhatItDoesNotKnow) {
   values.encode(out, capability(), writer);
   const Bytes good = out.take();
   // The item's tag, the entry's own version, its flags, the certificate, the root and its generation,
-  // the end, two users and one group each after its count, the proof, then the stamp.
-  constexpr size_t users_at = 1 + 1 + 1 + 32 + 8 + 8 + 8;
+  // the end, the quota's bytes and files, two users and one group each after its count, the proof, then
+  // the stamp.
+  constexpr size_t users_at = 1 + 1 + 1 + 32 + 8 + 8 + 8 + 8 + 8;
   constexpr size_t groups_at = users_at + 4 + 2 * 4;
   ASSERT_EQ(good.size(), groups_at + 4 + 4 + 48 + 48);
   const auto refused = [&](const Bytes& bytes) {

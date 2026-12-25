@@ -1530,6 +1530,16 @@ TEST(MergeCapabilityTest, TwoThatDifferUnderOneIdMergeAlikeEitherWayRound) {
   EXPECT_EQ(merge_capability(revoked, one), expected);
 }
 
+TEST(MergeCapabilityTest, TwoThatDifferInTheirQuotaAloneMergeAlikeEitherWayRound) {
+  auto one = issued_by(1);
+  one.quota = {1 << 20, 0};
+  auto other = one;
+  other.quota = {0, 100};
+  const auto merged = merge_capability(one, other);
+  EXPECT_EQ(merge_capability(other, one), merged);
+  EXPECT_TRUE(merged == one || merged == other);
+}
+
 TEST_F(MergedMergeTest, ACapabilityIsMergedByWhatEachSideHasSeen) {
   const std::string key = capability_key(CapabilityKey{});
   const auto put = [&](Branch& branch, const CapabilityEntry& entry) {

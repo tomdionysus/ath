@@ -22,6 +22,7 @@ void EngineCapabilities::issue(client::IssuedCapability issued, Deadline deadlin
   entry.uids = std::move(issued.terms.uids);
   entry.gids = std::move(issued.terms.gids);
   entry.expires_ms = issued.terms.expires_ms;
+  entry.quota = issued.terms.quota;
   entry.proof = issued.proof;
   _engine.issue_capability(issued.terms.id, std::move(entry), deadline, std::move(executor), std::move(done));
 }
@@ -43,6 +44,7 @@ void EngineCapabilities::find(client::CapabilityId id, Deadline deadline, Execut
     out.terms.uids = std::move(entry.uids);
     out.terms.gids = std::move(entry.gids);
     out.terms.expires_ms = entry.expires_ms;
+    out.terms.quota = entry.quota;
     out.certificate = entry.certificate;
     out.proof = entry.proof;
     out.revoked = entry.revoked;

@@ -72,6 +72,7 @@ class CapabilitiesTest : public ::testing::Test {
     out.uids = {501, 502};
     out.gids = {20};
     out.expires_ms = _wall.unix_ms() + 60'000;
+    out.quota = {1 << 30, 1000};
     return out;
   }
 
@@ -132,6 +133,7 @@ TEST_F(CapabilitiesTest, AClientIsAdmittedUnderWhatItWasIssued) {
   EXPECT_EQ(got.value.value.uids, wanted.uids);
   EXPECT_EQ(got.value.value.gids, wanted.gids);
   EXPECT_EQ(got.value.value.expires_ms, wanted.expires_ms);
+  EXPECT_EQ(got.value.value.quota, wanted.quota);
 }
 
 TEST_F(CapabilitiesTest, OneAlteredInAnyTermGivesNothing) {
@@ -153,6 +155,10 @@ TEST_F(CapabilitiesTest, OneAlteredInAnyTermGivesNothing) {
        }},
       {"any group", [](IssuedCapability& c) { c.terms.gids.reset(); }},
       {"a later end", [](IssuedCapability& c) { c.terms.expires_ms += 1; }},
+      {"more bytes", [](IssuedCapability& c) { c.terms.quota.bytes += 1; }},
+      {"more files", [](IssuedCapability& c) { c.terms.quota.inodes += 1; }},
+      {"no quota", [](IssuedCapability& c) { c.terms.quota = {}; }},
+      {"bytes for files", [](IssuedCapability& c) { std::swap(c.terms.quota.bytes, c.terms.quota.inodes); }},
       {"the proof", [](IssuedCapability& c) { c.proof[47] ^= 1; }},
   };
   for (const auto& [what, alter] : alterations) {
@@ -282,6 +288,7 @@ TEST_F(CapabilitiesTest, TheEngineGivesBackWhatItWasGiven) {
   EXPECT_EQ(got.value.value.uids, wanted.uids);
   EXPECT_FALSE(got.value.value.gids.has_value());
   EXPECT_EQ(got.value.value.expires_ms, wanted.expires_ms);
+  EXPECT_EQ(got.value.value.quota, wanted.quota);
   refused(capabilities, issued.value.value.id, "another certificate", mallory);
   EXPECT_TRUE(ask<Nothing>([&](auto executor, auto done) { capabilities.revoke(issued.value.value.id, deadline, executor, done); }).value.ok());
   refused(capabilities, issued.value.value.id, "revoked");

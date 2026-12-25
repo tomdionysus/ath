@@ -333,6 +333,8 @@ struct CapabilityEntry {
   std::optional<std::set<uint32_t>> gids;
   // When it ends, in milliseconds since the Unix epoch; never 0, since every one ends.
   uint64_t expires_ms = 0;
+  // The most that may lie under the root before the client's writes are refused.
+  meta::Quota quota;
   // A code over the id, the volume and all of the above, by a key only the store nodes that serve
   // clients hold. Not checked here.
   std::array<uint8_t, 48> proof{};

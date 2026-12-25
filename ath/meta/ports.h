@@ -225,6 +225,14 @@ struct StatFs {
   uint32_t max_name = static_cast<uint32_t>(name_max);
 };
 
+// The most a subtree may hold, counted as StatFs counts; 0 for no bound.
+struct Quota {
+  uint64_t bytes = 0;
+  uint64_t inodes = 0;
+
+  bool operator==(const Quota&) const = default;
+};
+
 // Names one append, so that asking again after a timed_out answer lays it once. A session's sequence
 // rises with each append it names, and an append is asked again only before the next on that file.
 struct AppendId {

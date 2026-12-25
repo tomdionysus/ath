@@ -89,6 +89,8 @@ data::Bytes Capabilities::proved(const Capability& terms, const Thumbprint& cert
   write(out, terms.uids);
   write(out, terms.gids);
   out.u64(terms.expires_ms);
+  out.u64(terms.quota.bytes);
+  out.u64(terms.quota.inodes);
   return out.take();
 }
 

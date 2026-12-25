@@ -417,8 +417,9 @@ with these. "Its store node" is the one it is connected to.
   clients, and says so at its start.
 - **M.41** A client's capability is an entry of the volume's metadata, so every store node has it with the head: the
   thumbprint of the client's certificate, the root directory with its generation, read-only or not, the users and the
-  groups or any (8192 of each at most), when it ends, a proof over all of these, the change that issued it, and whether
-  it is revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
+  groups or any (8192 of each at most), when it ends, a quota in bytes and in files (0 for no bound; it is kept and
+  proved, and nothing is refused for it yet), a proof over all of these, the change that issued it, and whether it is
+  revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
   and one that a side had seen and removed stays removed. One that a side had not seen stands. Of two that differ under
   one id in anything else, the merge takes the same one on every node.
   - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
