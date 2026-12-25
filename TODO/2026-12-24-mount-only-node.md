@@ -207,6 +207,33 @@ request, so it needs no list and no new bound.
 - **Pieces not yet committed** are kept by `RemotePieces` until the commit or `unstage`, within the write buffer's
   bound. The next node answers `not_found` to a write naming one, and it is put again.
 
+**How `Link` works** (step 4d, 2026-12-25; from reading `Requests`, `Session` and `RegisterLocks`, nothing run):
+
+- **`Connection`** connects to one of the servers, by its index, and sends on that connection only. Once lost, every
+  request on it answers `unavailable`, and so does every later one until `Link` connects again. It never connects again
+  by itself: a request must not reach a node that `Link` has not looked at.
+- **Same session or not.** After any loss `Link` first sends `Renew`. An answer without a fault means the node still has
+  the session, so what was under way is sent again under its own numbers and slots, and each change is done once.
+  `refused` means it does not: the node restarted, or it is another one. That is a move, even at the same address, since
+  the node no longer knows what it was asked. Only a session not begun, or ended, answers `Renew` with `refused`; the
+  locks never do.
+- **Which node next.** The same one first, then the others in turn, waiting longer after each round, with jitter, up to
+  a bound. Never a fixed interval.
+- **At a move**, before anything else is sent: `Begin` with the clock seen; `Hold` for each inode held; `TakeOver` for each
+  holder and place. `Link` keeps those in a plain record, filled from the answers that pass through it: holds from `Hold`
+  and `Release`, leases from `TakeLock`, `TakeOver` and `ForgetHolder`. So `Link` needs nothing from the ports above it, and
+  the root has no circle to wire. A hold refused as `ESTALE` is M.38's file. A lock not taken over is kept as lost and
+  told to its holder until `ForgetHolder`.
+- **What was under way at a move:** a read, a `Renew`, a `Put`, an `Unstage`, a `Hold`, a `Release` and a request that gives up a
+  lock are sent again with new numbers, since doing them twice changes nothing. A `Write` is sent again with
+  `first_sent`, the clock seen when it was first sent. An append, and a change of names or attributes, answers `EIO`
+  (M.36). A `TakeLock` is sent again (M.37). Whatever was never sent is only sent.
+- **A `Write` answered `not_found`** is answered with its `first_sent`, so that whoever puts the piece again and repeats the
+  write does not lose that clock.
+- **Deadlines.** The caller is answered `timed_out` at its own deadline. Its slot stays in use until the node answers or
+  the session is lost, or the slot's next request would be refused as `busy`.
+- **Slots.** A few are kept for what is not a wait for a lock. A lock waited for with none left waits in the queue.
+
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
 a piece the file does not have at that place (`OnlyTheBytesAFileHasAreReadOfAPiece`). The other way, a table on the client
