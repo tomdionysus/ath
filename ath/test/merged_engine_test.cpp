@@ -200,6 +200,24 @@ TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {
   EXPECT_EQ(got.value.error, Error::no_entry);
 }
 
+TEST_F(MergedEngineTest, ACapabilityIsIssuedReadAndRevokedHere) {  // M.41
+  const CapabilityKey id{1};
+  const auto held = [&] { return ask<CapabilityEntry>([&](auto executor, auto done) { engine.capability(id, deadline, executor, done); }).value; };
+  EXPECT_EQ(held().error, Error::no_entry);
+  CapabilityEntry entry;
+  entry.root = meta::InodeRef(root_ino, getattr(root_ino).value.generation);
+  entry.expires_ms = 5000;
+  EXPECT_TRUE(ask<Nothing>([&](auto executor, auto done) { engine.issue_capability(id, entry, deadline, executor, done); }).value.ok());
+  EXPECT_EQ(heads.commits(), 1u);
+  ASSERT_TRUE(held().ok());
+  // The commit's own change, which this head's clock covers.
+  EXPECT_TRUE(dagda::heads::clock_covers(Codec::head_of(heads.head()).clock, held().value.issued.dot));
+  EXPECT_NE(held().value.issued, Stamp{});
+  EXPECT_FALSE(held().value.revoked);
+  EXPECT_TRUE(ask<Nothing>([&](auto executor, auto done) { engine.revoke_capability(id, deadline, executor, done); }).value.ok());
+  EXPECT_TRUE(held().value.revoked);
+}
+
 TEST_F(MergedEngineTest, AChangeIsCommittedHereAndReadHere) {
   draws.line_up({7});
   const Reply<Attr> made = make(root_ino, "f");

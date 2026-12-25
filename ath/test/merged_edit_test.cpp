@@ -231,6 +231,70 @@ TEST_F(MergedEditTest, FoundingAVolumePlacesItsMetadataWhole) {  // Decision 82,
   EXPECT_EQ(written->second, std::optional<Item>(Placement{Placement::State::whole, 3, {}}));
 }
 
+// A capability for `root`, which nobody has issued.
+CapabilityEntry capability_for(const meta::InodeRef& root) {
+  CapabilityEntry entry;
+  entry.certificate.fill(7);
+  entry.root = root;
+  entry.expires_ms = 5000;
+  return entry;
+}
+
+TEST_F(MergedEditTest, ACapabilityIsIssuedOnceAsTheChangesOwn) {  // M.41
+  const CapabilityKey id{1};
+  EXPECT_EQ(edit().capability(id).error, Error::no_entry);
+  const Attr dir = make(root_ino, "d", directory());
+  auto entry = capability_for({dir.ino, dir.generation});
+  // Neither is the asker's to say.
+  entry.issued = stamp(1, 9, 9);
+  entry.revoked = true;
+  EXPECT_TRUE(run([&](Edit& e) { return e.issue_capability(id, entry); }).ok());
+  entry.issued = last_stamp();
+  entry.revoked = false;
+  const auto held = edit().capability(id);
+  ASSERT_TRUE(held.ok()) << meta::error_name(held.error);
+  EXPECT_EQ(held.value, entry);
+  // Other terms are another capability.
+  auto wider = entry;
+  wider.expires_ms = 9000;
+  EXPECT_EQ(run([&](Edit& e) { return e.issue_capability(id, wider); }).error, Error::exists);
+  EXPECT_EQ(edit().capability(id).value, entry);
+  EXPECT_EQ(edit().capability(CapabilityKey{2}).error, Error::no_entry);
+}
+
+TEST_F(MergedEditTest, ACapabilityIsIssuedOnlyForADirectoryThereIs) {  // M.41
+  const CapabilityKey id{1};
+  const Attr dir = make(root_ino, "d", directory());
+  const Attr file = make(root_ino, "f", regular());
+  const auto issue = [&](const CapabilityEntry& entry) { return run([&](Edit& e) { return e.issue_capability(id, entry); }).error; };
+  EXPECT_EQ(issue(capability_for({file.ino, file.generation})), Error::not_directory);
+  EXPECT_EQ(issue(capability_for({dir.ino, dir.generation + 1})), Error::stale);
+  EXPECT_EQ(issue(capability_for({make_ino(1, 999), 5})), Error::stale);
+  EXPECT_EQ(issue(capability_for({dir.ino, 0})), Error::invalid);
+  auto endless = capability_for({dir.ino, dir.generation});
+  endless.expires_ms = 0;
+  EXPECT_EQ(issue(endless), Error::invalid);
+  EXPECT_FALSE(has(capability_key(id)));
+}
+
+TEST_F(MergedEditTest, ACapabilityIsRevokedForGood) {  // M.41
+  const CapabilityKey id{1};
+  EXPECT_EQ(run([&](Edit& e) { return e.revoke_capability(id); }).error, Error::no_entry);
+  const Attr dir = make(root_ino, "d", directory());
+  const auto entry = capability_for({dir.ino, dir.generation});
+  ASSERT_TRUE(run([&](Edit& e) { return e.issue_capability(id, entry); }).ok());
+  auto expected = edit().capability(id).value;
+  expected.revoked = true;
+  EXPECT_TRUE(run([&](Edit& e) { return e.revoke_capability(id); }).ok());
+  // Still the change's that issued it, by which a merge knows it.
+  EXPECT_EQ(edit().capability(id).value, expected);
+  Edit again = edit();
+  EXPECT_TRUE(again.revoke_capability(id).ok());
+  EXPECT_TRUE(again.changes().empty());
+  // Its id is not free to be issued again.
+  EXPECT_EQ(run([&](Edit& e) { return e.issue_capability(id, entry); }).error, Error::exists);
+}
+
 // What a file's metadata costs a node that holds the whole tree: the bytes of the tree's nodes, over
 // its files. In proportion to the files, whatever each one holds, so a volume's metadata can be
 // foretold from its count of files and pieces. The figures are kept as the test's properties.

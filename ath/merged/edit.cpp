@@ -657,6 +657,33 @@ Reply<Volume> Edit::volume() const {
   return Reply<Volume>::success(*volume);
 }
 
+Reply<> Edit::issue_capability(const CapabilityKey& id, CapabilityEntry entry) {
+  if (item(capability_key(id), false)) return refuse(Error::exists);
+  entry.issued = _stamp;
+  entry.revoked = false;
+  if (capability_fault(entry)) return refuse(Error::invalid);
+  if (const Error e = directory(entry.root); e != Error::none) return refuse(e);
+  put(capability_key(id), std::move(entry));
+  return Reply<>::success();
+}
+
+Reply<> Edit::revoke_capability(const CapabilityKey& id) {
+  auto held = capability(id);
+  if (!held.ok()) return refuse(held.error);
+  if (held.value.revoked) return Reply<>::success();
+  held.value.revoked = true;
+  put(capability_key(id), std::move(held.value));
+  return Reply<>::success();
+}
+
+Reply<CapabilityEntry> Edit::capability(const CapabilityKey& id) const {
+  const auto held = item(capability_key(id), false);
+  if (!held) return refuse(Error::no_entry);
+  const auto* entry = std::get_if<CapabilityEntry>(&*held);
+  if (entry == nullptr) return refuse(Error::no_entry);
+  return Reply<CapabilityEntry>::success(*entry);
+}
+
 const meta::Limits& Edit::limits() const {
   if (!_limits) {
     const auto held = volume();

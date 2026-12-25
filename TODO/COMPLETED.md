@@ -2,6 +2,12 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a capability issued, read and revoked by the engine (mount-only step 5b, first part)
+
+`issue_capability`, `revoke_capability` and `capability` on `Edit` and `Engine` (M.41). Nothing checks a capability for a
+client yet. Four tests, red over stubs, then green; the suite once, 865 of 865, on neptune (private prefix: Dannan 0.15.0,
+Dagda 31dd64440). `check` is run when 5b is whole; `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: a client's capability as an entry (mount-only step 5a, decision 96)
 
 The record, its codec and its merge (`CapabilityEntry` in `merged/format.h`, `merge_capability`, M.41), and a fuzz sample.

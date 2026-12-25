@@ -131,6 +131,12 @@ class Engine final : public meta::Metadata {
   // configuration before it mounts: no_entry when the head has none.
   void volume(Deadline deadline, Executor executor, meta::Answer<Volume> done);
 
+  // A client's capability (M.41), as Edit has it. One issued or revoked here is so on this node when
+  // the answer comes, and on another once that node has the change.
+  void issue_capability(CapabilityKey id, CapabilityEntry entry, Deadline deadline, Executor executor, meta::Answer<Nothing> done);
+  void revoke_capability(CapabilityKey id, Deadline deadline, Executor executor, meta::Answer<Nothing> done);
+  void capability(CapabilityKey id, Deadline deadline, Executor executor, meta::Answer<CapabilityEntry> done);
+
  private:
   using AppendAnswer = dannan::contract::Outcome<meta::Reply<meta::Appended>>;
   // An append asked for and not yet known to be answered (decision 71). Every member is guarded by _mutex.

@@ -422,4 +422,17 @@ void Engine::volume(Deadline deadline, Executor executor, meta::Answer<Volume> d
   run<Volume>(deadline, std::move(executor), std::move(done), [this] { return read<Volume>([&](Edit& e) { return e.volume(); }); });
 }
 
+void Engine::issue_capability(CapabilityKey id, CapabilityEntry entry, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+  run<Nothing>(deadline, std::move(executor), std::move(done),
+               [this, id, entry = std::move(entry)] { return change<Nothing>([&](Edit& e) { return e.issue_capability(id, entry); }); });
+}
+
+void Engine::revoke_capability(CapabilityKey id, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+  run<Nothing>(deadline, std::move(executor), std::move(done), [this, id] { return change<Nothing>([&](Edit& e) { return e.revoke_capability(id); }); });
+}
+
+void Engine::capability(CapabilityKey id, Deadline deadline, Executor executor, meta::Answer<CapabilityEntry> done) {
+  run<CapabilityEntry>(deadline, std::move(executor), std::move(done), [this, id] { return read<CapabilityEntry>([&](Edit& e) { return e.capability(id); }); });
+}
+
 }  // namespace ath::merged

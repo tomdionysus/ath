@@ -420,5 +420,7 @@ with these. "Its store node" is the one it is connected to.
   it is revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
   and one that a side had seen and removed stays removed. One that a side had not seen stands. Of two that differ under
   one id in anything else, the merge takes the same one on every node.
+  - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
+    of that generation. A capability is not changed once issued: other terms are another capability. Revoking is for good.
   - **A revocation holds on a store node once that node has the change.** A node cut off by a split does not have it
     until it is rejoined, so there only the capability's end bounds it.

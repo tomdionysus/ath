@@ -85,6 +85,15 @@ class Edit {
   // The volume's record: no_entry when the tree has none.
   meta::Reply<Volume> volume() const;
 
+  // Writes a client's capability as this change's own, not revoked, whatever `entry` says of either:
+  // exists for an id there is, invalid when it cannot be stored (capability_fault), and stale or
+  // not_directory for a root that is not that directory.
+  meta::Reply<> issue_capability(const CapabilityKey& id, CapabilityEntry entry);
+  // Revokes one for good: no_entry when there is none, and nothing changed when it was already.
+  meta::Reply<> revoke_capability(const CapabilityKey& id);
+  // One as it stands, revoked or ended though it may be: no_entry when there is none.
+  meta::Reply<CapabilityEntry> capability(const CapabilityKey& id) const;
+
   meta::Reply<meta::Attr> getattr(meta::InodeRef ino) const;
   meta::Reply<meta::Attr> lookup(meta::InodeRef parent, const std::string& name) const;
   // A listing's cookie is the entry's number and 2: the file's for its first name, the name's own
