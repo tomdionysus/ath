@@ -425,6 +425,56 @@ from object to file, would be a second record of the extents that can go stale.
 Without them nothing changes. The client learns other store nodes from the one it reaches, so one live address is
 enough to start.
 
+## Capabilities (step 5's design)
+
+**The record.** A capability is an entry of the volume's tree, under a key kind of its own and its 16-byte random id: the
+SHA-256 thumbprint of the client's certificate, the root directory with its generation, read-only or not, the users and
+groups or any, when it ends, and an authenticator over all of these and the volume. Two fields are outside the
+authenticator: the stamp of the change that issued it, which the edit sets, and revoked, the only one that ever changes.
+Other terms are another capability. Each list holds 8192 ids at most, so that an entry stays within the size of the
+largest attribute's.
+
+- **Why in the tree:** every store node then has it with the head, and a revocation travels as any change does. A client
+  that moves has its clock waited for by `Begin`, so it is not refused by a node that has not yet heard of it.
+- **Why authenticated as well:** a node that joined by certificate alone writes to the tree and holds no cluster key.
+  It must not be able to give a client rights. The authenticator is the suite's `Mac` under a key from `derive_key`, by a
+  label of its own that names the volume. Only holders of the key serve clients (M.40), so nobody else need check it, and
+  a public-key signature would add 3 KB to a record for no reader.
+- **What that does not stop:** such a node could clear a revocation. It is a member, trusted with the metadata.
+
+**The merge.** Revoked on either side is revoked. A record one side lacks was removed there if that side's clock covers
+the change that issued it, and stays removed; otherwise that side has not heard of it, and it stands. An absent record
+refuses, so every outcome of a merge errs towards refusing. Two records of one id that differ in anything else cannot both be honest: the
+merge keeps the one whose bytes sort first, on every node alike, and the authenticator decides whether it serves.
+
+**The client.** Its certificate is its own, self-signed, with a post-quantum key. The listener asks for one and hands it
+up unjudged (`ClientCertificates::optional`); the handshake has proved the client holds its key. The store node compares
+the thumbprint with the record's, and refuses on a difference, on none, and before it serves anything. No client CA:
+a chain would say who issued the certificate, which the record already says better.
+
+**Checking.** At the start of a session: the record is there, its authenticator is right, it is not revoked or expired,
+and the thumbprint is the connection's. Each failure is one answer to the client, and is told apart only in the store
+node's log. Expiry is then checked on every request, as now. For revocation the owner of the sessions reads the records of
+those open again whenever the head moves, and ends those that no longer stand.
+
+**What a revocation promises.** It holds on a store node once that node has the change. A node cut off by a split goes on
+serving the client until it is rejoined or the capability expires. That is the merged engine's price and the docs must say
+it: the expiry is the only bound that holds in a split, so issuing one without an expiry is refused.
+
+**A capability for any user** is root under its directory (M.34). Issuing one is refused unless the node's
+`clients.any_user` is on; it is off by default.
+
+**Quota** is a piece of its own (5d). A quota on a subtree needs that subtree's usage, which nothing counts: the
+engine knows only the volume's. Until it is built a capability has no quota field, and issuing one with a quota is
+refused, never accepted and ignored.
+
+| Piece | What it is | Forced tests |
+| --- | --- | --- |
+| 5a | The record, its codec and its merge | Malformed and oversized records refused; revoked against unchanged is revoked, both ways round; removed against revoked is removed; one the other side has not heard of stands; two differing give one result in either order |
+| 5b | Issue, check, revoke, and ending open sessions | Each altered field refused; another volume's refused; another certificate's refused; none, expired and revoked refused; any user refused without the setting; no expiry refused; a session ends at the head that brings its revocation, its endless lock wait with it |
+| 5c | The connection over Dannan's listener and connector | No certificate refused before a request is read; a server not pinned refused; a non-post-quantum handshake refused; an oversized frame ends the connection; a lost connection answers what was sent and calls `lost` once |
+| 5d | Quota | With its design |
+
 ## Steps, each with its forced tests, red first
 
 1. `docs/operations.md`: the client's rules above, after the decisions below.
@@ -438,7 +488,8 @@ enough to start.
 4. The client's ports over a fake connection. Tests: a move carries the clock and no read is older than it; a lost
    append gives `EIO` and is not sent twice; a lease renewed through a second node keeps its locks, and one renewed
    too late does not. `fsync` answers once the store node has the change.
-5. Capabilities: issued, checked, expired, revoked. Post-quantum on both ends through Dannan's listener and connector.
+5. Capabilities: issued, checked, expired, revoked, in the pieces 5a to 5d above. Post-quantum on both ends through
+   Dannan's listener and connector.
 6. The root's wiring and the settings. Then one run on the nodes: a client with no store, its store node stopped.
 
 Steps 2 to 4 are released, over fakes, red first. Steps 1 to 4 need nothing from

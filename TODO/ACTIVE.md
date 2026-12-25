@@ -106,9 +106,17 @@ Next, in order:
            it last read (found by reading, 2026-12-25): a change to a file kept past its last name has no dot, so a lost
            write there would meet itself, get `EIO` and be dropped, where today its repeat succeeds. First such changes
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
-        Step 4 is built. Next: step 5.
-        Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
-        any-uid ones, the real `Connection`. Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
+        Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
+           (5a) the record, its codec and its merge: IN PROGRESS, uncommitted. Written: the declarations in
+           `merged/format.h` and `merge.h`, stubs in `format.cpp` and `merge.cpp`, and the tests
+           (`MergedFormatCapabilityTest.*`, `MergedFormatTest.*Capability*`, `MergeCapabilityTest.*`,
+           `MergedMergeTest.ACapabilityIsMergedByWhatEachSideHasSeen`), never built yet. Next: their red run; then
+           the code (tag 10, version 1, flags read-only 1, any user 2, any group 4, revoked 8; `valid_key`,
+           `valid_entry`, both item writers and readers, `shape`, the merge's branch for 'c'), a fuzz sample, the
+           green run, the suite once, `check`.
+           (5b) issue, check, revoke, and the end of open sessions. (5c) the connection over Dannan's listener and
+           connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
+        Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where
         a `Begin` starts anew and ends an older session of that token without giving up its locks; ending the
@@ -977,3 +985,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     first, alone. A clock a little old only leaves more of others' bytes in place. Only `timed_out` makes a doubt.
     Rejected: `RemoteMetadata` keeping the clock by range, as it cannot tell old bytes from new ones over them; and the
     clock in the answer, as an `Outcome` that timed out has no value.
+96. **A client's capability is an entry of the volume's tree, authenticated and revocable** (2026-12-25, Ath's own; the
+    client paper's "Capabilities"). Under a random id: the certificate's thumbprint, the root, read-only, users, groups,
+    the end, a `Mac` over these and the volume, the issuing change's stamp, and revoked. Reasons: in the tree every node
+    has it with the head; a `Mac` because a node without the cluster's key writes to the tree and must not grant rights,
+    and only holders of the key check it, so a public-key signature serves no reader. A merge never gives back what
+    either side took. The client's certificate is self-signed and bound by thumbprint, with no client CA. A revocation
+    does not reach a node cut off by a split, so every capability must end. Quota waits for its own design and is
+    refused until then, never ignored.
