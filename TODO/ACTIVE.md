@@ -101,10 +101,12 @@ Next, in order:
            (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
            (7) `RemoteLocks`: done, 847 of 847 (`COMPLETED.md`, decision 94).
            (8) The two `fsync` tests and the clock of a write that timed out: done, 854 of 854 (`COMPLETED.md`, decision 95).
-           Left, Ath's own: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
-           out is sent again as new, and may lie over what another node wrote meanwhile. It can answer the clock of the
-           head it last read.
-        Step 4 is built. Next: that `seen()`, then step 5.
+           Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
+           out is sent again as new, and may lie over what another node wrote meanwhile. Not simply the clock of the head
+           it last read (found by reading, 2026-12-25): a change to a file kept past its last name has no dot, so a lost
+           write there would meet itself, get `EIO` and be dropped, where today its repeat succeeds. First such changes
+           need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
+        Step 4 is built. Next: step 5.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
         any-uid ones, the real `Connection`. Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
