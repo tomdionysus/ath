@@ -88,7 +88,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | T.3 | setattr, owner | Only a privileged caller may change the owner (`EPERM`). The owner may change the group to one it is in. A change of owner or group by an unprivileged caller clears `S_ISUID`, and `S_ISGID` on a group-executable file. ctime is set. |
 | T.4 | setattr, size | A shorter size drops the bytes past it; a longer size adds a hole that reads as zeros. If the size changes, mtime and ctime are set. A directory gives `EISDIR`; past the size limit gives `EFBIG`. |
 | T.5 | setattr, times | atime and mtime are set independently as given, `UTIME_NOW` and `UTIME_OMIT` included; ctime is set to now. Setting both to now needs ownership or write permission, by the access ACL where there is one (X.6); anything else needs ownership (`EPERM`). |
-| T.6 | (any read) | atime follows `relatime`: a read updates it only when it is not later than mtime or ctime, or is more than 24 hours old. |
+| T.6 | (any read) | atime follows `relatime`: a read of a file, a listing of a directory or a readlink sets it to now, only when it is not later than mtime or ctime, or is at least 24 hours old. Nothing else changes, ctime included. An `O_NOATIME` open never does it. |
 
 ### Creating and removing
 
@@ -175,8 +175,8 @@ or for links to XFS's. A filesystem created without one takes the default.
 
 ## Part 3: the merged engine
 
-The merged engine is Macha's model (decision 5). It gives Part 2, with these rules in place of A.1 to A.7, K.7, T.6,
-P.1 and P.5, and these additions.
+The merged engine is Macha's model (decision 5). It gives Part 2, with these rules in place of A.1 to A.7, K.7,
+P.1 and P.5, T.6 only where a mount asks for it (M.19), and these additions.
 
 ### Consistency and durability
 
@@ -326,9 +326,14 @@ P.1 and P.5, and these additions.
   stale, at the commit. A handle or a kernel entry on the number the later born left therefore gets `ESTALE` (C.6),
   and what it had buffered is dropped, never written to the file born there; a fresh lookup finds the file under its
   new number. The agreed engine never reuses a number, and every inode there has generation 1.
-- **M.19** A read never commits a change, and T.6 does not apply. atime shows mtime until a caller sets a time (T.5);
-  from then on atime is what was last set, and a write moves only the mtime. A merge takes atime with the attributes
-  that stand (M.24); where both sides hold the same attributes, the later atime. It never makes a conflict.
+- **M.19** A read commits a change only on a mount set to `relatime`, which is off by default: each atime moved is a
+  commit, sent to every node. Without it T.6 does not apply. atime shows mtime until a caller sets a time (T.5) or a
+  read moves it; from then on atime is what was last set, and a write moves only the mtime. With it, T.6 is decided
+  on the node, by its clock, after the read is answered: the read neither waits for it nor fails with it, and one
+  that fails is not tried again until the next read. A read the kernel answers from its own cache does not reach the
+  mount and moves nothing. A merge takes atime with the attributes that stand (M.24); where both sides hold the same
+  attributes, the later atime. An atime a read moved never makes a conflict, and never keeps a file the other side
+  removed.
 - **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
   request.
 

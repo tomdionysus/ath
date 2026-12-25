@@ -79,6 +79,7 @@ struct RemoteSession::Sorting {
   AtMove operator()(const ConfirmChange&) const { return AtMove::again; }
   AtMove operator()(const LockStands&) const { return AtMove::again; }
   AtMove operator()(const TakeOver&) const { return AtMove::lost; }
+  AtMove operator()(const NoteRead&) const { return AtMove::again; }
 };
 
 RemoteSession::RemoteSession(Connection& connection, SessionToken token, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule,

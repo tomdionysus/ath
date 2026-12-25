@@ -166,6 +166,35 @@ TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
   EXPECT_EQ(root.value.mtime, 1'000'000'000);
 }
 
+TEST_F(MergedEngineTest, AReadNotedCommitsOnlyWhenItMovesTheAtime) {  // M.19, T.6
+  const auto note = [&](meta::Ino ino) { return ask<Nothing>([&](auto executor, auto done) { engine.note_read(ino, deadline, executor, done); }).value; };
+  const Reply<Attr> made = make(root_ino, "f");
+  ASSERT_TRUE(made.ok());
+  const meta::Ino f = made.value.ino;
+  wall.advance_us(1000);
+  ASSERT_TRUE(note(f).ok());
+  Attr moved = made.value;
+  moved.atime = getattr(f).value.atime;
+  EXPECT_GT(moved.atime, made.value.atime);
+  EXPECT_EQ(getattr(f).value, moved);
+
+  const auto head = heads.head();
+  wall.advance_us(1000);
+  EXPECT_TRUE(note(f).ok());
+  EXPECT_EQ(heads.head(), head) << "a read that moves nothing was committed";
+  EXPECT_EQ(note(f + 1000).error, Error::stale);
+}
+
+TEST_F(MergedEngineTest, AReadOfAFileRemovedWhileOpenIsNoted) {  // M.19, U.3
+  const meta::Ino f = make(root_ino, "f").value.ino;
+  ASSERT_TRUE(hold(f, 1).ok());
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  const int64_t before = getattr(f).value.atime;
+  wall.advance_us(1000);
+  ASSERT_TRUE(ask<Nothing>([&](auto executor, auto done) { engine.note_read(f, deadline, executor, done); }).value.ok());
+  EXPECT_GT(getattr(f).value.atime, before);
+}
+
 TEST_F(MergedEngineTest, FoundingRefusesABadFounderSet) {
   MemoryTreeNodeStore other;
   EXPECT_THROW(founding(tree, other, {}, Edit::Root{}, Volume{1 << 20}, 0), std::invalid_argument);

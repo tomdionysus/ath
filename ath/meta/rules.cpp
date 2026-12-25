@@ -7,6 +7,8 @@
 
 #include "ath/meta/rules.h"
 
+#include <limits>
+
 #include "ath/meta/acl.h"
 
 namespace ath::meta {
@@ -128,6 +130,13 @@ void apply_setattr(Attr& attr, const SetAttr& set, const Caller& caller, bool si
   if (set.atime.kind != TimeSet::Kind::omit) attr.atime = set.atime.kind == TimeSet::Kind::now ? now : set.atime.ns;
   if (set.mtime.kind != TimeSet::Kind::omit) attr.mtime = set.mtime.kind == TimeSet::Kind::now ? now : set.mtime.ns;
   if (set.mode || set.uid || set.gid || set.size || times) attr.ctime = now;
+}
+
+bool read_moves_atime(const Attr& attr, int64_t now) noexcept {
+  constexpr int64_t day = int64_t{24} * 60 * 60 * 1'000'000'000;
+  if (attr.atime <= attr.mtime || attr.atime <= attr.ctime) return true;
+  // A caller may set any atime, so neither side may overflow.
+  return now >= std::numeric_limits<int64_t>::min() + day && attr.atime <= now - day;
 }
 
 void apply_write(Attr& attr, const Caller& caller, int64_t now) noexcept {

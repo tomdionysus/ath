@@ -162,6 +162,112 @@ class FilesystemBoundTest : public FilesystemTest {
   FilesystemBoundTest() : FilesystemTest(small_limits()) {}
 };
 
+fs::Limits noting_reads() {
+  fs::Limits limits;
+  limits.relatime = true;
+  limits.notes = 1;
+  return limits;
+}
+
+class FilesystemRelatimeTest : public FilesystemTest {
+ protected:
+  FilesystemRelatimeTest() : FilesystemTest(noting_reads()) {}
+
+  Outcome<Reply<std::string>> readlink(meta::Ino ino) {
+    return await<std::string>([&](auto done) { filesystem.readlink(ino, deadline, io.get_executor(), done); });
+  }
+  void run() {
+    io.restart();
+    io.run();
+  }
+  // Reads the link `ino` with the note of that read left waiting for its answer.
+  void read_with_its_note_held(meta::Ino ino) {
+    std::optional<Outcome<Reply<std::string>>> out;
+    metadata.hold_answers(true);
+    filesystem.readlink(ino, deadline, io.get_executor(), [&](Outcome<Reply<std::string>> answer) { out = std::move(answer); });
+    run();
+    ASSERT_EQ(metadata.held(), 1u);
+    metadata.release_answers();
+    run();
+    ASSERT_TRUE(out && out->ok() && out->value.ok()) << "the read waited for its note";
+    ASSERT_EQ(metadata.held(), 1u) << "the read was not noted";
+    metadata.hold_answers(false);
+  }
+};
+
+TEST_F(FilesystemTest, NoReadIsNotedUnlessAsked) {  // M.19
+  const Handle handle = opened(make("f"));
+  ASSERT_TRUE(read(handle, 0, 10).value.ok());
+  await<meta::DirPage>([&](auto done) { filesystem.readdir(root_ino, 0, 10, deadline, io.get_executor(), done); });
+  EXPECT_TRUE(metadata.reads_noted.empty());
+}
+
+TEST_F(FilesystemRelatimeTest, AReadAListingAndAReadlinkAreNoted) {  // T.6
+  const meta::Ino file = make("f");
+  const meta::Ino link = make("l", meta::Type::symlink);
+  const Handle handle = opened(file);
+  wall.advance_us(1000);
+  ASSERT_TRUE(read(handle, 0, 10).value.ok());
+  EXPECT_EQ(metadata.reads_noted, std::vector<meta::Ino>{file});
+  EXPECT_EQ(getattr(file).value.value.atime, static_cast<int64_t>(wall.unix_us()) * 1000);
+  ASSERT_TRUE(await<meta::DirPage>([&](auto done) { filesystem.readdir(root_ino, 0, 10, deadline, io.get_executor(), done); }).value.ok());
+  EXPECT_EQ(metadata.reads_noted, (std::vector<meta::Ino>{file, root_ino}));
+  ASSERT_TRUE(readlink(link).value.ok());
+  EXPECT_EQ(metadata.reads_noted, (std::vector<meta::Ino>{file, root_ino, link}));
+}
+
+TEST_F(FilesystemRelatimeTest, AReadThatReadNothingOrAskedNotToBeIsNotNoted) {  // T.6
+  const meta::Ino file = make("f");
+  const Handle quiet = opened(file, OpenFlags{true, false, false, false, true});
+  const Handle handle = opened(file);
+  ASSERT_TRUE(read(quiet, 0, 10).value.ok());
+  ASSERT_TRUE(read(handle, 0, 0).value.ok());
+  EXPECT_FALSE(readlink(file).value.ok());
+  EXPECT_FALSE(await<meta::DirPage>([&](auto done) { filesystem.readdir(file, 0, 10, deadline, io.get_executor(), done); }).value.ok());
+  EXPECT_TRUE(metadata.reads_noted.empty());
+  ASSERT_TRUE(read(handle, 0, 10).value.ok());
+  EXPECT_EQ(metadata.reads_noted, std::vector<meta::Ino>{file});
+}
+
+TEST_F(FilesystemRelatimeTest, AReadDoesNotWaitForItsNoteAndAnInodeHasOneAtATime) {  // M.19
+  const meta::Ino link = make("l", meta::Type::symlink);
+  ASSERT_NO_FATAL_FAILURE(read_with_its_note_held(link));
+  ASSERT_TRUE(readlink(link).value.ok());
+  EXPECT_EQ(metadata.reads_noted.size(), 1u);
+  metadata.release_answers();
+  run();
+  ASSERT_TRUE(readlink(link).value.ok());
+  EXPECT_EQ(metadata.reads_noted.size(), 2u);
+}
+
+TEST_F(FilesystemRelatimeTest, AReadPastTheBoundIsAnsweredAndNotNoted) {  // M.19
+  const meta::Ino link = make("l", meta::Type::symlink);
+  const meta::Ino other = make("m", meta::Type::symlink);
+  ASSERT_NO_FATAL_FAILURE(read_with_its_note_held(link));
+  ASSERT_TRUE(readlink(other).value.ok());
+  EXPECT_EQ(metadata.reads_noted, std::vector<meta::Ino>{link});
+  metadata.release_answers();
+  run();
+  ASSERT_TRUE(readlink(other).value.ok());
+  EXPECT_EQ(metadata.reads_noted, (std::vector<meta::Ino>{link, other}));
+}
+
+TEST_F(FilesystemRelatimeTest, ANoteThatFailsHarmsNothing) {  // M.19
+  const meta::Ino link = make("l", meta::Type::symlink);
+  std::optional<Outcome<Reply<std::string>>> out;
+  metadata.hold_answers(true);
+  filesystem.readlink(link, deadline, io.get_executor(), [&](Outcome<Reply<std::string>> answer) { out = std::move(answer); });
+  run();
+  metadata.hold_answers(false);
+  metadata.fail_next(Fault::unavailable);
+  metadata.release_answers();
+  run();
+  ASSERT_TRUE(out && out->ok() && out->value.ok());
+  EXPECT_EQ(metadata.reads_noted.size(), 1u);
+  ASSERT_TRUE(readlink(link).value.ok());
+  EXPECT_EQ(metadata.reads_noted.size(), 2u);
+}
+
 TEST_F(FilesystemTest, AReadSeesAWriteNotYetFlushed) {  // read-your-writes
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino);

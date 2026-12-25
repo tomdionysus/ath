@@ -270,9 +270,14 @@ struct TakeOver {
   ProvenLease under;
 };
 
+// meta::Metadata's note_read. Made twice, it moves nothing the second time.
+struct NoteRead {
+  meta::InodeRef ino;
+};
+
 using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Readlink, Make, Link, Unlink, Rmdir, Rename, Setattr, Getxattr, Listxattr, Setxattr,
                                Removexattr, Hold, Release, Statfs, Extents, Get, Put, Unstage, Write, Append, Punch, TakeLock, InterruptLock, Unlock,
-                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver>;
+                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver, NoteRead>;
 // The inodes `operation` names, in the order declared.
 std::vector<meta::InodeRef> inodes_of(const Operation& operation);
 // The same where they stand in it, to be changed there.

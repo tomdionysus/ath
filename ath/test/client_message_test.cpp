@@ -239,6 +239,8 @@ TEST(ClientMessage, FileDataRequestsArriveWhole) {
   expect_caller(punch.caller);
 }
 
+TEST(ClientMessage, AReadNotedArrivesWhole) { EXPECT_EQ(sent(NoteRead{{30, 31}}).ino, (meta::InodeRef{30, 31})); }
+
 TEST(ClientMessage, LockRequestsArriveWhole) {
   const auto take = sent(TakeLock{want(), Waits::for_ever});
   expect_want(take.want);

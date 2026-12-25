@@ -31,32 +31,18 @@ Write-back by age (M.4, decision 105) is done, `TODO/COMPLETED.md`.
 
 A walk begun when the collector is full (decision 106) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody (LDC accepted the order, 2026-12-25): relatime.
+Relatime (T.6, M.19, decision 107) is done, `TODO/COMPLETED.md`.
 
-Relatime is a mount option, off by default, and a new operation of `meta::Metadata`
-that the engine decides (T.6's rule; no change when it does not hold). `fs::Filesystem` asks for it after a read, a
-listing or a readlink is answered: at most one at a time for an inode, never for an `O_NOATIME` open, its failure
-harmless. It moves neither the ctime nor `attr_stamp`, and is in the client protocol too. The merge's later-atime rule
-gets its forced test there, since only a read changes an atime without a stamp. Then rmdir of a mount point (K.10's
-EBUSY, the mount's). Each: `docs/operations.md` first, then the tests, red before the code.
-Relatime's places, read 2026-12-25, nothing written yet: `meta::Metadata` (`ath/meta/ports.h`) and its implementations
-(`merged::Engine` by `on_inode`, `meta::Namespace`, `client::RemoteMetadata`, `fakes/meta_fakes.h`), the client's message
-and session, `fs::OpenFlags`, `fs::Filesystem`, `mount::Options`. `Engine::change` commits whenever the operation does not
-refuse, so look with `read` first and commit only when T.6 holds, deciding again inside the commit.
-Its shape, from reading those places (2026-12-25; code not started):
-  - The rule is one function in `ath/meta/rules`, given the `Attr` and the time, used by `Namespace` and `merged::Edit`.
-    A file with no stored atime shows its mtime, so its first read qualifies.
-  - `Edit` stores only `FileRecord::atime`: no `attr_stamp`, no ctime. `Engine` goes through `on_inode`, so a file removed
-    and still held is served from its kept copy.
-  - The client protocol gets a message of its own, refused by the store node for a read-only capability as every change
-    is; it goes in each list that names `Readlink` or `Setattr`: `message`, `capability`, `requests`, `session`,
-    `remote_session`, `remote_metadata`, and the fuzz seeds.
-  - `fs::OpenFlags` gains the `O_NOATIME` flag, which `ath/mount/mount.cpp:30` reads from the open's flags;
-    `fs::Limits` or `mount::Options` carries the setting, off by default.
-  - Tests: the rule's cases in `meta_namespace_test`, no commit when it does not hold in the engine's tests, no conflict and
-    the later atime in `merged_merge_test`, one at a time and `O_NOATIME` in `fs_filesystem_test`, the message in the
-    client's tests. Run with a copy of `build/full.zsh`. Baseline: 1066 of 1066.
+Next there, waiting on nobody: rmdir of a mount point (K.10's EBUSY, the mount's), below.
 LDC was told on 2026-12-25 that write-back by age and the collector's walk are done.
+LDC confirmed on 2026-12-25: relatime, then rmdir of a mount point; E's steps 1 and 2 were already done (item 1b).
+
+Rmdir of a mount point, to settle before any code: Linux's own rmdir, unlink and rename answer EBUSY for a name something
+is mounted on in the caller's namespace before they call the filesystem (from knowledge of the kernel, not yet tried). If so
+the mount has nothing to add on its own node, and the work is a test in `adapters_fuse_session_test` over the real
+`/dev/fuse` (a directory with something mounted on it, removed: EBUSY, and the directory still there), which cannot be seen
+red, and is recorded so. What is left to state in `docs/operations.md` is another node: it does not know of this node's
+mounts, so its rmdir succeeds, as on NFS and CephFS. macFUSE is to be checked with the other macFUSE gaps.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -384,7 +370,7 @@ Notes:
 | A cluster of one never answers a read not_found (a lone node asks no peer, so an absent object ends try_later, which `ObjectPieceStore` maps to unavailable); a defect, Dagda confirms: not_found when the agreed roster holds only this node, never when peers are down, unreachable or undiscovered, a restart included. Until then unavailable means try again, never gone | Dagda | the first patch after 0.8.3 (with DurableStore's release, or alone); Ath's test proves not_found on two nodes and adds the one-node case at that repin |
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
-| The namespace rules not yet in `meta::Namespace`: relatime (T.6; a mount option costing a commit per qualifying read), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
+| The namespace rules not yet in `meta::Namespace`: rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Range erase in tree update and the delta (decision 41), which makes a huge truncate one change rather than one per entry; the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
@@ -1083,3 +1069,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      many places make one walk. It is called with no majority too: the walk has its own growing wait, and a table that
      never settles must not hold it up. At the root the walk is stopped before the collector, as before; a walk that has
      stopped ignores the call.
+107. (2026-12-25) Relatime is asked for by `fs::Filesystem` after the read is answered, and decided by the engine. Reason: a
+     read must neither wait for a commit nor fail with it, and only the engine has the attributes T.6 compares. The engine
+     looks at its head before it commits, so a read that moves nothing costs no commit. Notes under way are bounded, one for an
+     inode; a read past the bound is not noted, since a queue of them would grow with every directory a walk lists. A
+     read-only capability's notes are refused, as a read-only export's are.

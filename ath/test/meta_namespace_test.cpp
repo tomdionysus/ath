@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <set>
 #include <string>
 
@@ -462,6 +463,53 @@ TEST_F(NamespaceTest, TimesAreSetAsGivenOrNow) {  // T.5
   EXPECT_EQ(writable.value.mtime, later);
   const Ino closed = make(root_ino, "closed", file(0644));
   EXPECT_EQ(space.setattr(closed, now, bob).error, Error::access);
+}
+
+TEST(NamespaceRelatime, AReadMovesAnAtimeNotLaterThanAChangeOrADayOld) {  // T.6
+  constexpr int64_t day = int64_t{24} * 3600 * 1'000'000'000;
+  Attr seen;
+  seen.atime = 100;
+  seen.mtime = seen.ctime = 99;
+  EXPECT_FALSE(meta::read_moves_atime(seen, 101));
+  EXPECT_FALSE(meta::read_moves_atime(seen, 100 + day - 1));
+  EXPECT_TRUE(meta::read_moves_atime(seen, 100 + day));
+  seen.mtime = 100;
+  EXPECT_TRUE(meta::read_moves_atime(seen, 101));
+  seen.mtime = 99;
+  seen.ctime = 100;
+  EXPECT_TRUE(meta::read_moves_atime(seen, 101));
+  // A clock behind the atime moves nothing, and times at the ends of the range are compared, not wrapped.
+  seen.ctime = 99;
+  EXPECT_FALSE(meta::read_moves_atime(seen, 50));
+  seen.atime = std::numeric_limits<int64_t>::max();
+  EXPECT_FALSE(meta::read_moves_atime(seen, -100));
+  seen.atime = std::numeric_limits<int64_t>::min() + 1;
+  seen.mtime = seen.ctime = std::numeric_limits<int64_t>::min();
+  EXPECT_TRUE(meta::read_moves_atime(seen, 100));
+}
+
+TEST_F(NamespaceTest, AReadNotedMovesTheAtimeAndNothingElse) {  // T.6
+  const Ino f = make(root_ino, "f", file());
+  const Attr made = attr(f);
+  const int64_t first = tick();
+  ASSERT_TRUE(space.note_read(f).ok());
+  Attr moved = made;
+  moved.atime = first;
+  EXPECT_EQ(attr(f), moved);
+  // Later than every change and young: it stays.
+  tick();
+  ASSERT_TRUE(space.note_read(f).ok());
+  EXPECT_EQ(attr(f), moved);
+  // A change since: the next read moves it.
+  SetAttr mode;
+  mode.mode = 0600;
+  tick();
+  ASSERT_TRUE(space.setattr(f, mode, alice).ok());
+  const int64_t again = tick();
+  ASSERT_TRUE(space.note_read(f).ok());
+  EXPECT_EQ(attr(f).atime, again);
+  EXPECT_LT(attr(f).ctime, again);
+  EXPECT_EQ(space.note_read(f + 1000).error, Error::stale);
 }
 
 TEST_F(NamespaceTest, AListingGivesEveryEntryOnceAcrossPages) {  // L.1, L.3

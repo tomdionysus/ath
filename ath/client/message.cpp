@@ -491,6 +491,10 @@ void carry(C& c, Of<C, TakeOver>& v) {
   carry(c, v.under);
 }
 template <typename C>
+void carry(C& c, Of<C, NoteRead>& v) {
+  carry(c, v.ino);
+}
+template <typename C>
 void carry(C& c, Of<C, TakenOver>& v) {
   carry(c, v.under);
   std::optional<lock::Range> before;
@@ -609,6 +613,7 @@ struct NamedBy {
   Inodes operator()(Of<C, ConfirmChange>& v) const { return {&v.place.inode}; }
   Inodes operator()(Of<C, LockStands>& v) const { return {&v.file}; }
   Inodes operator()(Of<C, TakeOver>& v) const { return {&v.place.inode}; }
+  Inodes operator()(Of<C, NoteRead>& v) const { return {&v.ino}; }
 };
 
 // The attributes an answer gives, each named likewise.

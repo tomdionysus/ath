@@ -70,11 +70,11 @@ data::Bytes text(const std::string& value) { return data::Bytes(value.begin(), v
 
 class MountTest : public ::testing::Test {
  protected:
-  explicit MountTest(mount::Options options = mount::Options{})
+  explicit MountTest(mount::Options options = mount::Options{}, fs::Limits limits = fs::Limits{})
       : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
         cutter(1024),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, tasks.schedule(), strand, session, fs::Limits{},
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, tasks.schedule(), strand, session, limits,
                    dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")),
         mount(
             filesystem, strand, reach.port(), [] { return capacity_bytes; }, options,
@@ -467,6 +467,30 @@ TEST_F(MountTest, AHandleRefusesAnAccessItWasNotOpenedFor) {  // EBADF
   const auto read = ask([&](auto r) { mount.read(opened->handle, 0, 10, r); });
   EXPECT_EQ(read->kind, Kind::data);
 }
+
+#ifdef O_NOATIME
+fs::Limits noting_reads() {
+  fs::Limits limits;
+  limits.relatime = true;
+  return limits;
+}
+
+class MountRelatimeTest : public MountTest {
+ protected:
+  MountRelatimeTest() : MountTest(mount::Options{}, noting_reads()) {}
+};
+
+TEST_F(MountRelatimeTest, AFileOpenedWithNoatimeIsReadWithoutANote) {  // T.6
+  const meta::Ino ino = made("f");
+  const auto quiet = ask([&](auto r) { mount.open(ino, O_RDONLY | O_NOATIME, alice, r); });
+  ASSERT_EQ(quiet->kind, Kind::open);
+  EXPECT_EQ(ask([&](auto r) { mount.read(quiet->handle, 0, 10, r); })->kind, Kind::data);
+  EXPECT_TRUE(metadata.reads_noted.empty());
+  const auto plain = ask([&](auto r) { mount.open(ino, O_RDONLY, alice, r); });
+  EXPECT_EQ(ask([&](auto r) { mount.read(plain->handle, 0, 10, r); })->kind, Kind::data);
+  EXPECT_EQ(metadata.reads_noted, std::vector<meta::Ino>{ino});
+}
+#endif
 
 TEST_F(MountTest, OpenWithTruncEmptiesTheFile) {  // D.7
   const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_WRONLY, alice, r); });

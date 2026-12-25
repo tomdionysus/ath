@@ -61,6 +61,7 @@ class RemoteMetadata final : public meta::Metadata {
   void rename(meta::InodeRef parent, std::string name, meta::InodeRef new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller,
               Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
   void setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) override;
+  void note_read(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
   void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<data::Bytes> done) override;
   void listxattr(meta::InodeRef ino, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<std::vector<std::string>> done) override;
   void setxattr(meta::InodeRef ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, Deadline deadline, Executor executor,

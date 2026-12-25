@@ -63,7 +63,8 @@ std::vector<Operation> changes() {
           Punch{3, 0, 1, {}},
           TakeLock{want(meta::InodeRef{3}, lock::Kind::record, lock::Mode::write)},
           TakeLock{want({2, "a"}, lock::Kind::flock, lock::Mode::write)},
-          TakeOver{{2, "a"}, {lock::Kind::flock, 1}, 0, {}}};
+          TakeOver{{2, "a"}, {lock::Kind::flock, 1}, 0, {}},
+          NoteRead{3}};
 }
 
 // Every other operation.

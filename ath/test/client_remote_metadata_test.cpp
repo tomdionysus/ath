@@ -115,6 +115,13 @@ class ClientRemoteMetadataTest : public test::ClientNodes {
   std::unique_ptr<RemoteMetadata> client;
 };
 
+TEST_F(ClientRemoteMetadataTest, AReadIsNotedOnTheStoreNode) {  // T.6
+  begin();
+  ASSERT_EQ(look("f"), file);
+  value<Nothing>([&](auto done) { client->note_read(file, 5s, on, done); });
+  EXPECT_EQ(metadata.reads_noted, std::vector<meta::Ino>{file.ino});
+}
+
 TEST_F(ClientRemoteMetadataTest, NamesAreMadeListedMovedAndRemoved) {
   begin();
   const auto dir = test::ref_of(value<meta::Attr>([&](auto done) { client->make(meta::root_ino, "d", {Type::directory, 0755, 0, ""}, {}, 5s, on, done); }));

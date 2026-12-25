@@ -125,6 +125,7 @@ struct Session::Run {
   void operator()(const RecordFlush& o) const { locks().record(o.file, within, to._strand, to.relay_done(asked)); }
   void operator()(const ConfirmChange& o) const { locks().confirm(o.place, o.holder, within, to._strand, to.relay_done(asked)); }
   void operator()(const LockStands& o) const { locks().stands(o.file, o.holder, within, to._strand, to.relay_done(asked)); }
+  void operator()(const NoteRead& o) const { metadata().note_read(o.ino, within, to._strand, relay<Nothing>()); }
 };
 
 Session::Session(meta::SessionId id, Capability capability, Services services, Executor strand)

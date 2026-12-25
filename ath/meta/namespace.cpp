@@ -411,6 +411,14 @@ Reply<Attr> Namespace::setattr(Ino ino, const SetAttr& set, const Caller& caller
   return Reply<Attr>::success(attr_of(*node));
 }
 
+Reply<> Namespace::note_read(Ino ino) {
+  Node* node = find(ino);
+  if (node == nullptr) return refuse(Error::stale);
+  const int64_t t = now();
+  if (read_moves_atime(node->attr, t)) node->attr.atime = t;
+  return Reply<>::success();
+}
+
 std::optional<Bytes> Namespace::xattr_value(const Node& node, const std::string& name) {
   const auto it = node.xattrs.find(name);
   return it == node.xattrs.end() ? std::nullopt : std::optional<Bytes>(it->second);

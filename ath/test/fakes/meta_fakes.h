@@ -82,6 +82,10 @@ class MetadataFake final : public meta::Metadata {
   void setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
     run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.setattr(ino.ino, set, caller); }); });
   }
+  void note_read(meta::InodeRef ino, Deadline, Executor executor, meta::Answer<Nothing> done) override {
+    reads_noted.push_back(ino.ino);
+    run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.note_read(ino.ino); }); });
+  }
   void getxattr(meta::InodeRef ino, std::string name, meta::Caller caller, Deadline, Executor executor, meta::Answer<meta::Bytes> done) override {
     run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.getxattr(ino.ino, name, caller); }); });
   }
@@ -178,6 +182,8 @@ class MetadataFake final : public meta::Metadata {
     uint64_t length = 0;
   };
   std::vector<Append> appends;
+  // The inode of each note_read, in order.
+  std::vector<meta::Ino> reads_noted;
   // What each write that named a file gave as first_sent, in order. The fake lays them all.
   std::vector<std::optional<meta::Seen>> writes_first_sent;
   // What seen() answers.

@@ -948,6 +948,26 @@ TEST_F(MergedEditTest, TheAtimeIsTheMtimeUntilACallerSetsATime) {  // M.19, T.5
   EXPECT_EQ(attr(f.ino).mtime, attr(f.ino).ctime);
 }
 
+TEST_F(MergedEditTest, AReadNotedStoresTheAtimeAndNoStamp) {  // M.19, T.6
+  const Attr f = make(root_ino, "f", regular(), owner);
+  const FileRecord before = record(f.ino);
+  ASSERT_TRUE(run([&](Edit& e) { return e.note_read({f.ino, f.generation}); }).ok());
+  const int64_t read_at = last_stamp().time;
+  Attr moved = f;
+  moved.atime = read_at;
+  EXPECT_EQ(attr(f.ino), moved);
+  EXPECT_EQ(record(f.ino).attr_stamp, before.attr_stamp);
+  EXPECT_EQ(record(f.ino).content_stamp, before.content_stamp);
+  EXPECT_EQ(record(f.ino).name_stamp, before.name_stamp);
+
+  // One that moves nothing is refused, so that nothing is committed for it.
+  Edit second = edit();
+  EXPECT_EQ(second.note_read({f.ino, f.generation}).error, Error::again);
+  EXPECT_TRUE(second.changes().empty());
+  EXPECT_EQ(edit().note_read({f.ino, f.generation + 1}).error, Error::stale);
+  EXPECT_EQ(edit().note_read({f.ino + 1000}).error, Error::stale);
+}
+
 TEST_F(MergedEditTest, AFilesGenerationIsItsBirthAndStays) {  // decision 52
   const Attr f = make(root_ino, "f", regular(), owner);
   const Attr g = make(root_ino, "g", regular(), owner);

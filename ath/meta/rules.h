@@ -56,6 +56,9 @@ Error setattr_refusal(const Attr& attr, const std::optional<Bytes>& access, cons
 // The size is the engine's; `size_changed` says whether it moved, which sets mtime.
 void apply_setattr(Attr& attr, const SetAttr& set, const Caller& caller, bool size_changed, int64_t now) noexcept;
 
+// T.6: whether a read at `now` moves the atime.
+bool read_moves_atime(const Attr& attr, int64_t now) noexcept;
+
 // D.5: a write by an unprivileged caller clears the set-ID bits; mtime and ctime are `now`.
 void apply_write(Attr& attr, const Caller& caller, int64_t now) noexcept;
 

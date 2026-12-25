@@ -309,6 +309,9 @@ class Metadata {
                       Executor executor, Answer<Nothing> done) = 0;
   // T.2 to T.5.
   virtual void setattr(InodeRef ino, SetAttr set, Caller caller, Deadline deadline, Executor executor, Answer<Attr> done) = 0;
+  // The inode was read now: its atime moves if T.6 says so, and nothing else does (M.19). A success
+  // that moved nothing commits nothing.
+  virtual void note_read(InodeRef ino, Deadline deadline, Executor executor, Answer<Nothing> done) = 0;
 
   // X.1 to X.5. The mount answers a size-0 or too-small buffer (X.4) from the value.
   virtual void getxattr(InodeRef ino, std::string name, Caller caller, Deadline deadline, Executor executor, Answer<Bytes> done) = 0;

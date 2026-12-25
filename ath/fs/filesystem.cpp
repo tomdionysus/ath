@@ -235,12 +235,28 @@ void Filesystem::lookup(meta::InodeRef parent, std::string name, Deadline deadli
 
 void Filesystem::readdir(meta::InodeRef dir, uint64_t after, size_t max, Deadline deadline, Executor executor, Answer<meta::DirPage> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<meta::DirPage>());
+  if (_limits.relatime) return _metadata.readdir(dir, after, max, deadline, _strand, noting(dir, std::move(executor), std::move(done)));
   _metadata.readdir(dir, after, max, deadline, std::move(executor), std::move(done));
 }
 
 void Filesystem::readlink(meta::InodeRef ino, Deadline deadline, Executor executor, Answer<std::string> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<std::string>());
+  if (_limits.relatime) return _metadata.readlink(ino, deadline, _strand, noting(ino, std::move(executor), std::move(done)));
   _metadata.readlink(ino, deadline, std::move(executor), std::move(done));
+}
+
+template <typename T>
+Filesystem::Answer<T> Filesystem::noting(meta::InodeRef ino, Executor executor, Answer<T> done) {
+  return [this, ino, executor = std::move(executor), done = std::move(done)](Outcome<Reply<T>> out) mutable {
+    const bool read = went_well(out);
+    answer(executor, std::move(done), std::move(out));
+    if (read) note_read(ino);
+  };
+}
+
+void Filesystem::note_read(meta::InodeRef ino) {
+  if (_stopped || _noting.size() >= _limits.notes || !_noting.insert(ino.ino).second) return;
+  _metadata.note_read(ino, aside, _strand, [this, ino](Outcome<Reply<Nothing>>) { _noting.erase(ino.ino); });
 }
 
 void Filesystem::make(meta::InodeRef parent, std::string name, meta::NewNode node, meta::Caller caller, Deadline deadline, Executor executor,
@@ -495,6 +511,10 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     const auto open = _open.find(handle);
     if (open == _open.end() || !open->second.flags.read) return answer(executor, std::move(done), refused<data::Bytes>(Error::bad_handle));
     const meta::InodeRef ref = open->second.ref();
+    if (_limits.relatime && length > 0 && !open->second.flags.noatime) {
+      done = noting(ref, std::move(executor), std::move(done));
+      executor = _strand;
+    }
     length = std::min(length, _limits.read_max);
     if (offset >= data::max_file_size) length = 0;
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));

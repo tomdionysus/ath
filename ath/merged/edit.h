@@ -113,6 +113,9 @@ class Edit {
   meta::Reply<> rename(meta::InodeRef parent, const std::string& name, meta::InodeRef new_parent, const std::string& new_name, meta::RenameFlag flag,
                        const meta::Caller& caller);
   meta::Reply<meta::Attr> setattr(meta::InodeRef ino, const meta::SetAttr& set, const meta::Caller& caller);
+  // T.6 at this edit's time: the atime alone, and no stamp (M.19). again when it does not move, so that
+  // nothing is committed.
+  meta::Reply<> note_read(meta::InodeRef ino);
 
   meta::Reply<Bytes> getxattr(meta::InodeRef ino, const std::string& name, const meta::Caller& caller) const;
   meta::Reply<std::vector<std::string>> listxattr(meta::InodeRef ino, const meta::Caller& caller) const;

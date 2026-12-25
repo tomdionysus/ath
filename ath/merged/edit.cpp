@@ -942,6 +942,15 @@ Reply<Attr> Edit::setattr(meta::InodeRef ino, const meta::SetAttr& set, const me
   return Reply<Attr>::success(attr_of(*node));
 }
 
+Reply<> Edit::note_read(meta::InodeRef ino) {
+  auto node = record(ino);
+  if (!node) return refuse(Error::stale);
+  if (!meta::read_moves_atime(attr_of(*node), _stamp.time)) return refuse(Error::again);
+  node->atime = _stamp.time;
+  put_record(*node);
+  return Reply<>::success();
+}
+
 Reply<> Edit::setxattr(meta::InodeRef ino, const std::string& name, const Bytes& value, meta::XattrFlag flag, const meta::Caller& caller) {
   auto node = record(ino);
   if (!node) return refuse(Error::stale);

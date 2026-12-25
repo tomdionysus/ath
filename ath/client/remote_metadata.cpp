@@ -129,6 +129,10 @@ void RemoteMetadata::setattr(InodeRef ino, meta::SetAttr set, meta::Caller calle
   ask<meta::Attr>(Setattr{ino, std::move(set), std::move(caller)}, deadline, std::move(executor), std::move(done));
 }
 
+void RemoteMetadata::note_read(InodeRef ino, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+  ask<Nothing>(NoteRead{ino}, deadline, std::move(executor), std::move(done));
+}
+
 void RemoteMetadata::getxattr(InodeRef ino, std::string name, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<data::Bytes> done) {
   ask<data::Bytes>(Getxattr{ino, std::move(name), std::move(caller)}, deadline, std::move(executor), std::move(done));
 }

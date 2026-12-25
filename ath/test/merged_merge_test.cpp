@@ -705,6 +705,30 @@ TEST_F(MergedMergeRangeTest, AnAtimeSetStandsBesideAWrite) {
   }
 }
 
+// M.19: reads noted on both sides leave the later, in either order, and are no conflict.
+TEST_F(MergedMergeRangeTest, TheLaterOfTwoReadsStands) {
+  const auto read = [&](Branch& branch, uint8_t author) { on(branch, author, [&](Edit& e) { return e.note_read(f).error; }); };
+  Branch a = base, b = base;
+  read(a, 2);
+  read(b, 3);
+  ASSERT_LT(attr(a, f).atime, attr(b, f).atime);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f), attr(b, f));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
+// M.19: a read is not a change that keeps a file the other side removed.
+TEST_F(MergedMergeRangeTest, AReadDoesNotKeepAFileTheOtherSideRemoved) {
+  Branch a = base, b = base;
+  on(a, 2, [&](Edit& e) { return e.unlink(root_ino, "f", owner).error; });
+  on(b, 3, [&](Edit& e) { return e.note_read(f).error; });
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_FALSE(find(m, root_ino, "f"));
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
 // M.3: the size a merge gives does not outlive the data that raised it. The shrink is later than one
 // extension and earlier than the other.
 TEST_F(MergedMergeRangeTest, ThreeSizesConvergeInAnyOrder) {

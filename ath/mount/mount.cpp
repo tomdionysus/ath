@@ -34,6 +34,9 @@ fs::OpenFlags open_flags(int flags) {
   out.write = access == O_WRONLY || access == O_RDWR;
   out.append = (flags & O_APPEND) != 0;
   out.truncate = (flags & O_TRUNC) != 0;
+#ifdef O_NOATIME
+  out.noatime = (flags & O_NOATIME) != 0;
+#endif
   return out;
 }
 

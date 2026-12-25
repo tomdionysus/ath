@@ -44,6 +44,10 @@
 // again after a wait that doubles up to Limits::dirty_retry_longest. One timer serves every file, set only
 // while something is buffered and never further ahead than dirty_age, so no newer byte is due before it.
 //
+// Reads noted (T.6, M.19): with Limits::relatime a read, a listing and a readlink that succeeded are told to
+// the metadata once answered, which moves the atime if it is due. No caller waits for that or hears of its
+// failure. An inode has one such note at a time, and past Limits::notes a read is not noted: the next is.
+//
 // Locks (docs/operations.md P.1 to P.6, M.16; decision 73) are lock::Locks's; what is here ties them to
 // the file's bytes. No byte written in a range under a write lock is committed once that lock has gone:
 // giving one up flushes the file first, and what is still buffered in its range when the lease is found
@@ -124,6 +128,10 @@ struct Limits {
   std::chrono::milliseconds dirty_retry_longest = std::chrono::minutes(5);
   // The deadline of one write-back begun by age.
   std::chrono::milliseconds write_back_call = std::chrono::seconds(60);
+  // Whether a read, a listing or a readlink moves the atime by T.6 (M.19).
+  bool relatime = false;
+  // The reads being noted at once, one for an inode; one past it is not noted.
+  size_t notes = 1024;
 };
 
 // How a file is opened.
@@ -132,6 +140,8 @@ struct OpenFlags {
   bool write = false;
   bool append = false;
   bool truncate = false;
+  // O_NOATIME: a read through it leaves the atime alone.
+  bool noatime = false;
 };
 
 // Who settles whether a name is free to be made: this node, by what it has seen, or the cluster, by
@@ -403,6 +413,10 @@ class Filesystem {
   void read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
                     uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done);
   void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
+  // An answer to be given on the strand: it answers the caller on `executor`, then notes a read that succeeded.
+  template <typename T>
+  Answer<T> noting(meta::InodeRef ino, Executor executor, Answer<T> done);
+  void note_read(meta::InodeRef ino);
 
   meta::Metadata& _metadata;
   data::PieceStore& _pieces;
@@ -420,6 +434,8 @@ class Filesystem {
   // All on the strand.
   std::map<Handle, Open> _open;
   std::map<meta::Ino, Inode> _inodes;
+  // The inodes whose read is being noted, at most Limits::notes.
+  std::set<meta::Ino> _noting;
   Handle _next_handle = 1;
   uint64_t _dirty = 0;
   bool _timer_set = false;

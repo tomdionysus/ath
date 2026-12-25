@@ -2,6 +2,24 @@
 
 The record, newest first, with the gate counts.
 
+## A read moves the atime where a mount asks (T.6, M.19, decision 107, 2026-12-25)
+
+On `feature/dagda-0.9`. With `fs::Limits::relatime`, off by default, a read, a listing and a readlink are noted to the
+metadata once answered, and the engine moves the atime when `meta::read_moves_atime` says so: not later than the mtime or
+the ctime, or 24 hours old. It looks before it commits, so a read that moves nothing commits nothing. One note at a time for
+an inode and at most `Limits::notes` in all; none for an `O_NOATIME` open or a read of no bytes; no caller waits for one or
+hears of its failure. A client asks its store node by `NoteRead`, refused to a read-only capability.
+
+Sixteen tests. Red without the rule and the notes: 14 of the 37 named failed. Then on neptune with Dannan 0.15.0 and Dagda
+31dd64440: 1082 of 1082, once (1066 and these), `check` clean. `release` cannot run on this branch before Dagda's tag.
+
+- `ClientRemoteMetadataTest.AReadIsNotedOnTheStoreNode` was red by its own fault: it named a file it had not looked up, so
+  the store node answered `stale`. It looks the file up now. The client's code was written before its tests.
+- `FilesystemTest.NoReadIsNotedUnlessAsked` passes without the code. That a note is sent again at a move has no test.
+- The merge's later-atime rule on equal attribute stamps, until now without a forced test, has one:
+  `MergedMergeRangeTest.TheLaterOfTwoReadsStands`.
+- Left to the root (step 3): the settings that give a mount `relatime` and `notes`.
+
 ## 2026-12-25: a full collector asks for a walk (decision 106)
 
 `lock::Collector` left a place past its bound to a walk, and nothing began one, so such a table could stay for as long as

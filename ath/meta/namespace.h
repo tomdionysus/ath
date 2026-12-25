@@ -56,6 +56,7 @@ class Namespace {
   Reply<> rmdir(Ino parent, const std::string& name, const Caller& caller);
   Reply<> rename(Ino parent, const std::string& name, Ino new_parent, const std::string& new_name, RenameFlag flag, const Caller& caller);
   Reply<Attr> setattr(Ino ino, const SetAttr& set, const Caller& caller);
+  Reply<> note_read(Ino ino);
 
   Reply<Bytes> getxattr(Ino ino, const std::string& name, const Caller& caller) const;
   Reply<std::vector<std::string>> listxattr(Ino ino, const Caller& caller) const;

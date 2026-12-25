@@ -108,7 +108,8 @@ std::vector<Named> every_operation() {
           {RecordFlush{a}, {a}},
           {ConfirmChange{lock::Place(a), holder}, {a}},
           {LockStands{a, holder}, {a}},
-          {TakeOver{lock::Place(a), holder, 7, {}}, {a}}};
+          {TakeOver{lock::Place(a), holder, 7, {}}, {a}},
+          {NoteRead{a}, {a}}};
 }
 
 template <size_t Size>

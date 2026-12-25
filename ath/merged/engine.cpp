@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "ath/merged/mutation.h"
+#include "ath/meta/rules.h"
 
 namespace ath::merged {
 
@@ -243,6 +244,18 @@ void Engine::rename(meta::InodeRef parent, std::string name, meta::InodeRef new_
 void Engine::setattr(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done), [this, ino, set = std::move(set), caller = std::move(caller)] {
     return on_inode<meta::Attr>(ino.ino, true, [&](Edit& e) { return e.setattr(ino, set, caller); });
+  });
+}
+
+void Engine::note_read(meta::InodeRef ino, Deadline deadline, Executor executor, meta::Answer<Nothing> done) {
+  run<Nothing>(deadline, std::move(executor), std::move(done), [this, ino]() -> Reply<Nothing> {
+    // Most reads move nothing: looked at on the head first, so that they take no commit's turn.
+    const auto seen = on_inode<meta::Attr>(ino.ino, false, [&](Edit& e) { return e.getattr(ino); });
+    if (!seen.ok()) return meta::refuse(seen.error);
+    if (!meta::read_moves_atime(seen.value, static_cast<int64_t>(_wall.unix_us()) * 1000)) return Reply<Nothing>::success();
+    auto moved = on_inode<Nothing>(ino.ino, true, [&](Edit& e) { return e.note_read(ino); });
+    // Another read moved it in between.
+    return moved.error == Error::again ? Reply<Nothing>::success() : moved;
   });
 }
 
