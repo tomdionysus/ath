@@ -118,6 +118,11 @@ Next, in order:
              `adapters/stream_connection`, then `adapters/client_door`. For the door: the stream's idle bound is to be
              set, since a client that goes while nothing is read from it is not seen to go otherwise; a hello's `Hold`
              with the window added to it keeps the next message unread until the client is admitted.
+             `stream_connection`: everything on one strand; each `connect` makes a new link object (its `MessageStream`,
+             its unanswered requests by number, its `lost`), so a late word of the former one finds nobody. An answer
+             goes to every unanswered request of its number. The hello and its answer are inside `connect`'s deadline.
+             Tests: `ConnectorConfig::dial` to a listener's `inject`, so the real `connect` runs, over real TLS with
+             ML-DSA certificates made in the test (Dannan's `listen_tls_policy_test.cpp` shows how).
            (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
