@@ -14,11 +14,12 @@
 //
 // What it sets up (3d-2):
 // - Mount options fsname=<name>,subtype=ath,default_permissions, and allow_other when asked (which
-//   needs root or user_allow_other in /etc/fuse.conf). The kernel checks mode bits (C.4).
+//   needs root or user_allow_other in /etc/fuse.conf). The kernel checks mode bits and
+//   ACLs (C.4).
 // - Entry and attribute timeouts of 0, and files opened with direct_io: every node of the cluster sees
 //   one filesystem, so the kernel caches neither names, attributes nor pages.
-// - At init: no writeback cache, no POSIX ACLs, the umask applied by the kernel; record locks and flock
-//   asked of the mount, so they hold across the cluster (P.1); atomic O_TRUNC, parallel directory
+// - At init: no writeback cache; POSIX ACLs checked by the kernel; the umask handed on with each make,
+//   not applied by the kernel (K.3); record locks and flock asked of the mount, so they hold across the cluster (P.1); atomic O_TRUNC, parallel directory
 //   operations, readdirplus; time granularity of 1 ns and the largest write as configured.
 // - Requests Ath does not serve (lseek's SEEK_DATA and SEEK_HOLE, copy_file_range, ioctl, poll, bmap)
 //   are left to libfuse, which answers ENOSYS.

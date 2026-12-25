@@ -7,6 +7,8 @@
 
 #include "ath/meta/rules.h"
 
+#include "ath/meta/acl.h"
+
 namespace ath::meta {
 
 namespace {
@@ -35,13 +37,6 @@ bool may_remove(const Attr& dir, const Attr& victim, const Caller& caller) noexc
   return caller.privileged() || caller.uid == victim.uid || caller.uid == dir.uid;
 }
 
-bool may_write(const Attr& attr, const Caller& caller) noexcept {
-  if (caller.privileged()) return true;
-  if (caller.uid == attr.uid) return (attr.mode & 0200) != 0;
-  if (caller.in_group(attr.gid)) return (attr.mode & 0020) != 0;
-  return (attr.mode & 0002) != 0;
-}
-
 Error xattr_allowed(Type type, const std::string& name, const Caller& caller) noexcept {
   if (name.empty() || name.size() > xattr_name_max) return Error::range;
   // A listing separates names by NUL, so none holds one.
@@ -56,7 +51,7 @@ Error xattr_allowed(Type type, const std::string& name, const Caller& caller) no
     return caller.privileged() ? Error::none : Error::not_permitted;
   }
   if (starts_with(name, "security.")) return name.size() == 9 ? Error::invalid : Error::none;
-  if (name == "system.posix_acl_access" || name == "system.posix_acl_default") return Error::none;
+  if (is_acl_name(name) && type != Type::symlink) return Error::none;
   return Error::not_supported;
 }
 
@@ -94,7 +89,7 @@ Attr made_attr(const Attr& dir, const NewNode& node, const Caller& caller, Ino i
   return attr;
 }
 
-Error setattr_refusal(const Attr& attr, const SetAttr& set, const Caller& caller) noexcept {
+Error setattr_refusal(const Attr& attr, const std::optional<Bytes>& access, const SetAttr& set, const Caller& caller) {
   const bool privileged = caller.privileged();
   const bool owner = caller.uid == attr.uid;
   if (set.mode && !owner && !privileged) return Error::not_permitted;
@@ -109,7 +104,7 @@ Error setattr_refusal(const Attr& attr, const SetAttr& set, const Caller& caller
   if (times && !owner && !privileged) {
     const bool given = set.atime.kind == TimeSet::Kind::given || set.mtime.kind == TimeSet::Kind::given;
     if (given) return Error::not_permitted;
-    if (!may_write(attr, caller)) return Error::access;
+    if (!may_write(attr, access, caller)) return Error::access;
   }
   return Error::none;
 }

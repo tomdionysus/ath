@@ -34,10 +34,6 @@ Error check_name(const std::string& name, const Limits& limits) noexcept;
 // K.8, R.9: whether `caller` may take `victim`'s name out of the directory `dir`, by the sticky bit.
 bool may_remove(const Attr& dir, const Attr& victim, const Caller& caller) noexcept;
 
-// Mode-bit write permission, for T.5's "now" times only (every other mode-bit check is the
-// mount's, C.4).
-bool may_write(const Attr& attr, const Caller& caller) noexcept;
-
 // X.1, X.2: whether the extended attribute `name` may be had on a file of `type` by `caller`.
 Error xattr_allowed(Type type, const std::string& name, const Caller& caller) noexcept;
 
@@ -51,8 +47,10 @@ Error make_refusal(const NewNode& node, const Limits& limits) noexcept;
 // `now`. nlink, size and blocks are the engine's.
 Attr made_attr(const Attr& dir, const NewNode& node, const Caller& caller, Ino ino, int64_t now);
 
-// T.2 to T.5: the refusal of `set` on `attr` by `caller`, before anything changes.
-Error setattr_refusal(const Attr& attr, const SetAttr& set, const Caller& caller) noexcept;
+// T.2 to T.5: the refusal of `set` on `attr` by `caller`, before anything changes. `access` is the
+// access ACL stored, which T.5's "now" times ask for write permission: every other check of
+// permission is the kernel's (C.4).
+Error setattr_refusal(const Attr& attr, const std::optional<Bytes>& access, const SetAttr& set, const Caller& caller);
 
 // T.2 to T.5, once setattr_refusal has passed: the mode, owner and times `set` gives, and ctime.
 // The size is the engine's; `size_changed` says whether it moved, which sets mtime.

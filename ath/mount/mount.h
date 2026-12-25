@@ -32,8 +32,8 @@
 //   committed and is not tried again: it answers EIO. An interrupt answers EINTR only while the
 //   request waits, for the cluster or for a lock; a call already made to the engine is left to end
 //   (C.5), and if the request would then wait it answers EINTR instead.
-// - Mode bits and ACLs are checked by the kernel (the session mounts with default_permissions, C.4),
-//   which also applies the umask (K.3).
+// - Mode bits and ACLs are checked by the kernel (the session mounts with default_permissions, C.4).
+//   The umask is the caller's, handed on: whether it is taken is the engine's to decide (K.3).
 //
 // Thread safety: every member may be called from any thread. The engine answers on the strand given,
 // where the lookup counts and the waiting requests live; no lock is held. stop() answers every waiting
@@ -125,7 +125,7 @@ class Mount {
 
   // `flags` as open(2) gives them: O_ACCMODE, O_APPEND, O_TRUNC.
   void open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply);
-  void create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply);
+  void create(meta::Ino parent, std::string name, uint32_t mode, uint32_t umask, int flags, meta::Caller caller, ReplyPtr reply);
   void read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply);
   void write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply);
   // fsync and fdatasync: the file's buffer is committed.

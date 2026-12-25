@@ -180,6 +180,8 @@ class Edit {
 
   void put(const std::string& key, Item value);
   void erase(const std::string& key);
+  // Removes an attribute the file holds.
+  void drop_xattr(meta::Ino ino, const std::string& name);
   void remove_ended_capabilities();
   void put_record(const FileRecord& record);
   // Moves a directory's counts by the deltas given and sets its mtime and ctime.

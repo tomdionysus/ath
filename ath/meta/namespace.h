@@ -106,6 +106,8 @@ class Namespace {
   Node* find(Ino ino);
   const Node* find(Ino ino) const;
   Attr attr_of(const Node& node) const;
+  // The attribute `name` the inode holds, or nothing.
+  static std::optional<Bytes> xattr_value(const Node& node, const std::string& name);
   // A directory that exists: stale when the inode is gone, not_directory when it is not one.
   Error directory(Ino ino) const;
   // Whether `dir` is `ancestor` or lies below it.

@@ -433,8 +433,14 @@ TEST_F(MountTest, StopAnswersEveryWaitingRequestAndRefusesLaterOnes) {
   EXPECT_EQ(later->errnum, EIO);
 }
 
+TEST_F(MountTest, ACreateHandsOnTheCallersUmask) {  // K.3
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0666, 027, O_RDWR, alice, r); });
+  ASSERT_EQ(created->kind, Kind::create);
+  EXPECT_EQ(created->attributes.mode, 0640u);
+}
+
 TEST_F(MountTest, AFileIsCreatedWrittenReadAndReleased) {  // D.1, D.11, K.1
-  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR, alice, r); });
   ASSERT_EQ(created->kind, Kind::create);
   const meta::Ino ino = created->attributes.ino;
   const fs::Handle handle = created->handle;
@@ -463,7 +469,7 @@ TEST_F(MountTest, AHandleRefusesAnAccessItWasNotOpenedFor) {  // EBADF
 }
 
 TEST_F(MountTest, OpenWithTruncEmptiesTheFile) {  // D.7
-  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_WRONLY, alice, r); });
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_WRONLY, alice, r); });
   ask([&](auto r) { mount.write(created->handle, 0, text("hello"), r); });
   ask([&](auto r) { mount.release(created->handle, r); });
   const auto opened = ask([&](auto r) { mount.open(created->attributes.ino, O_WRONLY | O_TRUNC, alice, r); });
@@ -473,7 +479,7 @@ TEST_F(MountTest, OpenWithTruncEmptiesTheFile) {  // D.7
 }
 
 TEST_F(MountTest, FallocatePunchesZeroesAndRefusesAReservation) {  // D.9, decision 17
-  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR, alice, r); });
   const meta::Ino ino = created->attributes.ino;
   ask([&](auto r) { mount.write(created->handle, 0, text("abcdefgh"), r); });
   const auto punched = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::punch, 2, 3, alice, r); });
@@ -496,7 +502,7 @@ TEST_F(MountTest, FallocatePunchesZeroesAndRefusesAReservation) {  // D.9, decis
 class MountLockTest : public MountTest {
  protected:
   explicit MountLockTest(mount::Options options = mount::Options{}) : MountTest(options) {
-    const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+    const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR, alice, r); });
     ino = created->attributes.ino;
     handle = created->handle;
     file = {ino, created->attributes.generation};
@@ -546,10 +552,10 @@ class MountExclusiveTest : public MountTest {
 };
 
 TEST_F(MountExclusiveTest, OnlyAnExclusiveCreateAsksTheCluster) {  // M.15
-  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT, alice, r); })->kind, Kind::create);
+  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR | O_CREAT, alice, r); })->kind, Kind::create);
   made("d", meta::Type::directory);
   EXPECT_EQ(held.registers.changes, 0);
-  const auto exclusive = ask([&](auto r) { mount.create(root_ino, "g", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, r); });
+  const auto exclusive = ask([&](auto r) { mount.create(root_ino, "g", S_IFREG | 0644, 0, O_RDWR | O_CREAT | O_EXCL, alice, r); });
   EXPECT_EQ(exclusive->kind, Kind::create);
   EXPECT_GT(held.registers.changes, 0);
 }
@@ -565,7 +571,7 @@ TEST_F(MountExclusiveTest, OnlyARenameThatDoesNotReplaceAsksTheCluster) {  // M.
 TEST_F(MountExclusiveTest, WithoutAMajorityAnExclusiveCreateAnswersEioAndIsNotTriedAgain) {  // M.15
   held.registers.cut_off = true;
   auto reply = std::make_shared<ReplyFake>();
-  mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, reply);
+  mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR | O_CREAT | O_EXCL, alice, reply);
   tasks.pass(std::chrono::seconds(29));
   EXPECT_EQ(reply->answers, 0);
   tasks.pass(std::chrono::seconds(2));
@@ -576,7 +582,7 @@ TEST_F(MountExclusiveTest, WithoutAMajorityAnExclusiveCreateAnswersEioAndIsNotTr
 }
 
 TEST_F(MountTest, AMountNotSetToDecidesExclusiveCreatesAlone) {  // M.15
-  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR | O_CREAT | O_EXCL, alice, r); })->kind, Kind::create);
+  EXPECT_EQ(ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR | O_CREAT | O_EXCL, alice, r); })->kind, Kind::create);
   EXPECT_EQ(ask([&](auto r) { mount.rename(root_ino, "f", root_ino, "g", meta::RenameFlag::noreplace, alice, r); })->errnum, 0);
   EXPECT_EQ(held.registers.changes, 0);
 }
@@ -826,7 +832,7 @@ TEST_F(MountTest, AnEntryCarriesItsFilesGeneration) {  // decision 52
 }
 
 TEST_F(MountTest, AFileBornUnderTheNumberSinceAnswersEstale) {  // decision 52
-  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, O_RDWR, alice, r); });
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR, alice, r); });
   ASSERT_EQ(created->kind, Kind::create);
   const meta::Ino ino = created->attributes.ino;
   const fs::Handle handle = created->handle;

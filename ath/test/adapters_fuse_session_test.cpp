@@ -14,18 +14,23 @@
 // - A filesystem unmounted from outside is told to the root once, through `lost`, on its executor.
 // - A path covered by another filesystem is refused, and is left as it was.
 // - A stale mount of Ath's at the path is detached before mounting, when recovery is asked.
+// - C.4, K.3, X.6: an ACL lets a named user in and keeps the others out, chmod cuts it, and a default
+//   ACL is inherited in place of the umask.
 // - P.1 to P.4: fcntl's record locks, open file description locks and flock keep out another node's
 //   and are kept out by them; F_GETLK reports the lock in the way; each goes at the close that ends it;
 //   a wait ends when the lock goes, or with EINTR at a signal.
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <gtest/gtest.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -46,8 +51,10 @@
 
 #include "ath/adapters/fuse_session.h"
 #include "ath/fs/filesystem.h"
+#include "ath/meta/acl.h"
 #include "ath/mount/mount.h"
 #include "ath/mount/mount_table.h"
+#include "ath/test/acl_values.h"
 #include "ath/test/fakes/data_fakes.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "ath/test/fakes/lock_fakes.h"
@@ -175,6 +182,72 @@ TEST_F(FuseSessionTest, TheFilesystemIsSeenThroughThePath) {
   EXPECT_EQ(::unlink(file.c_str()), 0) << errno;
   EXPECT_EQ(::rmdir(dir.c_str()), 0) << errno;
   EXPECT_EQ(lost.load(), 0);
+}
+
+// The errno of `act` done by a process of `uid` with no privilege, 0 for none. The child makes system
+// calls only.
+template <typename Act>
+int as_user(uid_t uid, Act act) {
+  const pid_t child = ::fork();
+  if (child == 0) {
+    if (::setgroups(0, nullptr) != 0 || ::setgid(uid) != 0 || ::setuid(uid) != 0) ::_exit(255);
+    ::_exit(act() ? 0 : errno);
+  }
+  int status = 0;
+  if (child < 0 || ::waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
+  return WEXITSTATUS(status);
+}
+
+TEST_F(FuseSessionTest, AnAclLetsInAndKeepsOutByName) {  // C.4, K.3, X.6
+  using Tag = meta::Acl::Tag;
+  // Else the kernel keeps every other user out before it asks for an ACL.
+  auto shared = options();
+  shared.allow_other = true;
+  started(shared);
+  constexpr uid_t in = 61001;
+  constexpr uid_t out = 61002;
+  const auto set = [](const std::string& at, const char* name, const data::Bytes& value) {
+    return ::setxattr(at.c_str(), name, value.data(), value.size(), 0) == 0 ? 0 : errno;
+  };
+  const auto mode = [](const std::string& at) {
+    struct stat st{};
+    return ::stat(at.c_str(), &st) == 0 ? st.st_mode & 07777 : 0;
+  };
+  // Opened from the mount's root, since the directories above it may be closed to the user.
+  const int top = ::open(path.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(top, 0) << errno;
+  const auto opens = [top, skip = path.string().size() + 1](const std::string& at) {
+    return [top, name = at.c_str() + skip] { return ::openat(top, name, O_RDWR) >= 0; };
+  };
+  const std::string file = path / "f";
+  const int made = ::open(file.c_str(), O_CREAT | O_RDWR, 0600);
+  ASSERT_GE(made, 0) << errno;
+  EXPECT_EQ(::close(made), 0);
+  EXPECT_EQ(as_user(in, opens(file)), EACCES);
+  ASSERT_EQ(set(file, meta::acl_access_name, acl_value({{Tag::owner, 6}, {Tag::user, 6, in}, {Tag::group, 0}, {Tag::mask, 6}, {Tag::other, 0}})), 0);
+  EXPECT_EQ(mode(file), 0660u);
+  EXPECT_EQ(as_user(in, opens(file)), 0);
+  EXPECT_EQ(as_user(out, opens(file)), EACCES);
+  // chmod cuts the mask, and with it what the name was given.
+  ASSERT_EQ(::chmod(file.c_str(), 0600), 0) << errno;
+  EXPECT_EQ(as_user(in, opens(file)), EACCES);
+
+  // The umask is taken where there is no default ACL, and is not where there is one.
+  const std::string dir = path / "d";
+  const mode_t before = ::umask(077);
+  EXPECT_EQ(::mkdir(dir.c_str(), 0777), 0) << errno;
+  EXPECT_EQ(mode(dir), 0700u);
+  EXPECT_EQ(set(dir, meta::acl_default_name, acl_value({{Tag::owner, 7}, {Tag::user, 6, in}, {Tag::group, 0}, {Tag::mask, 7}, {Tag::other, 0}})), 0);
+  EXPECT_EQ(::chmod(dir.c_str(), 0711), 0) << errno;
+  const std::string within = dir + "/f";
+  const int inherited = ::open(within.c_str(), O_CREAT | O_RDWR, 0666);
+  ::umask(before);
+  ASSERT_GE(inherited, 0) << errno;
+  EXPECT_EQ(::close(inherited), 0);
+  EXPECT_EQ(mode(within), 0660u);
+  EXPECT_EQ(as_user(in, opens(within)), 0);
+  EXPECT_EQ(as_user(out, opens(within)), EACCES);
+  EXPECT_EQ(::close(top), 0);
 }
 
 TEST_F(FuseSessionTest, StopUnmountsAndIsIdempotent) {

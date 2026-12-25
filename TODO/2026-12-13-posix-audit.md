@@ -82,7 +82,7 @@ fsyncdir, statfs, the four xattr calls, create, fallocate.
 | `lseek` `SEEK_DATA`/`SEEK_HOLE` | yes | not served (3c-2 in the plan) | Realistic, Ath, already planned. |
 | `copy_file_range`, reflink | yes (XFS, Btrfs) | not served (3c-2) | Realistic, Ath: pieces shared by reference. |
 | `fallocate` mode 0 reservation | yes | size only; no space reserved | Needs Dagda's space reservations (queued after its 0.9.0). Lower-layer gap. |
-| POSIX ACLs | yes | ACL names kept as xattrs; enforcement to check (X.6) | To verify: enforced only if the mount asks the kernel for POSIX ACLs. |
+| POSIX ACLs | yes | ACL names kept as xattrs, not enforced (found 2026-12-25) | Decision 102: the mount asks the kernel for POSIX ACLs, and the engines inherit them and keep them equal to the mode. |
 | `access`, `ioctl`, `poll`, `bmap` | yes | `ENOSYS` (C.10) | `access` is the kernel's with `default_permissions`; the rest are rarely used by filesystems of this kind. Acceptable. |
 | macOS (macFUSE) | | gaps being listed | External: macFUSE's. |
 

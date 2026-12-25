@@ -31,6 +31,7 @@
 #include <sstream>
 #include <vector>
 
+#include "ath/meta/acl.h"
 #include "ath/mount/mount_table.h"
 
 namespace ath::adapters {
@@ -313,7 +314,8 @@ std::shared_ptr<FuseReply> reply_of(fuse_req_t request, size_t size = 0, FuseRep
   return std::make_shared<FuseReply>(request, session_of(request).live(), size, opens);
 }
 
-// Who asks. Supplementary groups cost a read of /proc, so only a setattr asks for them (T.3, T.4).
+// Who asks. Supplementary groups cost a read of /proc, so only a setattr (T.3, T.4) and the setting of
+// an ACL (X.7) ask for them.
 meta::Caller caller_of(fuse_req_t request, bool groups) {
   const fuse_ctx* context = fuse_req_ctx(request);
   meta::Caller caller{context->uid, context->gid, {}};
@@ -331,8 +333,10 @@ meta::Caller caller_of(fuse_req_t request, bool groups) {
 void op_init(void* userdata, fuse_conn_info* connection) {
   auto& session = *static_cast<FuseSession*>(userdata);
   fuse_unset_feature_flag(connection, FUSE_CAP_WRITEBACK_CACHE);
-  fuse_unset_feature_flag(connection, FUSE_CAP_POSIX_ACL);
-  fuse_unset_feature_flag(connection, FUSE_CAP_DONT_MASK);
+  // The kernel checks access by the ACLs (C.4), and leaves the umask to the engine, which alone knows
+  // of a parent's default ACL (K.3).
+  fuse_set_feature_flag(connection, FUSE_CAP_POSIX_ACL);
+  fuse_set_feature_flag(connection, FUSE_CAP_DONT_MASK);
   // Without these the kernel keeps locks to this node (P.1).
   fuse_set_feature_flag(connection, FUSE_CAP_POSIX_LOCKS);
   fuse_set_feature_flag(connection, FUSE_CAP_FLOCK_LOCKS);
@@ -388,12 +392,13 @@ void op_readlink(fuse_req_t request, fuse_ino_t ino) { session_of(request).mount
 void op_mknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev) {
   const auto type = mount::type_of_mode(mode);
   if (!type) return static_cast<void>(fuse_reply_err(request, EINVAL));
-  session_of(request).mount().make(parent, name, meta::NewNode{*type, mode & meta::mode_bits, rdev, {}}, caller_of(request, false), reply_of(request));
+  session_of(request).mount().make(parent, name, meta::NewNode{*type, mode & meta::mode_bits, rdev, {}, fuse_req_ctx(request)->umask},
+                                   caller_of(request, false), reply_of(request));
 }
 
 void op_mkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode) {
-  session_of(request).mount().make(parent, name, meta::NewNode{meta::Type::directory, mode & meta::mode_bits, 0, {}}, caller_of(request, false),
-                                   reply_of(request));
+  session_of(request).mount().make(parent, name, meta::NewNode{meta::Type::directory, mode & meta::mode_bits, 0, {}, fuse_req_ctx(request)->umask},
+                                   caller_of(request, false), reply_of(request));
 }
 
 void op_symlink(fuse_req_t request, const char* target, fuse_ino_t parent, const char* name) {
@@ -423,7 +428,7 @@ void op_open(fuse_req_t request, fuse_ino_t ino, fuse_file_info* info) {
 }
 
 void op_create(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* info) {
-  session_of(request).mount().create(parent, name, mode, info->flags, caller_of(request, false), reply_of(request));
+  session_of(request).mount().create(parent, name, mode, fuse_req_ctx(request)->umask, info->flags, caller_of(request, false), reply_of(request));
 }
 
 void op_read(fuse_req_t request, fuse_ino_t, size_t size, off_t offset, fuse_file_info* info) {
@@ -512,7 +517,7 @@ void op_setxattr(fuse_req_t request, fuse_ino_t ino, const char* name, const cha
     return static_cast<void>(fuse_reply_err(request, EINVAL));
   }
   const auto* bytes = reinterpret_cast<const uint8_t*>(value);
-  session_of(request).mount().setxattr(ino, name, data::Bytes(bytes, bytes + size), flag, caller_of(request, false), reply_of(request));
+  session_of(request).mount().setxattr(ino, name, data::Bytes(bytes, bytes + size), flag, caller_of(request, meta::is_acl_name(name)), reply_of(request));
 }
 
 void op_getxattr(fuse_req_t request, fuse_ino_t ino, const char* name, size_t size) {

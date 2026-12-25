@@ -172,13 +172,15 @@ struct Caller {
   }
 };
 
-// An inode to create: create, mknod, mkdir or symlink. The mode is the caller's, with the umask or
-// the parent's default ACL already applied by the mount (K.3); a symbolic link's is ignored (K.6).
+// An inode to create: create, mknod, mkdir or symlink. The mode is as the caller asked, and the
+// engine takes the umask from it or gives it the parent's default ACL (K.3); a symbolic link's is
+// ignored (K.6).
 struct NewNode {
   Type type = Type::regular;
   uint32_t mode = 0644;
   uint64_t rdev = 0;
   std::string target;
+  uint32_t umask = 0;
 };
 
 // One time of a setattr (T.5): left alone, now on the engine's clock, or as given.

@@ -211,6 +211,7 @@ void carry(C& c, Of<C, meta::NewNode>& v) {
   c.number(v.mode);
   c.number(v.rdev);
   c.text(v.target, text_max);
+  c.number(v.umask);
 }
 
 template <typename C>

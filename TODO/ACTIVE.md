@@ -24,6 +24,10 @@ private prefix on neptune; `release` cannot run there, nor the branch be merged,
 Tests (Tom, 2026-12-24): no code mutants, and no brute-force development or testing of any kind. A rule is proved by a
 forced test, seen red before its code and green after; the gate is `check` and `release`, the suite once.
 
+POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
+Next there, in order, waiting on nobody: relatime as a mount option (T.6; M.19 stays the default), then rmdir of a
+mount point (K.10's EBUSY, the mount's). `docs/operations.md` first, then the tests, red before the code.
+
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
      Each red first, `docs/operations.md` first, LLMS.yaml brought current with it.
@@ -40,7 +44,8 @@ Next, in order:
      FAULT, found 2026-12-25 by reading, confirmed by Dagda from its code, no forced case run yet: a node with
      several heads can go back to an older one after a lock was granted, so M.16 does not hold there, nor do plain
      reads only go forward. Two paths: `own_head`'s tie by hash, and a commit accepted beside a head that came from its
-     parent. Dagda mends both and puts 0.9.0 to LDC; it will tell the ruling and the commit. Its promise will be for
+     parent. Dagda confirmed it and mends both
+     paths in 0.9.0, before the tag (the coordinator's ruling, 2026-12-25); the coordinator tells when it lands. Its promise will be for
      as long as the process runs, except a head set aside, a recovery or a restored copy. To do here once the
      contract is written: what becomes of the locks held on a node when one of those three happens. Ath makes no
      stopgap, and serves no lock across nodes before the mend.
@@ -49,8 +54,11 @@ Next, in order:
      its `released` to each `RegisterLocks` and its `collect` to one `lock::Walk` over `adapters::StoredLockNames` on
      the registers' DurableStore; begin the walk at start and after a member is retired. Stop the locks, then the walk,
      then the collector, and the store's completion executor before the store goes.
-     Dannan's conditional forget is proposed for 0.16.0, its maintainer's yes awaited.
-     Clear and do not forget until Dannan's call ships.
+     Dannan's conditional forget is ruled into 0.16.0 (2026-12-25), on a branch of its own, not landed:
+     `agree::Registers::forget_if_absent(Name, deadline, executor, done)` (and `RegisterOp::forget_if_absent`). It
+     deletes the name only when it holds no value; otherwise `committed` is false, `declined` true and `values[0]` what
+     stands. The collector's use: the clear, then this; a decline means a table is in use again, and stays.
+     Until the 0.16.0 tag, clear a table and do not forget it.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
@@ -333,7 +341,7 @@ Notes:
 | A cluster of one never answers a read not_found (a lone node asks no peer, so an absent object ends try_later, which `ObjectPieceStore` maps to unavailable); a defect, Dagda confirms: not_found when the agreed roster holds only this node, never when peers are down, unreachable or undiscovered, a restart included. Until then unavailable means try again, never gone | Dagda | the first patch after 0.8.3 (with DurableStore's release, or alone); Ath's test proves not_found on two nodes and adds the one-node case at that repin |
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
 | macFUSE's low-level API gaps per operation | Ath | step 3d |
-| The namespace rules not yet in `meta::Namespace`: relatime (T.6), ACL evaluation (K.3, X.6), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
+| The namespace rules not yet in `meta::Namespace`: relatime (T.6; a mount option costing a commit per qualifying read), rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
 | Range erase in tree update and the delta (decision 41), which makes a huge truncate one change rather than one per entry; the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 
@@ -1004,3 +1012,11 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     floor and the holder is still in the table; an fsync's record never sets it, since its clock may be older than the
     table. The mark goes into the table's form version 1, not a
     version 2: no release and no installed node has ever written a table.
+102. **POSIX ACLs are applied by the kernel for access, and kept by Ath's rules for everything else (Ath, 2026-12-25).**
+    The mount asks for `FUSE_CAP_POSIX_ACL` and `FUSE_CAP_DONT_MASK`, so the kernel checks access by the ACL, and the
+    caller's umask travels in `NewNode` (in the client protocol too, unreleased, still version 1). `ath/meta/acl` holds
+    the rest as plain code both engines share, by the kernel's own rules: the strict form, inheritance from a default
+    ACL, the mode kept equal to the ACL at `chmod` and at a set. Reason: X.6 and K.3 are the reference's, and a server
+    that stored ACLs unapplied gave a false sense of protection. An ACL of the three base entries only is the mode and
+    is not stored. An ACL stored but unreadable denies in the rules that follow it, is left as it is by `chmod`, and
+    gives nothing to a new inode.

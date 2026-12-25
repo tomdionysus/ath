@@ -6,7 +6,7 @@
 //
 
 // The namespace's rules, from docs/operations.md: C.1, C.2, C.6; N.1, N.2, N.4; T.1 to T.5; K.1 to
-// K.10; R.2 to R.9; L.1 to L.3; X.1 to X.3, X.5; D.5, D.9; F.1; and Part 1's limits as a
+// K.10; R.2 to R.9; L.1 to L.3; X.1 to X.3, X.5 to X.7; D.5, D.9; F.1; and Part 1's limits as a
 // filesystem sets them (M.26). Each test names the rules it proves.
 // Atomicity across clients (R.1, A.1) is the engines' to prove with Dannan's checkers; here every
 // member is one step, and a refused one changes nothing.
@@ -16,13 +16,18 @@
 #include <set>
 #include <string>
 
+#include "ath/meta/acl.h"
 #include "ath/meta/namespace.h"
 #include "ath/meta/rules.h"
+#include "ath/test/acl_values.h"
 #include "ath/test/fakes/meta_fakes.h"
 
 namespace ath::test {
 namespace {
 
+using meta::Acl;
+using meta::acl_access_name;
+using meta::acl_default_name;
 using meta::Attr;
 using meta::Caller;
 using meta::Error;
@@ -510,12 +515,73 @@ TEST_F(NamespaceTest, ACookieStaysValidWhileTheDirectoryChanges) {  // L.1, L.2
   EXPECT_EQ(rest, (std::set<std::string>{"f2", "f3", "f4", "f5", "late"}));
 }
 
-TEST_F(NamespaceTest, ExtendedAttributesKeepTheirNamespaces) {  // X.1, X.2
+TEST_F(NamespaceTest, AnAclAndTheModeAreKeptTogether) {  // X.6, X.7, T.5
+  const auto acl = [](uint16_t owner, uint16_t mask, uint16_t other) {
+    return test::acl_value({{Acl::Tag::owner, owner}, {Acl::Tag::user, 6, 4242}, {Acl::Tag::group, 5}, {Acl::Tag::mask, mask}, {Acl::Tag::other, other}});
+  };
+  const Caller named{4242, 4242, {}};
+  const Ino f = make(root_ino, "f", file());
+  SetAttr touch;
+  touch.atime.kind = touch.mtime.kind = TimeSet::Kind::now;
+  SetAttr chmod;
+  chmod.mode = 0600;
+  ASSERT_TRUE(space.setattr(f, chmod, alice).ok());
+  EXPECT_EQ(space.setattr(f, touch, named).error, Error::access);
+  EXPECT_EQ(space.setxattr(f, acl_access_name, acl(7, 6, 1), XattrFlag::either, named).error, Error::not_permitted);
+  EXPECT_EQ(space.setxattr(f, acl_access_name, data::Bytes{3}, XattrFlag::either, alice).error, Error::invalid);
+  EXPECT_EQ(space.setxattr(f, acl_default_name, acl(7, 6, 1), XattrFlag::either, alice).error, Error::access);
+  ASSERT_TRUE(space.setxattr(f, acl_access_name, acl(7, 6, 1), XattrFlag::either, alice).ok());
+  EXPECT_EQ(space.getattr(f).value.mode, 0761u);
+  EXPECT_TRUE(space.setattr(f, touch, named).ok());
+  chmod.mode = 0640;
+  ASSERT_TRUE(space.setattr(f, chmod, alice).ok());
+  EXPECT_EQ(space.getxattr(f, acl_access_name, alice).value, acl(6, 4, 0));
+  EXPECT_EQ(space.setattr(f, touch, named).error, Error::access);
+
+  EXPECT_EQ(space.removexattr(f, acl_access_name, named).error, Error::not_permitted);
+  EXPECT_TRUE(space.removexattr(f, acl_access_name, alice).ok());
+  EXPECT_TRUE(space.removexattr(f, acl_access_name, alice).ok());
+  EXPECT_EQ(space.getxattr(f, acl_access_name, alice).error, Error::no_data);
+  EXPECT_EQ(space.getattr(f).value.mode, 0640u);
+  // One that says no more than a mode is kept as the mode.
+  const auto plain = test::acl_value({{Acl::Tag::owner, 6}, {Acl::Tag::group, 0}, {Acl::Tag::other, 4}});
+  ASSERT_TRUE(space.setxattr(f, acl_access_name, plain, XattrFlag::either, alice).ok());
+  EXPECT_EQ(space.getattr(f).value.mode, 0604u);
+  EXPECT_TRUE(space.listxattr(f, alice).value.empty());
+}
+
+TEST_F(NamespaceTest, ADefaultAclIsInheritedAndElseTheUmaskIsTaken) {  // K.3
+  const NewNode asked{Type::regular, 0666, 0, {}, 027};
+  const NewNode asked_dir{Type::directory, 0777, 0, {}, 027};
+  const Ino d = make(root_ino, "d", asked_dir);
+  EXPECT_EQ(space.getattr(d).value.mode, 0750u);
+  EXPECT_EQ(space.getattr(make(d, "before", asked)).value.mode, 0640u);
+
+  const auto acl = [](uint16_t owner, uint16_t mask, uint16_t other) {
+    return test::acl_value({{Acl::Tag::owner, owner}, {Acl::Tag::user, 6, 4242}, {Acl::Tag::group, 5}, {Acl::Tag::mask, mask}, {Acl::Tag::other, other}});
+  };
+  ASSERT_TRUE(space.setxattr(d, acl_default_name, acl(7, 7, 5), XattrFlag::either, alice).ok());
+  EXPECT_EQ(space.getattr(d).value.mode, 0750u);
+  const Ino f = make(d, "f", asked);
+  EXPECT_EQ(space.getattr(f).value.mode, 0664u);
+  EXPECT_EQ(space.getxattr(f, acl_access_name, alice).value, acl(6, 6, 4));
+  EXPECT_EQ(space.getxattr(f, acl_default_name, alice).error, Error::no_data);
+  const Ino sub = make(d, "sub", asked_dir);
+  EXPECT_EQ(space.getattr(sub).value.mode, 0775u);
+  EXPECT_EQ(space.getxattr(sub, acl_access_name, alice).value, acl(7, 7, 5));
+  EXPECT_EQ(space.getxattr(sub, acl_default_name, alice).value, acl(7, 7, 5));
+  const Ino l = make(d, "l", symlink("x"));
+  EXPECT_TRUE(space.listxattr(l, alice).value.empty());
+}
+
+TEST_F(NamespaceTest, ExtendedAttributesAreHeldByTheirNamespaces) {  // X.1, X.2
   const Ino f = make(root_ino, "f", file());
   const Ino l = make(root_ino, "l", symlink("x"));
   EXPECT_TRUE(space.setxattr(f, "user.a", data::Bytes{1}, XattrFlag::either, alice).ok());
   EXPECT_TRUE(space.setxattr(f, "security.selinux", data::Bytes{2}, XattrFlag::either, alice).ok());
-  EXPECT_TRUE(space.setxattr(f, "system.posix_acl_access", data::Bytes{3}, XattrFlag::either, alice).ok());
+  const auto acl = test::acl_value({{Acl::Tag::owner, 6}, {Acl::Tag::group, 4}, {Acl::Tag::mask, 4}, {Acl::Tag::other, 0}});
+  EXPECT_TRUE(space.setxattr(f, "system.posix_acl_access", acl, XattrFlag::either, alice).ok());
+  EXPECT_EQ(space.setxattr(l, "system.posix_acl_access", acl, XattrFlag::either, alice).error, Error::not_supported);
   EXPECT_EQ(space.setxattr(f, "trusted.t", data::Bytes{4}, XattrFlag::either, alice).error, Error::not_permitted);
   EXPECT_TRUE(space.setxattr(f, "trusted.t", data::Bytes{4}, XattrFlag::either, root).ok());
   EXPECT_EQ(space.setxattr(f, "other.x", data::Bytes{5}, XattrFlag::either, alice).error, Error::not_supported);

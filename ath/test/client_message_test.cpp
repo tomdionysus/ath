@@ -122,7 +122,8 @@ TEST(ClientMessage, TheNamespacesRequestsArriveWhole) {
   EXPECT_EQ(readdir.max, 10u);
   EXPECT_EQ(sent(Readlink{a}).ino, a);
 
-  const auto make = sent(Make{a, "n", {meta::Type::symlink, 0640, 11, "to"}, caller()});
+  const auto make = sent(Make{a, "n", {meta::Type::symlink, 0640, 11, "to", 027}, caller()});
+  EXPECT_EQ(make.node.umask, 027u);
   EXPECT_EQ(make.parent, a);
   EXPECT_EQ(make.name, "n");
   EXPECT_EQ(make.node.type, meta::Type::symlink);

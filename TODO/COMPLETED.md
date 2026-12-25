@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: POSIX ACLs are applied (decision 102)
+
+An ACL was stored and never applied. Now the kernel checks access by it (`FUSE_CAP_POSIX_ACL`), and `ath/meta/acl`, used by
+`meta::Namespace` and `merged::Edit`, holds the rest: the strict form, inheritance from a default ACL, the umask taken only
+where there is none, and the mode and the ACL kept equal in one change. The caller's umask travels with a new inode, in the
+client protocol too. Red first: 20 tests failed over a stub. The first run over the code failed two, both faults of the
+tests: one read the last stamp after a helper had moved it on, and the FUSE test mounted without `allow_other`, so the
+kernel kept every other user out. Mended, 148 of 148 named, with a real mount and unprivileged users; the suite once, 1047
+of 1047, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as
+in 5a. The fuzz target `posix_acl` has run on its seeds only.
+
 ## 2026-12-25: the names of the lock registers a node keeps (part b3b, decision 101)
 
 `adapters::StoredLockNames`, the real `lock::KeptNames`, over the slots and names of Dagda's `DurableStore`; no value is

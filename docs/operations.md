@@ -35,7 +35,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 - **C.2** Inode numbers are 64-bit, unique in the filesystem, never reused, and the same on every node and across
   remounts. A file keeps its number through rename.
 - **C.3** Times have nanosecond resolution. A change sets the times it touches from the clock of the node making it.
-- **C.4** Mode-bit and ACL checks are made by the mount against the caller's credentials, as the kernel gives them.
+- **C.4** Mode-bit and ACL checks are made by the mount's kernel against the caller's credentials.
   The capability's limits (filesystem, subtree, read-only, quota) are enforced on a store node and hold whatever
   the client claims. A change outside the capability fails with `EACCES`; any write under a read-only capability
   fails with `EROFS`; a write past the quota fails with `EDQUOT`.
@@ -87,7 +87,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | T.2 | setattr, mode | Only the owner or a privileged caller may change the mode (`EPERM`). An unprivileged caller who is not in the file's group loses `S_ISGID`. ctime is set. |
 | T.3 | setattr, owner | Only a privileged caller may change the owner (`EPERM`). The owner may change the group to one it is in. A change of owner or group by an unprivileged caller clears `S_ISUID`, and `S_ISGID` on a group-executable file. ctime is set. |
 | T.4 | setattr, size | A shorter size drops the bytes past it; a longer size adds a hole that reads as zeros. If the size changes, mtime and ctime are set. A directory gives `EISDIR`; past the size limit gives `EFBIG`. |
-| T.5 | setattr, times | atime and mtime are set independently as given, `UTIME_NOW` and `UTIME_OMIT` included; ctime is set to now. Setting both to now needs ownership or write permission; anything else needs ownership (`EPERM`). |
+| T.5 | setattr, times | atime and mtime are set independently as given, `UTIME_NOW` and `UTIME_OMIT` included; ctime is set to now. Setting both to now needs ownership or write permission, by the access ACL where there is one (X.6); anything else needs ownership (`EPERM`). |
 | T.6 | (any read) | atime follows `relatime`: a read updates it only when it is not later than mtime or ctime, or is more than 24 hours old. |
 
 ### Creating and removing
@@ -96,7 +96,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | --- | --- | --- |
 | K.1 | create, mknod, mkdir, symlink, link | An existing name gives `EEXIST`, decided atomically with the creation. The parent's mtime and ctime are set. |
 | K.2 | create, mknod, mkdir, symlink | The new inode's owner is the caller's; its group is the caller's, or the parent's when the parent has `S_ISGID`, and a new directory then inherits `S_ISGID`. All three times are now. |
-| K.3 | create, mknod, mkdir | A parent with a default ACL gives its ACL to the new inode, and the umask is not applied; otherwise the umask is. |
+| K.3 | create, mknod, mkdir | A parent with a default ACL gives it to the new inode as its access ACL, and the umask is not applied: the owner's, the others' and the mask's entries (the group's, where there is no mask) keep only what the mode asks for, and the mode keeps only what they allow. A new directory takes the default ACL as its own too. With no default ACL, the umask is taken from the mode. A symbolic link takes neither. |
 | K.4 | mknod | Regular files, FIFOs, sockets and character and block devices, with their device numbers kept. |
 | K.5 | mkdir | The new directory has link count 2; the parent's rises by one, and past `LINK_MAX` gives `EMLINK`. |
 | K.6 | symlink | The mode is 0777; the size is the target's length. |
@@ -148,12 +148,13 @@ or for links to XFS's. A filesystem created without one takes the default.
 
 | Id | Rule |
 | --- | --- |
-| X.1 | The `user.`, `trusted.` and `security.` namespaces and the POSIX ACL names are kept. `trusted.` needs a privileged caller. Another namespace gives `EOPNOTSUPP`. |
+| X.1 | The `user.`, `trusted.` and `security.` namespaces and the POSIX ACL names are kept. `trusted.` needs a privileged caller. Another namespace gives `EOPNOTSUPP`, and so do the ACL names on a symbolic link. |
 | X.2 | `user.` attributes exist only on regular files and directories; elsewhere they give `EPERM`. |
 | X.3 | `XATTR_CREATE` on an existing name gives `EEXIST`; `XATTR_REPLACE` on a missing one gives `ENODATA`; a missing name read gives `ENODATA`. |
 | X.4 | A size of 0 asks for the length needed; a buffer too small gives `ERANGE`. |
 | X.5 | A change sets ctime. |
-| X.6 | Access to an inode with an ACL follows the ACL. `chmod` updates the ACL's mask entry, not its group entry. |
+| X.6 | Access to an inode with an access ACL follows the ACL. The mode and the ACL always agree: `chmod` changes the owner's, the others' and the mask's entries, and the group's only where there is no mask; setting the ACL sets the mode from the same entries. |
+| X.7 | Setting or removing an ACL needs ownership or privilege (`EPERM`). A malformed ACL gives `EINVAL`; a default ACL on anything but a directory gives `EACCES`. Setting an access ACL clears `S_ISGID` when an unprivileged caller is not in the file's group. An access ACL that says no more than the mode is kept as the mode alone, and an ACL with no entries removes the one there. Removing an access ACL leaves the mode as it is; removing an ACL that is not there succeeds. |
 
 ### Locks
 

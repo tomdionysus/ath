@@ -7,7 +7,7 @@
 
 // The merged engine's change (ath/merged/edit.h, ath/merged/mutation.h), against
 // docs/operations.md and decisions 21, 29 and 30:
-// - K.1 to K.10, R.1 to R.9, T.1 to T.5, X.1 to X.5, D.5, D.9, L.1 to L.3 as the merged engine
+// - K.1 to K.10, R.1 to R.9, T.1 to T.5, X.1 to X.7, D.5, D.9, L.1 to L.3 as the merged engine
 //   decides them: a directory has one name and link to one gives not_permitted; a file's further
 //   name is an entry under a number drawn as a file's is, listed and paged under it, and its
 //   nlink counts its names; unlink and rename take one name, the first leaving the record
@@ -57,6 +57,8 @@
 
 #include "ath/merged/edit.h"
 #include "ath/merged/mutation.h"
+#include "ath/meta/acl.h"
+#include "ath/test/acl_values.h"
 #include "ath/test/fakes/merged_fakes.h"
 
 namespace ath::merged {
@@ -994,6 +996,72 @@ TEST_F(MergedEditTest, ExtendedAttributesByX1ToX5) {
   EXPECT_EQ(edit().setxattr(f.ino, std::string("user.\0a", 7), value, meta::XattrFlag::either, owner).error, Error::invalid);
   // A value past the volume's limit is too big.
   EXPECT_EQ(edit().setxattr(f.ino, "user.big", Bytes(meta::xattr_value_max + 1), meta::XattrFlag::either, owner).error, Error::too_big);
+}
+
+meta::Bytes acl_of(uint16_t owner_may, uint16_t mask, uint16_t other) {
+  using Tag = meta::Acl::Tag;
+  return test::acl_value({{Tag::owner, owner_may}, {Tag::user, 6, stranger.uid}, {Tag::group, 5}, {Tag::mask, mask}, {Tag::other, other}});
+}
+
+TEST_F(MergedEditTest, AnAclAndTheModeAreOneChange) {  // X.6, X.7, T.5
+  const Attr f = make(root_ino, "f", regular(0600));
+  const auto set = [&](const char* name, const Bytes& value, const Caller& by) {
+    return run([&](Edit& e) { return e.setxattr(f.ino, name, value, meta::XattrFlag::either, by); }).error;
+  };
+  const auto stored = [&] { return edit().getxattr(f.ino, meta::acl_access_name, owner); };
+  meta::SetAttr touch;
+  touch.atime.kind = touch.mtime.kind = meta::TimeSet::Kind::now;
+  EXPECT_EQ(edit().setattr(f.ino, touch, stranger).error, Error::access);
+  EXPECT_EQ(set(meta::acl_access_name, acl_of(7, 6, 1), stranger), Error::not_permitted);
+  EXPECT_EQ(set(meta::acl_access_name, Bytes{3}, owner), Error::invalid);
+  EXPECT_EQ(set(meta::acl_default_name, acl_of(7, 6, 1), owner), Error::access);
+  ASSERT_EQ(set(meta::acl_access_name, acl_of(7, 6, 1), owner), Error::none);
+  // M.24: the mode and the ACL move under one stamp, so a merge takes both from one side.
+  const Stamp set_at = last_stamp();
+  EXPECT_EQ(attr(f.ino).mode, 0761u);
+  EXPECT_EQ(record(f.ino).attr_stamp, set_at);
+  EXPECT_TRUE(edit().setattr(f.ino, touch, stranger).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_mode(0640), owner); }).ok());
+  const Stamp changed_at = last_stamp();
+  EXPECT_EQ(stored().value, acl_of(6, 4, 0));
+  EXPECT_EQ(record(f.ino).attr_stamp, changed_at);
+  EXPECT_EQ(edit().setattr(f.ino, touch, stranger).error, Error::access);
+
+  // One that says no more than a mode takes the place of the one stored, as the mode.
+  const Bytes plain = test::acl_value({{meta::Acl::Tag::owner, 6}, {meta::Acl::Tag::group, 0}, {meta::Acl::Tag::other, 4}});
+  ASSERT_EQ(set(meta::acl_access_name, plain, owner), Error::none);
+  EXPECT_EQ(attr(f.ino).mode, 0604u);
+  EXPECT_FALSE(has(xattr_key(f.ino, meta::acl_access_name)));
+
+  ASSERT_EQ(set(meta::acl_access_name, acl_of(7, 6, 1), owner), Error::none);
+  EXPECT_EQ(edit().removexattr(f.ino, meta::acl_access_name, stranger).error, Error::not_permitted);
+  EXPECT_TRUE(run([&](Edit& e) { return e.removexattr(f.ino, meta::acl_access_name, owner); }).ok());
+  EXPECT_EQ(stored().error, Error::no_data);
+  EXPECT_EQ(attr(f.ino).mode, 0761u);
+  // Removing one that is not there succeeds and changes nothing.
+  Edit again = edit();
+  EXPECT_TRUE(again.removexattr(f.ino, meta::acl_access_name, owner).ok());
+  EXPECT_TRUE(again.changes().empty());
+}
+
+TEST_F(MergedEditTest, ADefaultAclIsInheritedAndElseTheUmaskIsTaken) {  // K.3
+  const NewNode asked{Type::regular, 0666, 0, {}, 027};
+  const NewNode asked_dir{Type::directory, 0777, 0, {}, 027};
+  const Attr d = make(root_ino, "d", asked_dir);
+  EXPECT_EQ(d.mode, 0750u);
+  EXPECT_EQ(make(d.ino, "before", asked).mode, 0640u);
+  ASSERT_TRUE(run([&](Edit& e) { return e.setxattr(d.ino, meta::acl_default_name, acl_of(7, 7, 5), meta::XattrFlag::either, owner); }).ok());
+  EXPECT_EQ(attr(d.ino).mode, 0750u);
+
+  const Attr f = make(d.ino, "f", asked);
+  EXPECT_EQ(f.mode, 0664u);
+  EXPECT_EQ(edit().getxattr(f.ino, meta::acl_access_name, owner).value, acl_of(6, 6, 4));
+  EXPECT_EQ(edit().getxattr(f.ino, meta::acl_default_name, owner).error, Error::no_data);
+  const Attr sub = make(d.ino, "sub", asked_dir);
+  EXPECT_EQ(sub.mode, 0775u);
+  EXPECT_EQ(edit().getxattr(sub.ino, meta::acl_access_name, owner).value, acl_of(7, 7, 5));
+  EXPECT_EQ(edit().getxattr(sub.ino, meta::acl_default_name, owner).value, acl_of(7, 7, 5));
+  EXPECT_TRUE(edit().listxattr(make(d.ino, "l", NewNode{Type::symlink, 0777, 0, "f"}).ino, owner).value.empty());
 }
 
 TEST_F(MergedEditTest, AFileHoldsAttributesWithoutACountOrTotalBound) {

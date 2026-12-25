@@ -470,10 +470,10 @@ void Mount::open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply) 
       [](const PendingPtr& pending, fs::Handle handle) { pending->answer().open(handle); });
 }
 
-void Mount::create(meta::Ino parent, std::string name, uint32_t mode, int flags, meta::Caller caller, ReplyPtr reply) {
+void Mount::create(meta::Ino parent, std::string name, uint32_t mode, uint32_t umask, int flags, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
-  const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}};
+  const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}, umask};
   const fs::OpenFlags how = open_flags(flags);
   const fs::Decided decided = _options.cluster_exclusive && (flags & O_EXCL) != 0 ? fs::Decided::by_cluster : fs::Decided::here;
   attempt<meta::Attr>(

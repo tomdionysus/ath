@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "ath/meta/acl.h"
+
 namespace ath::meta {
 
 const char* error_name(Error error) noexcept {
@@ -224,6 +226,9 @@ Reply<Attr> Namespace::make(Ino parent, const std::string& name, const NewNode& 
   const int64_t t = now();
   Node node;
   node.attr = made_attr(dir.attr, made, caller, _next_ino++, t);
+  auto acls = inherit_acls(node.attr, made.umask, xattr_value(dir, acl_default_name));
+  if (acls.access) node.xattrs[acl_access_name] = std::move(*acls.access);
+  if (acls.defaults) node.xattrs[acl_default_name] = std::move(*acls.defaults);
   node.links = 1;
   if (made.type == Type::directory) {
     node.parent = parent;
@@ -395,11 +400,20 @@ Reply<Attr> Namespace::setattr(Ino ino, const SetAttr& set, const Caller& caller
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   // Every check first: a refused setattr changes nothing.
-  if (const Error e = setattr_refusal(node->attr, set, caller); e != Error::none) return refuse(e);
+  const auto access = xattr_value(*node, acl_access_name);
+  if (const Error e = setattr_refusal(node->attr, access, set, caller); e != Error::none) return refuse(e);
   const bool size_changed = set.size && *set.size != node->extents.size();
   if (size_changed) node->extents.truncate(*set.size);
   apply_setattr(node->attr, set, caller, size_changed, now());
+  if (set.mode) {
+    if (auto acl = acl_after_chmod(access, node->attr.mode)) node->xattrs[acl_access_name] = std::move(*acl);
+  }
   return Reply<Attr>::success(attr_of(*node));
+}
+
+std::optional<Bytes> Namespace::xattr_value(const Node& node, const std::string& name) {
+  const auto it = node.xattrs.find(name);
+  return it == node.xattrs.end() ? std::nullopt : std::optional<Bytes>(it->second);
 }
 
 Reply<Bytes> Namespace::getxattr(Ino ino, const std::string& name, const Caller& caller) const {
@@ -430,7 +444,15 @@ Reply<> Namespace::setxattr(Ino ino, const std::string& name, const Bytes& value
   if (node == nullptr) return refuse(Error::stale);
   if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e);
   if (const Error e = xattr_set_refusal(node->xattrs.count(name) != 0, value.size(), flag, _limits); e != Error::none) return refuse(e);
-  node->xattrs[name] = value;
+  std::optional<Bytes> kept = value;
+  if (is_acl_name(name)) {
+    if (const Error e = set_acl(node->attr, name, value, caller, kept); e != Error::none) return refuse(e);
+  }
+  if (kept) {
+    node->xattrs[name] = std::move(*kept);
+  } else {
+    node->xattrs.erase(name);
+  }
   node->attr.ctime = now();
   return Reply<>::success();
 }
@@ -439,7 +461,9 @@ Reply<> Namespace::removexattr(Ino ino, const std::string& name, const Caller& c
   Node* node = find(ino);
   if (node == nullptr) return refuse(Error::stale);
   if (const Error e = xattr_allowed(node->attr.type, name, caller); e != Error::none) return refuse(e);
-  if (node->xattrs.erase(name) == 0) return refuse(Error::no_data);
+  const bool acl = is_acl_name(name);
+  if (const Error e = acl ? remove_acl_refusal(node->attr, caller) : Error::none; e != Error::none) return refuse(e);
+  if (node->xattrs.erase(name) == 0) return acl ? Reply<>::success() : refuse(Error::no_data);
   node->attr.ctime = now();
   return Reply<>::success();
 }

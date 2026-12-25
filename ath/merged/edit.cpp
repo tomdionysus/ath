@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "ath/meta/acl.h"
 #include "ath/meta/rules.h"
 
 namespace ath::merged {
@@ -321,6 +322,16 @@ std::optional<Bytes> Edit::xattr_value(Ino ino, const std::string& name) const {
   auto* entry = std::get_if<XattrEntry>(&*found);
   if (entry == nullptr) throw dannan::net::DecodeError("merged edit: an attribute key holding something else");
   return std::move(entry->value);
+}
+
+void Edit::drop_xattr(Ino ino, const std::string& name) {
+  const std::string key = xattr_key(ino, name);
+  // One this change set made, and the tree lacks, is simply dropped from the set.
+  if (_changes.count(key) != 0 && !(_root && _tree.lookup(*_root, key, _store, false))) {
+    _changes.erase(key);
+  } else {
+    erase(key);
+  }
 }
 
 bool Edit::holds_any(const std::string& prefix) const {
@@ -710,7 +721,8 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   if (!drawn) return refuse(Error::no_space);
 
   const Ino ino = *drawn;
-  const Attr attr = meta::made_attr(attr_of(*dir), made, caller, ino, _stamp.time);
+  Attr attr = meta::made_attr(attr_of(*dir), made, caller, ino, _stamp.time);
+  auto acls = meta::inherit_acls(attr, made.umask, xattr_value(parent, meta::acl_default_name));
   FileRecord node;
   node.ino = ino;
   node.type = made.type;
@@ -722,6 +734,8 @@ Reply<Attr> Edit::make(meta::InodeRef parent_ref, const std::string& name, const
   if (made.type == Type::symlink) node.target = made.target;
 
   put_record(node);
+  if (acls.access) put(xattr_key(ino, meta::acl_access_name), XattrEntry{std::move(*acls.access)});
+  if (acls.defaults) put(xattr_key(ino, meta::acl_default_name), XattrEntry{std::move(*acls.defaults)});
   put(name_key(parent, name), NameLink{ino});
   put(listing_key(parent, ino), Listed{});
   touch_directory(parent, 1, made.type == Type::directory ? 1 : 0);
@@ -898,9 +912,11 @@ Reply<Attr> Edit::setattr(meta::InodeRef ino, const meta::SetAttr& set, const me
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   Attr attr = attr_of(*node);
-  // Every check first: a refused setattr changes nothing.
-  if (const Error e = meta::setattr_refusal(attr, set, caller); e != Error::none) return refuse(e);
   const bool times = set.atime.kind != meta::TimeSet::Kind::omit || set.mtime.kind != meta::TimeSet::Kind::omit;
+  // The access ACL is read only where it counts: for a chmod (X.6) and for the times (T.5).
+  const auto access = set.mode || times ? xattr_value(node->ino, meta::acl_access_name) : std::nullopt;
+  // Every check first: a refused setattr changes nothing.
+  if (const Error e = meta::setattr_refusal(attr, access, set, caller); e != Error::none) return refuse(e);
   if (!set.mode && !set.uid && !set.gid && !set.size && !times) return Reply<Attr>::success(attr);
   const uint64_t old_size = node->size();
   const bool size_changed = set.size && *set.size != old_size;
@@ -914,6 +930,9 @@ Reply<Attr> Edit::setattr(meta::InodeRef ino, const meta::SetAttr& set, const me
     data_changed(*node, _stamp);
   }
   meta::apply_setattr(attr, set, caller, size_changed, _stamp.time);
+  if (set.mode) {
+    if (auto acl = meta::acl_after_chmod(access, attr.mode)) put(xattr_key(node->ino, meta::acl_access_name), XattrEntry{std::move(*acl)});
+  }
   // A truncate may clear the set-id bits, which changes the attributes too (M.24).
   if (set.mode || set.uid || set.gid || times || (attr.mode & meta::mode_bits) != node->mode) node->attr_stamp = _stamp;
   take_attr(*node, attr);
@@ -927,8 +946,18 @@ Reply<> Edit::setxattr(meta::InodeRef ino, const std::string& name, const Bytes&
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
   const bool present = xattr_value(node->ino, name).has_value();
   if (const Error e = meta::xattr_set_refusal(present, value.size(), flag, limits()); e != Error::none) return refuse(e);
+  std::optional<Bytes> kept = value;
+  if (meta::is_acl_name(name)) {
+    Attr attr = attr_of(*node);
+    if (const Error e = meta::set_acl(attr, name, value, caller, kept); e != Error::none) return refuse(e);
+    take_attr(*node, attr);
+  }
   // An entry of its own (M.27): no count or total bound but the space.
-  put(xattr_key(node->ino, name), XattrEntry{value});
+  if (kept) {
+    put(xattr_key(node->ino, name), XattrEntry{std::move(*kept)});
+  } else if (present) {
+    drop_xattr(node->ino, name);
+  }
   node->ctime = _stamp.time;
   node->attr_stamp = _stamp;
   put_record(*node);
@@ -939,14 +968,10 @@ Reply<> Edit::removexattr(meta::InodeRef ino, const std::string& name, const met
   auto node = record(ino);
   if (!node) return refuse(Error::stale);
   if (const Error e = meta::xattr_allowed(node->type, name, caller); e != Error::none) return refuse(e);
-  const std::string key = xattr_key(node->ino, name);
-  if (!xattr_value(node->ino, name)) return refuse(Error::no_data);
-  // One this change set made, and the tree lacks, is simply dropped from the set.
-  if (_changes.count(key) != 0 && !(_root && _tree.lookup(*_root, key, _store, false))) {
-    _changes.erase(key);
-  } else {
-    erase(key);
-  }
+  const bool acl = meta::is_acl_name(name);
+  if (const Error e = acl ? meta::remove_acl_refusal(attr_of(*node), caller) : Error::none; e != Error::none) return refuse(e);
+  if (!xattr_value(node->ino, name)) return acl ? Reply<>::success() : refuse(Error::no_data);
+  drop_xattr(node->ino, name);
   node->ctime = _stamp.time;
   node->attr_stamp = _stamp;
   put_record(*node);
