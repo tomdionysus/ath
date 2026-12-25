@@ -95,6 +95,22 @@ class RegisterLocks final : public Locks {
   // and it has not been forgotten, and stands() says whose. Timed_out when no majority took the renewal
   // by the deadline, which is tried until the period from the last asking is over.
   void keep(Deadline deadline, Executor executor, Answer done);
+  // The lease all that is held here is under. Failed when there is none, and so nothing held. Waits on
+  // nothing.
+  void lease(Executor executor, Done<Outcome<LeaseId>> done);
+
+  // What `holder` has at `place` once a client has moved its locks here.
+  struct Moved {
+    LeaseId lease{};
+    Ranges ranges;
+  };
+  // The client was served by another node, whose lease `from` its locks are under: puts what `holder`
+  // has at `place` under this one's lease, by one change of the register, and never renews `from`
+  // (decision 89). Answers all the holder has here now, once this node's head covers the table's fence;
+  // asked again after it was done, the same. Failed when that is nothing: `from` had ended, or ended
+  // while the change was made, though nobody has taken the range, or the register has nothing of it.
+  // Timed_out leaves it open, and it may be asked again. Asking keeps the lease as a lock's does.
+  void take_over(Place place, Holder holder, uint32_t pid, LeaseId from, Deadline deadline, Executor executor, Done<Outcome<Moved>> done);
 
   // Gives up every lock, ends the lease and refuses later calls (cancelled). What cannot be given up by
   // the deadline goes when the lease runs out.
@@ -155,6 +171,12 @@ class RegisterLocks final : public Locks {
   // Takes the next step of the request at the head of its queue.
   void run(const RequestPtr& request);
   void run_take(const RequestPtr& request, Mine& mine);
+  // A takeover: looks at the old lease, moves what is under it, and looks again before any of it counts
+  // as held; then answers once the fence is reached.
+  void run_over(const RequestPtr& request, Mine& mine);
+  void move_over(const RequestPtr& request, bool ended);
+  void confirm_over(const RequestPtr& request, const Ranges& held, const dagda::heads::HeadClock& fence);
+  void hold_over(const RequestPtr& request, const dagda::heads::HeadClock& fence);
   void run_give(const RequestPtr& request, Mine& mine);
   void run_record(const RequestPtr& request);
   void publish(const RequestPtr& request);

@@ -2,6 +2,30 @@
 
 The record, newest first, with the gate counts.
 
+## A client's locks move to its new store node (mount-only machine, step 4b, 2026-12-25)
+
+`RegisterLocks::take_over` puts what a holder has under the old node's lease under this node's own, by one change of the
+file's register (decision 89). The old lease is looked at before the change and its count read again after it; had it
+ended, the change is undone and the lock told as lost, though nobody took the range. A change in doubt is settled, a
+read that fails is tried again and never guessed, and one given up part way is followed to its end. What another holder
+has been granted since is never taken from it. The session answers `TakeLock` with the lease and its proof, refuses a
+takeover without this session's and this holder's proof as `ESTALE` before anything runs, and refuses a later `Begin`
+that names another session. `docs/operations.md`, M.37, says how long a first take in doubt may block its own range.
+
+Found and mended, in a commit of its own: a lock whose lease ended while it waited for the fence was granted under a
+lease another request had begun since, though the register had nothing of it there.
+
+Red first: 24 tests failed and 78 passed, on stubs and the old code. One of the 25 new passed there already, the first
+take in doubt, whose rule the locks had. Then 102 of 102. The suite once gave 741 of 742:
+`FuseSessionLockTest.AFlockGoesWithItsLastDescriptor` was never answered.
+
+That was an older fault in the locks, found and mended in a commit of its own. A waiter that was refused reads the
+holder's lease before it waits, and a lock given up in between sent its notice to nobody. The waiter then slept until
+its next look, 2 s in a daemon and for ever where a test's time stands still. A request now waits only if no notice of
+the file has come since it asked, and otherwise asks again. Forced by
+`LocksTest.ALockGivenUpWhileTheWaiterLooksAtItsLeaseIsGrantedAtOnce`: red with the other 38 of `LocksTest` passing, then
+108 of 108 named. The suite once on the mended code: 743 of 743 (717 before 4b), on Dannan 0.15.0 and Dagda 31dd64440.
+
 ## The messages that move a lock (mount-only machine, step 4a, 2026-12-25)
 
 `TakeOver` and its answer, and the lease and its proof (`ProvenLease`) that `TakeLock` is to answer with. The proof is

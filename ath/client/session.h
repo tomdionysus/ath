@@ -43,6 +43,7 @@
 #include "ath/fs/ports.h"
 #include "ath/lock/locks.h"
 #include "ath/lock/ports.h"
+#include "ath/lock/register_locks.h"
 #include "ath/meta/ports.h"
 #include "dannan/contract/completion.h"
 #include "dannan/contract/time_source.h"
@@ -71,6 +72,10 @@ class Session {
     lock::Locks& locks;
     // Keeps the lease of those locks (lock::RegisterLocks::keep).
     std::function<void(Deadline, Executor, Done)> keep;
+    // That lease, and what puts a holder's locks under it that are under another node's
+    // (lock::RegisterLocks::lease and take_over).
+    std::function<void(Executor, dannan::contract::Done<dannan::contract::Outcome<lock::LeaseId>>)> lease;
+    std::function<void(const TakeOver&, Deadline, Executor, dannan::contract::Done<dannan::contract::Outcome<lock::RegisterLocks::Moved>>)> take_over;
     lock::Fence& fence;
     // The clock of this node's head: all that is committed here. Waits on nothing.
     std::function<HeadClock()> head;
@@ -145,6 +150,7 @@ class Session {
   bool staged(const data::PieceRef& piece) const;
   void take_lock(const AskedPtr& asked, const TakeLock& take, Deadline within);
   void interrupt(uint64_t request);
+  void take_over(const AskedPtr& asked, const TakeOver& over, Deadline within);
 
   void finish(Deadline deadline, Done done);
   void clear(dannan::contract::TimePoint due, Done done);
@@ -156,6 +162,9 @@ class Session {
   const Executor _strand;
 
   Requests _requests;
+  // The client's name for its session on every store node, from its first Begin, which the proofs of its
+  // locks cover.
+  std::optional<SessionToken> _token;
   bool _begun = false;
   bool _ended = false;
   // The requests under way, but for End's.

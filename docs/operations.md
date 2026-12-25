@@ -399,6 +399,10 @@ with these. "Its store node" is the one it is connected to.
     made.
 - **M.37** A client holds its locks by M.16's lease, which its store node renews only when the client asks. A move keeps
   them when the new node renews the lease within its period; otherwise they are lost, as M.16 says.
+  - A lock whose answer was lost with the old node, asked for by a holder that had none on the file, is not moved. Its
+    range may stay blocked by the client's own old lease until that lease ends: the configured period and margin,
+    counted from when the new node first looks at it. A blocking request waits for that. One that does not block gives
+    `EAGAIN`.
 - **M.38** **A file whose last name goes while a client has it open is lost to that client when the client moves to
   another store node, or its store node restarts**: its descriptors then give `ESTALE`. K.9 holds only until then.
 - **M.39** A client that reaches no store node waits by C.7, and serves nothing it remembers as if it were current. One

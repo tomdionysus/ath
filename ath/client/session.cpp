@@ -58,6 +58,8 @@ struct Session::Run {
   }
 
   void operator()(const Begin& o) const {
+    if (!to._token) to._token = o.session;
+    if (*to._token != o.session) return to.fail(asked, Fault::refused);
     to._services.fence.reach(o.seen, within, to._strand, [&to = to, asked = asked](Outcome<> got) {
       if (!got.ok()) return to.fail(asked, got.fault);
       const auto more = to.left(asked);
@@ -103,8 +105,7 @@ struct Session::Run {
   void operator()(const Punch& o) const { metadata().punch(o.ino, o.offset, o.length, o.caller, within, to._strand, relay<meta::Attr>()); }
 
   void operator()(const TakeLock& o) const { to.take_lock(asked, o, within); }
-  // Refused until the locks can take one over: a client told so has lost the lock.
-  void operator()(const TakeOver&) const { to.fail(asked, Fault::refused); }
+  void operator()(const TakeOver& o) const { to.take_over(asked, o, within); }
   void operator()(const InterruptLock& o) const {
     to.interrupt(o.request);
     to.succeed(asked, Nothing{});
@@ -161,6 +162,8 @@ void Session::start(const AskedPtr& asked) {
   }
   if (const Error error = refusal(_capability, operation, _services.wall.unix_ms()); error != Error::none) return refuse(asked, error);
   if (!_services.handles.proven(_capability.id, asked->request)) return refuse(asked, Error::stale);
+  const auto* over = std::get_if<TakeOver>(&operation);
+  if (over != nullptr && !_services.handles.proven(_capability.id, *_token, over->holder, over->under)) return refuse(asked, Error::stale);
   if (waits_for_ever(operation)) _waits.try_emplace(asked->request.number);
   confirm(asked, gives_up(operation) ? std::vector<meta::InodeRef>{} : inodes_of(operation), [this, asked] {
     const auto within = left(asked);
@@ -346,18 +349,34 @@ bool Session::staged(const data::PieceRef& piece) const {
 }
 
 void Session::take_lock(const AskedPtr& asked, const TakeLock& take, Deadline within) {
+  Done done = [this, asked, holder = take.want.holder](Outcome<> got) {
+    if (!got.ok()) return fail(asked, got.fault);
+    // Should that lease have ended by now and another begun, the register has nothing of the holder under
+    // the one named, and a takeover by this proof finds nothing.
+    _services.lease(_strand, [this, asked, holder](Outcome<lock::LeaseId> lease) {
+      if (!lease.ok()) return fail(asked, lease.fault);
+      succeed(asked, _services.handles.prove(_capability.id, *_token, holder, lease.value));
+    });
+  };
   switch (take.waits) {
     case Waits::no:
-      return _services.locks.try_lock(take.want, within, _strand, relay_done(asked));
+      return _services.locks.try_lock(take.want, within, _strand, std::move(done));
     case Waits::until_deadline:
-      return _services.locks.lock_by(take.want, within, _strand, relay_done(asked));
+      return _services.locks.lock_by(take.want, within, _strand, std::move(done));
     case Waits::for_ever: {
       Wait& wait = _waits.at(asked->request.number);
       if (wait.interrupted) return fail(asked, Fault::cancelled);
-      wait.ticket = _services.locks.lock(take.want, _strand, relay_done(asked));
+      wait.ticket = _services.locks.lock(take.want, _strand, std::move(done));
       return;
     }
   }
+}
+
+void Session::take_over(const AskedPtr& asked, const TakeOver& over, Deadline within) {
+  _services.take_over(over, within, _strand, [this, asked, holder = over.holder](Outcome<lock::RegisterLocks::Moved> got) {
+    if (!got.ok()) return fail(asked, got.fault);
+    succeed(asked, TakenOver{_services.handles.prove(_capability.id, *_token, holder, got.value.lease), std::move(got.value.ranges)});
+  });
 }
 
 void Session::interrupt(uint64_t request) {

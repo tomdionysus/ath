@@ -19,7 +19,9 @@
 // - a holder whose lease is in doubt waits, goes on when it is renewed, and is lost when it ended;
 // - a client's lease lives as long as the client asks, for a period from its last asking, whatever of its
 //   requests still waits on the node; and it is told when a holder's locks were lost;
-// - an unlock no majority took is made once one can; a change whose answer was lost is settled.
+// - an unlock no majority took is made once one can; a change whose answer was lost is settled;
+// - a client's lock moves to its new store node's lease only while its old lease stands, before and after the
+//   change; what had ended is lost though nobody took the range, and nothing of it is left behind.
 
 #include <gtest/gtest.h>
 
@@ -775,6 +777,305 @@ TEST_F(LocksTest, ALockWhoseLeaseEndedWhileItWaitedForTheFenceIsTakenAgain) {
   LeaseId begun = ended;
   begun[1] = 2;
   EXPECT_EQ(world.cluster.table(file).held({begun, Kind::record, 1}), (Ranges{{0, 9, Mode::write}}));
+}
+
+// A client's locks when it moves from the store node `old` to `next` (decision 89, M.37).
+class TakeOverTest : public LocksTest {
+ protected:
+  using Got = std::shared_ptr<std::optional<Outcome<RegisterLocks::Moved>>>;
+
+  static LeaseId lease_of(uint8_t tag, uint8_t number) {
+    LeaseId id{};
+    id[0] = tag;
+    id[1] = number;
+    return id;
+  }
+  static Owner owner(const LeaseId& lease, uint64_t holder) { return {lease, Kind::record, holder}; }
+  Ranges held(const LeaseId& lease, uint64_t holder) const { return world.cluster.table(file).held(owner(lease, holder)); }
+
+  Got ask(uint64_t holder) {
+    const Got got = std::make_shared<std::optional<Outcome<RegisterLocks::Moved>>>();
+    next.locks.take_over(file, {Kind::record, holder}, static_cast<uint32_t>(holder * 10), before, 5s, world.io.get_executor(),
+                         [got](Outcome<RegisterLocks::Moved> outcome) { *got = std::move(outcome); });
+    return got;
+  }
+  Got take_over(uint64_t holder) {
+    const Got got = ask(holder);
+    world.drain();
+    return got;
+  }
+  static std::optional<Fault> fault(const Got& got) { return *got ? std::optional<Fault>((*got)->fault) : std::nullopt; }
+  static Ranges ranges(const Got& got) { return *got ? (*got)->value.ranges : Ranges{}; }
+  // Runs what is posted until the change of the table has been made, its answer still on its way.
+  void until_changed(int changes) {
+    world.io.restart();
+    while (next.registers.changes < changes && world.io.poll_one() > 0) {
+    }
+  }
+  // Moves time on while the client asks its new store node to keep its lease.
+  void pass_kept(std::chrono::seconds by) {
+    for (auto left = by; left > 0s; left -= 5s) {
+      world.pass(5s);
+      next.locks.keep(5s, world.io.get_executor(), [](Outcome<>) {});
+      world.drain();
+    }
+  }
+
+  const LeaseId before = lease_of(3, 1);
+  const LeaseId after = lease_of(4, 1);
+  const Ranges low{{0, 9, Mode::write}};
+  Mount old{world, 3, Renewal::when_asked};
+  Mount next{world, 4, Renewal::when_asked};
+};
+
+TEST_F(TakeOverTest, ALockTakenOverIsHeldOnAfterItsOldLeaseHasEnded) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  const LeaseCount count = world.cluster.lease(before);
+  const Got got = take_over(1);
+  ASSERT_EQ(fault(got), Fault::none);
+  EXPECT_EQ((*got)->value.lease, after);
+  EXPECT_EQ(ranges(got), low);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  EXPECT_EQ(held(after, 1), low);
+  EXPECT_EQ(world.cluster.lease(before), count) << "the old lease is not run here";
+  world.cluster.put_lease(before, std::nullopt);
+  b.locks.lock(b.want(1, Mode::write, 0, 9), world.io.get_executor(), b.into(first_answer));
+  pass_kept(60s);
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(next.unlock(1), Fault::none);
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(TakeOverTest, TheOldLeaseStandsForThePeriodAndTheMarginOnThisNodesClock) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(next.try_lock(9, Mode::write), Fault::conflict);
+  world.pass(32900ms);
+  EXPECT_EQ(fault(take_over(1)), Fault::none);
+}
+
+TEST_F(TakeOverTest, JustPastTheOldLeasesEndTheLockIsLostThoughNobodyTookTheRange) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(next.try_lock(9, Mode::write), Fault::conflict);
+  world.pass(33s);
+  EXPECT_EQ(fault(take_over(1)), Fault::failed);
+  EXPECT_TRUE(held(after, 1).empty());
+  EXPECT_FALSE(world.cluster.lease(before));
+  EXPECT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+}
+
+TEST_F(TakeOverTest, ALockAnotherTookInBetweenIsLost) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  world.cluster.put_lease(before, std::nullopt);
+  ASSERT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+  EXPECT_EQ(fault(take_over(1)), Fault::failed);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  EXPECT_EQ(held(lease_of(2, 1), 1), low);
+}
+
+TEST_F(TakeOverTest, ALockWhoseOldLeaseEndsWhileTheChangeIsMadeIsLostAndPutBack) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  const Got got = ask(1);
+  until_changed(1);
+  EXPECT_EQ(held(after, 1), low);
+  world.cluster.put_lease(before, std::nullopt);
+  world.drain();
+  EXPECT_EQ(fault(got), Fault::failed);
+  EXPECT_TRUE(world.cluster.table(file).owners().empty());
+}
+
+TEST_F(TakeOverTest, AChangeInDoubtIsSettled) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(next.try_lock(9, Mode::write, 100, 109), Fault::none);
+  next.registers.lose_answers = 1;
+  const Got got = take_over(1);
+  EXPECT_FALSE(fault(got));
+  EXPECT_EQ(held(after, 1), low);
+  world.pass(3s);
+  ASSERT_EQ(fault(got), Fault::none);
+  EXPECT_EQ(ranges(got), low);
+}
+
+TEST_F(TakeOverTest, AChangeInDoubtWhenTheOldLeaseEndsIsPutBack) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(next.try_lock(9, Mode::write, 100, 109), Fault::none);
+  next.registers.lose_answers = 1;
+  const Got got = take_over(1);
+  EXPECT_EQ(held(after, 1), low);
+  world.cluster.put_lease(before, std::nullopt);
+  world.pass(3s);
+  EXPECT_EQ(fault(got), Fault::failed);
+  EXPECT_TRUE(held(after, 1).empty());
+  EXPECT_FALSE(held(after, 9).empty());
+}
+
+TEST_F(TakeOverTest, WhetherTheOldLeaseStoodIsNeverGuessed) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  const Got got = ask(1);
+  until_changed(1);
+  EXPECT_EQ(held(after, 1), low);
+  next.registers.cut_off = true;
+  world.drain();
+  EXPECT_FALSE(fault(got));
+  world.cluster.put_lease(before, std::nullopt);
+  next.registers.cut_off = false;
+  world.pass(3s);
+  EXPECT_EQ(fault(got), Fault::failed);
+  EXPECT_TRUE(world.cluster.table(file).owners().empty());
+}
+
+TEST_F(TakeOverTest, ItIsAnsweredOnceThisNodesHeadCoversTheFence) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  old.fence.advance(clock_of(3, 5));
+  old.locks.record(file, 5s, world.io.get_executor(), old.into(first_answer));
+  world.drain();
+  ASSERT_EQ(first_answer, Fault::none);
+  const Got got = take_over(1);
+  EXPECT_FALSE(fault(got));
+  EXPECT_EQ(held(after, 1), low);
+  next.fence.advance(clock_of(3, 5));
+  world.drain();
+  EXPECT_EQ(fault(got), Fault::none);
+}
+
+TEST_F(TakeOverTest, OneThatTimedOutOnceItWasMadeIsAnsweredWhenAskedAgainThoughTheOldLeaseHasEnded) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  old.fence.advance(clock_of(3, 5));
+  old.locks.record(file, 5s, world.io.get_executor(), old.into(first_answer));
+  world.drain();
+  const Got first = take_over(1);
+  world.pass(6s);
+  EXPECT_EQ(fault(first), Fault::timed_out);
+  world.cluster.put_lease(before, std::nullopt);
+  const Got again = take_over(1);
+  EXPECT_FALSE(fault(again)) << "the head has still to come";
+  next.fence.advance(clock_of(3, 5));
+  world.drain();
+  ASSERT_EQ(fault(again), Fault::none);
+  EXPECT_EQ(ranges(again), low);
+}
+
+TEST_F(TakeOverTest, OneThatTimedOutOnceItWasMadeIsGivenUpWithItsHolder) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  old.fence.advance(clock_of(3, 5));
+  old.locks.record(file, 5s, world.io.get_executor(), old.into(first_answer));
+  world.drain();
+  const Got got = take_over(1);
+  EXPECT_EQ(held(after, 1), low);
+  world.pass(6s);
+  EXPECT_EQ(fault(got), Fault::timed_out);
+  next.locks.forget(file, {Kind::record, 1}, 5s, world.io.get_executor(), next.into(second_answer));
+  world.drain();
+  EXPECT_EQ(second_answer, Fault::none);
+  EXPECT_TRUE(world.cluster.table(file).owners().empty());
+}
+
+TEST_F(TakeOverTest, WithoutAMajorityItTimesOutAndMayBeAskedAgain) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  next.registers.cut_off = true;
+  const Got got = take_over(1);
+  world.pass(4s);
+  EXPECT_FALSE(fault(got));
+  world.pass(2s);
+  EXPECT_EQ(fault(got), Fault::timed_out);
+  next.registers.cut_off = false;
+  EXPECT_EQ(held(before, 1), low);
+  const Got again = take_over(1);
+  world.pass(3s);
+  EXPECT_EQ(fault(again), Fault::none);
+}
+
+TEST_F(TakeOverTest, AFurtherTakeInDoubtOnTheOldNodeIsFound) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  old.registers.lose_answers = 1;
+  ASSERT_FALSE(old.try_lock(1, Mode::read, 20, 29));
+  const Got got = take_over(1);
+  ASSERT_EQ(fault(got), Fault::none);
+  EXPECT_EQ(ranges(got), (Ranges{{0, 9, Mode::write}, {20, 29, Mode::read}}));
+  EXPECT_EQ(held(after, 1), ranges(got));
+}
+
+TEST_F(TakeOverTest, ALateWriteUnderTheOldLeaseGoesWithIt) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(fault(take_over(1)), Fault::none);
+  Table late = world.cluster.table(file);
+  late.set(owner(before, 1), 10, {{20, 29, Mode::write}});
+  world.cluster.put(file, late);
+  b.locks.lock(b.want(1, Mode::write, 20, 29), world.io.get_executor(), b.into(first_answer));
+  pass_kept(30s);
+  EXPECT_FALSE(first_answer);
+  pass_kept(10s);
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(held(after, 1), low);
+}
+
+// The client is not trusted to ask only once.
+TEST_F(TakeOverTest, WhatAnotherHasTakenSinceIsNotTakenFromIt) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(fault(take_over(1)), Fault::none);
+  ASSERT_EQ(next.unlock(1), Fault::none);
+  ASSERT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+  Table late = world.cluster.table(file);
+  late.set(owner(before, 1), 10, low);
+  world.cluster.put(file, late);
+  EXPECT_EQ(fault(take_over(1)), Fault::failed);
+  EXPECT_TRUE(held(after, 1).empty());
+  EXPECT_EQ(held(lease_of(2, 1), 1), low);
+}
+
+TEST_F(TakeOverTest, AFirstTakeInDoubtBlocksItsRangeUntilTheOldLeaseEnds) {
+  ASSERT_EQ(old.try_lock(9, Mode::write, 100, 109), Fault::none);
+  old.registers.lose_answers = 1;
+  ASSERT_FALSE(old.try_lock(1, Mode::write, 0, 9));
+  // The old node has gone, and its client with no proof of the lock.
+  old.registers.cut_off = true;
+  ASSERT_EQ(held(before, 1), low);
+  EXPECT_EQ(next.try_lock(1, Mode::write, 0, 9), Fault::conflict);
+  next.locks.lock(next.want(1, Mode::write, 0, 9), world.io.get_executor(), next.into(first_answer));
+  pass_kept(30s);
+  EXPECT_FALSE(first_answer);
+  pass_kept(10s);
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_EQ(held(after, 1), low);
+}
+
+TEST_F(TakeOverTest, OneLeaseKeepsAllThatWasTakenOver) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(old.try_lock(2, Mode::write, 20, 29), Fault::none);
+  const Got first = take_over(1);
+  const Got second = take_over(2);
+  ASSERT_EQ(fault(first), Fault::none);
+  ASSERT_EQ(fault(second), Fault::none);
+  EXPECT_EQ((*first)->value.lease, after);
+  EXPECT_EQ((*second)->value.lease, after);
+  EXPECT_EQ(world.cluster.leases(), 2u);
+  std::optional<Outcome<LeaseId>> now;
+  next.locks.lease(world.io.get_executor(), [&now](Outcome<LeaseId> outcome) { now = std::move(outcome); });
+  world.drain();
+  ASSERT_TRUE(now && now->ok());
+  EXPECT_EQ(now->value, after);
+}
+
+TEST_F(TakeOverTest, AHolderTheRegisterHasNothingOfHasLostItsLock) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  EXPECT_EQ(fault(take_over(5)), Fault::failed);
+  EXPECT_EQ(held(before, 1), low);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+}
+
+TEST_F(TakeOverTest, StoppingAnswersOneStillWaitingAndHoldsNothing) {
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  old.fence.advance(clock_of(3, 5));
+  old.locks.record(file, 5s, world.io.get_executor(), old.into(first_answer));
+  world.drain();
+  const Got got = take_over(1);
+  EXPECT_EQ(held(after, 1), low);
+  next.locks.stop(5s, world.io.get_executor(), next.into(second_answer));
+  world.drain();
+  EXPECT_EQ(fault(got), Fault::cancelled);
+  EXPECT_EQ(second_answer, Fault::none);
+  EXPECT_TRUE(world.cluster.table(file).owners().empty());
+  EXPECT_FALSE(world.cluster.lease(after));
 }
 
 }  // namespace

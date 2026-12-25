@@ -72,11 +72,8 @@ Next, in order:
         (`COMPLETED.md`). **In progress: step 4, the client's side**, over fakes, under "Step 4" in the paper. Built in
         this order, each red first:
         a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
-        b. next: `RegisterLocks::take_over` and the session's use of it. The session refuses `TakeOver` and answers
-           `TakeLock` with nothing until then. It keeps `Begin`'s token, which the proof covers, and needs the lease's
-           id and the takeover from its locks. `docs/operations.md` then says how long a lock in doubt
-           at a move may be waited for: from the configured period and margin, never as a number (the coordinator);
-        c. `PieceStore::get` with the file and the place (the commit names `OnlyTheBytesAFileHasAreReadOfAPiece`);
+        b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
+        c. next: `PieceStore::get` with the file and the place (the commit names `OnlyTheBytesAFileHasAreReadOfAPiece`);
         d. `Connection`'s fake and `Link`, which keeps some slots back so that an unlock can always be sent;
         e. the three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
            engine has committed it, and the client's `fsync` answers only on that answer.

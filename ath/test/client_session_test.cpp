@@ -77,12 +77,16 @@ class ClientSessionTest : public ::testing::Test {
   }
 
   void open() {
-    session =
-        std::make_unique<Session>(session_id, capability,
-                                  Session::Services{metadata, pieces, hash, pins, locks.locks,
-                                                    [this](auto deadline, auto executor, auto done) { locks.locks.keep(deadline, executor, std::move(done)); },
-                                                    fence, [this] { return fence.head(); }, handles, wall, time},
-                                  io.get_executor());
+    session = std::make_unique<Session>(
+        session_id, capability,
+        Session::Services{metadata, pieces, hash, pins, locks.locks,
+                          [this](auto deadline, auto executor, auto done) { locks.locks.keep(deadline, executor, std::move(done)); },
+                          [this](auto executor, auto done) { locks.locks.lease(executor, std::move(done)); },
+                          [this](const TakeOver& over, auto deadline, auto executor, auto done) {
+                            locks.locks.take_over(over.place, over.holder, over.pid, over.under.lease, deadline, executor, std::move(done));
+                          },
+                          fence, [this] { return fence.head(); }, handles, wall, time},
+        io.get_executor());
   }
   void begin() {
     open();
@@ -401,6 +405,101 @@ TEST_F(ClientSessionTest, AClientThatStopsAskingLosesItsLocksAndOneThatRenewsKee
   // Back again, it is told.
   EXPECT_EQ(ask(Renew{}).fault, Fault::failed);
   EXPECT_EQ(ask(LockStands{file, {lock::Kind::flock, 1}}).fault, Fault::failed);
+}
+
+TEST_F(ClientSessionTest, ALockTakenIsAnsweredWithItsLeaseAndTheProofOfIt) {
+  SessionToken token{};
+  token.fill(4);
+  open();
+  ASSERT_EQ(ask(Begin{token, {}}).fault, Fault::none);
+  uint64_t holder = 0;
+  for (const Waits waits : {Waits::no, Waits::until_deadline, Waits::for_ever}) {
+    TakeLock take = lock_of(file, ++holder, waits);
+    take.want.range = {holder * 100, holder * 100 + 9, lock::Mode::write};
+    const Response got = ask(take);
+    ASSERT_EQ(got.fault, Fault::none);
+    ASSERT_TRUE(std::holds_alternative<ProvenLease>(got.result)) << holder;
+    const auto& under = std::get<ProvenLease>(got.result);
+    EXPECT_EQ(under.lease, locks.lease_id(1));
+    EXPECT_TRUE(handles.proven(capability.id, token, take.want.holder, under));
+  }
+}
+
+TEST_F(ClientSessionTest, ALockOfAnotherStoreNodeIsTakenOverByItsProof) {
+  test::MountLocks old{cluster, tasks, time, io.get_executor(), 3, lock::Renewal::when_asked};
+  const TakeLock take = lock_of(file, 1, Waits::no);
+  std::optional<Fault> taken;
+  old.locks.try_lock(take.want, 5s, io.get_executor(), [&](auto got) { taken = got.fault; });
+  tasks.drain();
+  ASSERT_EQ(taken, Fault::none);
+
+  SessionToken token{};
+  token.fill(4);
+  open();
+  ASSERT_EQ(ask(Begin{token, {}}).fault, Fault::none);
+  const Response got = ask(TakeOver{lock::Place(file), take.want.holder, 5, handles.prove(capability.id, token, take.want.holder, old.lease_id(1))});
+  ASSERT_EQ(got.fault, Fault::none);
+  ASSERT_EQ(got.error, Error::none);
+  ASSERT_TRUE(std::holds_alternative<TakenOver>(got.result));
+  const auto& over = std::get<TakenOver>(got.result);
+  EXPECT_EQ(over.ranges, lock::Ranges{take.want.range});
+  EXPECT_EQ(over.under.lease, locks.lease_id(1));
+  EXPECT_TRUE(handles.proven(capability.id, token, take.want.holder, over.under));
+  EXPECT_EQ(cluster.table(file).held({locks.lease_id(1), lock::Kind::flock, 1}), lock::Ranges{take.want.range});
+}
+
+TEST_F(ClientSessionTest, ALockWhoseOldLeaseEndedIsToldAsLost) {
+  SessionToken token{};
+  open();
+  ASSERT_EQ(ask(Begin{token, {}}).fault, Fault::none);
+  const lock::Holder holder{lock::Kind::flock, 1};
+  EXPECT_EQ(ask(TakeOver{lock::Place(file), holder, 5, handles.prove(capability.id, token, holder, others.lease_id(9))}).fault, Fault::failed);
+}
+
+TEST_F(ClientSessionTest, ATakeoverWithoutThisSessionsAndThisHoldersProofIsRefusedBeforeItRuns) {
+  test::MountLocks old{cluster, tasks, time, io.get_executor(), 3, lock::Renewal::when_asked};
+  const lock::Holder holder{lock::Kind::flock, 1};
+  old.locks.try_lock(lock_of(file, 1, Waits::no).want, 5s, io.get_executor(), [](auto) {});
+  tasks.drain();
+  const lock::Table before = cluster.table(file);
+  ASSERT_EQ(before.owners().size(), 1u);
+
+  SessionToken token{}, another{};
+  token.fill(4);
+  another.fill(5);
+  open();
+  ASSERT_EQ(ask(Begin{token, {}}).fault, Fault::none);
+  const auto refused = [&](const ProvenLease& under) {
+    const Response got = ask(TakeOver{lock::Place(file), holder, 5, under});
+    EXPECT_EQ(got.fault, Fault::none);
+    return got.error;
+  };
+  const lock::LeaseId lease = old.lease_id(1);
+  EXPECT_EQ(refused(handles.prove(capability.id, another, holder, lease)), Error::stale);
+  EXPECT_EQ(refused(handles.prove(capability.id, token, {lock::Kind::flock, 2}, lease)), Error::stale);
+  EXPECT_EQ(refused(handles.prove(capability.id, token, {lock::Kind::record, 1}, lease)), Error::stale);
+  EXPECT_EQ(refused({lease, {}}), Error::stale);
+  ProvenLease other_lease = handles.prove(capability.id, token, holder, old.lease_id(2));
+  other_lease.lease = lease;
+  EXPECT_EQ(refused(other_lease), Error::stale);
+  EXPECT_EQ(locks.registers.changes + locks.registers.lease_changes + locks.registers.lease_reads, 0);
+  EXPECT_EQ(cluster.table(file).encode(), before.encode());
+}
+
+TEST_F(ClientSessionTest, ALaterBeginMayNotNameAnotherSession) {
+  SessionToken token{}, another{};
+  token.fill(4);
+  another.fill(5);
+  open();
+  // Named by the first, though it did not succeed.
+  const Sent first = send(request(Begin{token, clock_of(1, 5)}));
+  fence.time_out();
+  tasks.drain();
+  ASSERT_EQ(only(first).fault, Fault::timed_out);
+  EXPECT_EQ(ask(Begin{another, {}}).fault, Fault::refused);
+  EXPECT_EQ(ask(Begin{token, {}}).fault, Fault::none);
+  EXPECT_EQ(ask(Begin{another, {}}).fault, Fault::refused);
+  EXPECT_EQ(ask(Getattr{home}).fault, Fault::none);
 }
 
 TEST_F(ClientSessionTest, ALockInTheWayIsToldAsAProcessAndARange) {
