@@ -1,7 +1,7 @@
 # A machine that mounts a volume and stores nothing
 
-Draft 3 (2026-12-24): draft 2, with the coordinator's three mends, and "How an inode is named", which is new and not yet
-accepted. The coordinator accepted draft 1: a client, not a member, and
+Draft 4 (2026-12-25): adds "Step 4: the client's side", which is new and not yet accepted; the rest is accepted
+(decisions 84 to 88). The coordinator accepted draft 1: a client, not a member, and
 the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the
 code; nothing was run.
 
@@ -155,6 +155,58 @@ margin later, on its own clocks.
 
 **With the smaller side of a split.** The client has what a store node there has: reads and changes go on, locks and
 cluster-wide `O_EXCL` do not, and `fsync` answers from the store node it uses.
+
+## Step 4: the client's side (new, not yet accepted)
+
+From reading the code; nothing was run.
+
+**Locks at a move.** The table above says the new node renews the client's lease. That would leave one lease with two
+nodes: the old one, if it still runs, could end it, or write under it a lock the client never heard of. Proposed
+instead: **the new node moves each lock to a lease of its own.**
+
+- A file's register names the lease each lock is under. For each lock the client names, the new node makes one change to
+  that register: what stands there under the old lease and that holder is put under the new lease. The change is atomic,
+  so another node's request comes wholly before it or wholly after.
+- The register alone says whether the lock stood throughout. Still there: nobody has had the range since. Not there:
+  the old lease was ended and the range taken, so the lock is lost, as M.16 says. This holds even where the old lease
+  has ended and nobody has yet taken the range.
+- The answer says which ranges were found, and comes only once the new node's head covers the table's fence, as a grant's
+  does. So the client also names a holder whose last request was in doubt, learns what it got, and asks again.
+- Nothing renews the old lease after the move. Whatever the old node still has under way is written under it, and goes
+  when it ends, at most a period and a margin later.
+- A lock survives a move of any length if nobody else wanted it. M.37 and the table above then promise more than they
+  say now, and change with this.
+
+**Proof of the old lease.** A client that could name any lease could take another's locks. So the answer to `TakeLock`
+carries the lease and a proof of it, made as an inode's is (decision 87), under its own label. The new request,
+`TakeOver`, carries them, with the place, the holder and its process, and the proof of the place's inode. One lock a
+request, so it needs no list and no new bound.
+
+**The client's parts**, in `ath/client/`:
+
+| Part | Does |
+|---|---|
+| `Connection` (port) | Sends one message to one store node; answers with the reply, or that the node is lost. The fake now; Dannan's connector in step 5 |
+| `Link` | The session: slots and numbers, the clock seen, `Begin`, `Renew` on a timer, the move, and what is sent again (M.36) |
+| `RemoteMetadata`, `RemotePieces`, `RemoteLocks` | `meta::Metadata`; `data::PieceStore` with `fs::StagePins`; `lock::Locks`. Each turns a call into a request over the `Link` |
+
+- **Slots.** Some are kept for requests that are not waits for a lock, so an unlock or a renewal always has one. With
+  all in use, a request waits in a bounded queue, and past that gives `EAGAIN` (C.8).
+- **Proofs** are kept by the client for each inode it holds, and go with its `Release`.
+- **A move** begins the session on the next node, takes over the locks, then sends again what M.36 allows. No other
+  request is sent until the locks are settled, so none passes a lock already lost.
+- **Pieces not yet committed** are kept by `RemotePieces` until the commit or `unstage`, within the write buffer's
+  bound. The next node answers `not_found` to a write naming one, and it is put again.
+
+**One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
+call gains them; a store node's own mount passes them and its adapter ignores them. The other way, a table on the client
+from object to file, would be a second record of the extents that can go stale.
+
+**Tests**, red first, each forced over the fake connection, with real `Session`s on two nodes: step 4's list below; a lock
+taken over is still held and its old lease ended does not drop it; one taken by another in between is lost and is told;
+a take in doubt is found, and a late write of the old node's under the old lease goes with it; a lease without its proof
+is refused; an unlock is sent while every other slot waits; a write is answered only once its engine has committed, and
+`fsync` only on that answer.
 
 ## Settings
 

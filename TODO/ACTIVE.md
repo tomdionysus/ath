@@ -67,7 +67,7 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
+     Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 4, accepted but for step 4's design (decisions 84 to 88), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
         `COMPLETED.md`). Step 3, the store node's service, is done:
         - Done: a client's lease is renewed only when it asks (`ath/lock/register_locks`; `COMPLETED.md`).
@@ -87,7 +87,9 @@ Next, in order:
           engine has committed it, and the client's `fsync` answers only on that answer.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
-        Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
+        Step 4's design is in the paper ("Step 4: the client's side"), with the coordinator for review: at a move the new
+        node puts each lock under a lease of its own, by one change to its register, and never runs the old lease.
+        `TakeLock`'s answer gives the lease with its proof; `TakeOver` is new; `PieceStore::get` gains the file and place.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
