@@ -156,6 +156,27 @@ TEST_F(LocksTest, AWaiterIsGrantedWhenTheLockIsGivenUp) {
   EXPECT_EQ(a.try_lock(1, Mode::read), Fault::conflict);
 }
 
+TEST_F(LocksTest, ALockGivenUpWhileTheWaiterLooksAtItsLeaseIsGrantedAtOnce) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  // The waiter has been refused, and has yet to read the holder's lease and wait.
+  world.io.restart();
+  while (b.registers.changes < 1 && world.io.poll_one() > 0) {
+  }
+  ASSERT_EQ(b.registers.changes, 1);
+  ASSERT_EQ(b.registers.lease_reads, 0);
+  LeaseId holding{};
+  holding[0] = 1;
+  holding[1] = 1;
+  Table given_up = world.cluster.table(file);
+  ASSERT_FALSE(given_up.held({holding, Kind::record, 1}).empty());
+  given_up.set({holding, Kind::record, 1}, 0, {});
+  world.cluster.put(file, given_up);
+  world.drain();
+  EXPECT_EQ(b.registers.lease_reads, 1);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
 TEST_F(LocksTest, AnInterruptedWaiterHoldsNothing) {
   ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
   const auto ticket = b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));

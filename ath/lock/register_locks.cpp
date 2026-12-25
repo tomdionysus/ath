@@ -72,6 +72,8 @@ struct RegisterLocks::Request {
   bool over = false;
   // The lease the change was made under.
   LeaseId under{};
+  // The file's notices when the change was asked for.
+  uint64_t notices = 0;
   // What a write lock given up raises the fence to.
   std::optional<HeadClock> raise;
   // Leases seen ended, whose locks go with the next change.
@@ -449,6 +451,7 @@ void RegisterLocks::run_take(const RequestPtr& request, Mine& mine) {
 
   const Owner owner = owner_of(request->holder);
   request->under = owner.lease;
+  request->notices = _files[request->place].notices;
   request->changing = true;
   // After an answer in doubt, a conflict is written too: that change, once made, puts the doubtful one
   // behind it.
@@ -508,7 +511,12 @@ void RegisterLocks::conflicted(const RequestPtr& request, const Table& table) {
   if (!conflict) return run(request);
   const LeaseId lease = conflict->owner.lease;
   const auto refused = [this, request] {
-    if (request->waits) return park(request);
+    if (request->waits) {
+      if (_files[request->place].notices == request->notices) return park(request);
+      // The table has changed since it refused this one, and that notice will not come again.
+      request->raise.reset();
+      return run(request);
+    }
     answer(request, Fault::conflict, "another holder has the lock");
     leave(request);
   };
@@ -642,6 +650,7 @@ void RegisterLocks::unpark(const RequestPtr& request) {
 void RegisterLocks::changed(const Place& place) {
   const auto found = _files.find(place);
   if (found == _files.end()) return;
+  ++found->second.notices;
   const std::set<RequestPtr> waiting = found->second.waiting;
   for (const RequestPtr& request : waiting) unpark(request);
 }

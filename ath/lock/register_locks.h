@@ -118,6 +118,8 @@ class RegisterLocks final : public Locks {
     std::map<Holder, Mine> holders;
     // Requests waiting on another holder, out of their queues; tried again when the table changes.
     std::set<RequestPtr> waiting;
+    // How many notices of a change to the table have come: a request waits only if none has since it asked.
+    uint64_t notices = 0;
   };
   // A call of stands() waiting for the lease.
   struct Standing;
