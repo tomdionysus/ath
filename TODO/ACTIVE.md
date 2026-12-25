@@ -33,6 +33,10 @@ listing or a readlink is answered: at most one at a time for an inode, never for
 harmless. It moves neither the ctime nor `attr_stamp`, and is in the client protocol too. The merge's later-atime rule
 gets its forced test there, since only a read changes an atime without a stamp. Then rmdir of a mount point (K.10's
 EBUSY, the mount's). Each: `docs/operations.md` first, then the tests, red before the code.
+Relatime's places, read 2026-12-25, nothing written yet: `meta::Metadata` (`ath/meta/ports.h`) and its implementations
+(`merged::Engine` by `on_inode`, `meta::Namespace`, `client::RemoteMetadata`, `fakes/meta_fakes.h`), the client's message
+and session, `fs::OpenFlags`, `fs::Filesystem`, `mount::Options`. `Engine::change` commits whenever the operation does not
+refuse, so look with `read` first and commit only when T.6 holds, deciding again inside the commit.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -99,8 +103,10 @@ Next, in order:
         read each holder for a booking that can outlive it, and cancel it at stop: not yet looked at.
      Law 2's shares (decision 104): Ath's own background work (`lock::Collector`, `lock::Walk`, `merged::UsageCounts`)
         and its loader work (write-back) have no reserved share, no share that rises with the backlog and no option for
-        either. To do: check each for a wait on a quiet node, then design the shares with Dannan's work classes, as
-        documented options that refuse zero. `idle_for` in 3c-2 may only speed work up, never be what lets it run.
+        either. The mechanism is Dannan 0.16.0's, item (g5): never-zero floors per class in its scheduler and worker
+        pool, an idle node gives all, a live setter, figures per class. Ath uses it and writes none of its own (LDC,
+        2026-12-25). To do now: check each of the four for a wait on a quiet node, record it here and tell LDC (start at
+        "quiet" in `ath/lock/collector.cpp`). At the 0.16.0 repin: the shares as documented options that refuse zero. `idle_for` in 3c-2 may only speed work up, never be what lets it run.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 4 are done (`TODO/COMPLETED.md`; decisions 90 to 95).
            Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed

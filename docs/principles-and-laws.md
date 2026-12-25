@@ -68,12 +68,13 @@ format is versioned from 1; a mismatch is refused.
   node's side of either (a metadata commit, a piece read or written for a client).
 - **A loader** is durable work that must finish but need not finish first: publishing written data, replication to
   the full replication set, flushing write-back, repair after a node loss.
-- **Speculative** work is everything nobody is waiting for: read-ahead, compaction of directory shards and extent
-  maps, collection of unreferenced pieces and of registers no one holds, the walk of the lock registers a node keeps,
-  counting usage against quotas, rebalancing, scrubbing. Read-ahead may be dropped. The rest is background work, and
-  it must happen: none of it is switched off or starved because the node is busy (law 2). A piece nothing names, a
-  lock register whose owner is gone, a count behind the head, a shard not compacted and a copy not scrubbed are all
-  owed progress (law 4).
+- **Background** work is everything owed that nobody is waiting for: compaction of directory shards and extent maps,
+  collection of unreferenced pieces and of registers no one holds, the walk of the lock registers a node keeps,
+  counting usage against quotas, rebalancing, scrubbing. It must happen: none of it is switched off or starved because
+  the node is busy (law 2). A piece nothing names, a lock register whose owner is gone, a count behind the head, a
+  shard not compacted and a copy not scrubbed are all owed progress (law 4).
+
+Read-ahead is not owed work: nothing is lost if it is not done. It is outside the background class, and has no share.
 
 Work has exactly one class, read from Dannan's work classes; no part of Ath keeps its own notion of which work is
 which. A request's class is the class of answering it; the work it starts has its own.
@@ -106,7 +107,7 @@ which. A request's class is the class of answering it; the work it starts has it
 The strict order is:
 
 ```text
-control > foreground >> loader > speculative
+control > foreground >> loader > background
 ```
 
 Capacity is work-conserving where safe, but a lower class may have only a bounded amount of non-pre-emptible work
