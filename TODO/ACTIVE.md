@@ -44,12 +44,15 @@ Next, in order:
         MemoryStore two nodes restarted could forget a lock or its fence. So the root serves locks across nodes only
         with Dagda's DurableStore (Dagda 0.9.0); until then a mount's locks stay local to it.
         The pinned Dannan and Dagda sources are on mars in `/home/tom/ath/ref`.
-     Collection of the registers, before 0.1.0: DESIGNED, draft 1, `TODO/2026-12-25-register-collection.md`, from
-     reading only. A table with no owner goes once every node's own head covers its fence, whether or not the file
-     lives. Dannan's conditional forget is confirmed as
-     needed and proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not forgotten.
-     First, Dagda's word on whether `held_by_all()`
-     can count a node whose own head is short of the clock. No code until Dagda answers. LLMS.yaml says locks are local today: change it when they are not.
+     FAULT, found 2026-12-25 by reading, told to Dagda and LDC: a node with several heads can read an older one
+     after a lock was granted (`Space::own_head`'s tie by hash), so M.16 does not hold there, nor do plain reads only
+     go forward. Dagda's to mend; Ath makes no stopgap. No lock is served across nodes before it.
+     Collection of the registers, before 0.1.0: DESIGNED, draft 2, `TODO/2026-12-25-register-collection.md`, from
+     reading only. A removed table's fence is first joined into a kept floor clock, which a request that finds no
+     table waits for. `held_by_all()` was dropped: Dagda says it does not promise what is needed. Dannan's
+     conditional forget is proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not
+     forgotten. Next: the stored form and the red tests, against the fakes.
+     LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
      settings, and refuses it until the locks' registers are served (Dagda's DurableStore). Name registers are
