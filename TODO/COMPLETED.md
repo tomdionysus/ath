@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## A directory something is mounted on is busy (K.10, R.10, 2026-12-25)
+
+On `feature/dagda-0.9`. Linux answers `EBUSY` for a mount point removed, renamed or renamed over, so the mount has no code for
+it. `FuseSessionTest.ADirectorySomethingIsMountedOnIsBusy` shows all three over the real `/dev/fuse`; with no code of ours to
+leave out, it was not seen red. On neptune with Dannan 0.15.0 and Dagda 31dd64440: 1083 of 1083, once, `check` clean. Not
+tried: macFUSE, and another machine removing the directory, which `docs/operations.md` says it may.
+
 ## A read moves the atime where a mount asks (T.6, M.19, decision 107, 2026-12-25)
 
 On `feature/dagda-0.9`. With `fs::Limits::relatime`, off by default, a read, a listing and a readlink are noted to the

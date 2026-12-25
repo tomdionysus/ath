@@ -16,6 +16,7 @@
 // - A stale mount of Ath's at the path is detached before mounting, when recovery is asked.
 // - C.4, K.3, X.6: an ACL lets a named user in and keeps the others out, chmod cuts it, and a default
 //   ACL is inherited in place of the umask.
+// - K.10, R.10: a directory something is mounted on is neither removed nor renamed, nor renamed over.
 // - P.1 to P.4: fcntl's record locks, open file description locks and flock keep out another node's
 //   and are kept out by them; F_GETLK reports the lock in the way; each goes at the close that ends it;
 //   a wait ends when the lock goes, or with EINTR at a signal.
@@ -248,6 +249,21 @@ TEST_F(FuseSessionTest, AnAclLetsInAndKeepsOutByName) {  // C.4, K.3, X.6
   EXPECT_EQ(as_user(in, opens(within)), 0);
   EXPECT_EQ(as_user(out, opens(within)), EACCES);
   EXPECT_EQ(::close(top), 0);
+}
+
+TEST_F(FuseSessionTest, ADirectorySomethingIsMountedOnIsBusy) {  // K.10, R.10
+  started(options());
+  const std::string dir = path / "d";
+  const std::string other = path / "e";
+  ASSERT_EQ(::mkdir(dir.c_str(), 0755), 0) << errno;
+  ASSERT_EQ(::mkdir(other.c_str(), 0755), 0) << errno;
+  ASSERT_EQ(::mount("tmpfs", dir.c_str(), "tmpfs", 0, "size=1m"), 0) << errno;
+  EXPECT_EQ(::rmdir(dir.c_str()) == 0 ? 0 : errno, EBUSY);
+  EXPECT_EQ(::rename(dir.c_str(), (path / "moved").c_str()) == 0 ? 0 : errno, EBUSY);
+  EXPECT_EQ(::rename(other.c_str(), dir.c_str()) == 0 ? 0 : errno, EBUSY);
+  EXPECT_EQ(::umount2(dir.c_str(), 0), 0) << errno;
+  EXPECT_EQ(::rmdir(dir.c_str()), 0) << errno;
+  EXPECT_EQ(::rmdir(other.c_str()), 0) << errno;
 }
 
 TEST_F(FuseSessionTest, StopUnmountsAndIsIdempotent) {

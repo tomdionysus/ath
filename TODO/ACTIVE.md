@@ -33,16 +33,9 @@ A walk begun when the collector is full (decision 106) is done, `TODO/COMPLETED.
 
 Relatime (T.6, M.19, decision 107) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody: rmdir of a mount point (K.10's EBUSY, the mount's), below.
-LDC was told on 2026-12-25 that write-back by age and the collector's walk are done.
-LDC confirmed on 2026-12-25: relatime, then rmdir of a mount point; E's steps 1 and 2 were already done (item 1b).
+Rmdir of a mount point (K.10, R.10) needs no code: Linux refuses it itself. Tested, `TODO/COMPLETED.md`.
 
-Rmdir of a mount point, to settle before any code: Linux's own rmdir, unlink and rename answer EBUSY for a name something
-is mounted on in the caller's namespace before they call the filesystem (from knowledge of the kernel, not yet tried). If so
-the mount has nothing to add on its own node, and the work is a test in `adapters_fuse_session_test` over the real
-`/dev/fuse` (a directory with something mounted on it, removed: EBUSY, and the directory still there), which cannot be seen
-red, and is recorded so. What is left to state in `docs/operations.md` is another node: it does not know of this node's
-mounts, so its rmdir succeeds, as on NFS and CephFS. macFUSE is to be checked with the other macFUSE gaps.
+Baseline on `feature/dagda-0.9`: 1083 of 1083 on neptune, `check` clean. LDC has been told of all but the last of these.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -369,8 +362,7 @@ Notes:
 | One domain per node (`domain_v1`), so a domain per filesystem (decision 7) waits; until then Ath registers no provider and Dagda frees nothing Ath writes (a leak, never a loss) | Dagda | its catalogue and item 8 |
 | A cluster of one never answers a read not_found (a lone node asks no peer, so an absent object ends try_later, which `ObjectPieceStore` maps to unavailable); a defect, Dagda confirms: not_found when the agreed roster holds only this node, never when peers are down, unreachable or undiscovered, a restart included. Until then unavailable means try again, never gone | Dagda | the first patch after 0.8.3 (with DurableStore's release, or alone); Ath's test proves not_found on two nodes and adds the one-node case at that repin |
 | Metadata write rate. Dannan serves one agreement request at a time per space: the next request is taken only once the store says the last keep is durable. So a space does about one keep per sync of the state device, and its operations share no disk sync. Separate spaces have separate queues, but DurableStore keeps one log per space, so they share no sync either. This comes from the code; it is not measured. It bounds the agreed (POSIX) engine, and the space per filesystem (decision 7) keeps filesystems from holding each other up | Dagda, Dannan | Dagda measures keeps a second over one space and over eight once DurableStore passes its tests, and sends the figures. Dannan may propose running different slots at once in 0.16.0, which is the maintainer's decision; one slot would still do one keep at a time |
-| macFUSE's low-level API gaps per operation | Ath | step 3d |
-| The namespace rules not yet in `meta::Namespace`: rmdir of a mount point (K.10's EBUSY, the mount's) | Ath | 3c and 3d |
+| macFUSE's low-level API gaps per operation, and whether macOS refuses to remove or rename a mount point (K.10, R.10) | Ath | step 3d |
 | Range erase in tree update and the delta (decision 41), which makes a huge truncate one change rather than one per entry; the 128 MiB delta send fault withdrawn by Dagda (a large delta goes as the full record) | Dagda | asked 2026-12-10; head-tree limits answered the same day (no key or depth cap, key 8,192 bytes, keep values to a few KiB, scan O(log n + k)); the head clock's author fix ships after DurableStore |
 | Shard split size and spread; inline bound, maximum piece size, compaction threshold; session period and margin; the errno at a deadline and on a minority side | Ath | measurement |
 

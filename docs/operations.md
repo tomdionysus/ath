@@ -103,7 +103,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | K.7 | link | A directory gives `EPERM`. The link count rises by one, and past `LINK_MAX` gives `EMLINK`. The file's ctime is set. |
 | K.8 | unlink | A directory gives `EISDIR`. In a sticky directory only the file's owner, the directory's owner or a privileged caller may remove it (`EPERM`). The link count falls by one and the file's ctime is set. |
 | K.9 | unlink, rename | A file whose last name goes while it is open keeps working, reads, writes and attributes included, through every open file description, and its space is freed when the last of them closes, or when the session holding it ends. |
-| K.10 | rmdir | A directory with entries gives `ENOTEMPTY`; the root gives `EBUSY`. The parent's link count falls by one. |
+| K.10 | rmdir | A directory with entries gives `ENOTEMPTY`; the root gives `EBUSY`, and so does a directory something is mounted on, on the machine where it is mounted. Another machine does not know of that mount, and may remove the directory. The parent's link count falls by one. |
 
 ### Rename
 
@@ -118,6 +118,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | R.7 | `RENAME_EXCHANGE`: both names must exist (`ENOENT`) and are swapped atomically. |
 | R.8 | `RENAME_WHITEOUT` gives `EINVAL`. |
 | R.9 | The sticky-directory rule of K.8 applies to the name moved and to any name replaced. |
+| R.10 | A name something is mounted on, whether moved or replaced, gives `EBUSY`, on the machine where it is mounted, as K.10. |
 
 ### Open files and data
 
