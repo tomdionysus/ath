@@ -14,6 +14,7 @@
 add_library(ath STATIC
   adapters/agreed_lock_registers.cpp
   adapters/agreed_prefix_claim.cpp
+  adapters/client_door.cpp
   adapters/client_tls.cpp
   adapters/engine_capabilities.cpp
   adapters/head_fence.cpp

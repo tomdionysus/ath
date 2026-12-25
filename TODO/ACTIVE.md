@@ -76,7 +76,7 @@ Next, in order:
         `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
         `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
         More since, not in that list: `client/remote_session` (all through its `later`), `client/remote_locks`,
-        `client/open_sessions` and `adapters/stream_connection`.
+        `client/open_sessions`, `adapters/stream_connection` and `adapters/client_door`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
         (`COMPLETED.md`). **Step 4, the client's side, is built**, over fakes, under "Step 4" in the paper. Built in
@@ -112,15 +112,12 @@ Next, in order:
            (5b) BUILT, 884 of 884 (`TODO/COMPLETED.md`; decisions 97, 98). The root is to wire `client/open_sessions.h`:
              open an entry for each session it admits, close it when the client goes, say when the head has moved, and
              stop it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
-           (5c) IN PROGRESS: the connection over Dannan's listener and connector, designed (decision 99; the paper's "The
-             connection"). Order: `client/frames` with `client/hello`; `adapters/message_stream`;
-             `adapters/stream_connection`; `adapters/client_door`. A commit each, tests red first.
-             Built: `client/frames`, `client/hello`, `adapters/message_stream`, `adapters/client_tls`,
-             `adapters/stream_connection` (`TODO/COMPLETED.md`; it books its deadline by `Schedule`: for the Dannan
-             0.16.0 repin). NEXT: `adapters/client_door`, on `tls_for_clients`. For the door: the stream's idle bound is to be
-             set, since a client that goes while nothing is read from it is not seen to go otherwise; a hello's `Hold`
-             with the window added to it keeps the next message unread until the client is admitted.
-           (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
+           (5c) BUILT, 929 of 929 (`TODO/COMPLETED.md`; decision 99; the paper's "The connection"): `client/frames`,
+             `client/hello`, `adapters/message_stream`, `adapters/client_tls`, `adapters/stream_connection`,
+             `adapters/client_door`. The root is to give `ClientDoor` the listener's streams and its volumes, and to call
+             `Client::serve` or `turn_away` for each client let in; one it forgets is told unavailable at the deadline.
+             The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
+           (5d) NEXT: quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where

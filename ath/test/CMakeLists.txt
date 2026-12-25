@@ -8,6 +8,7 @@
 add_executable(ath_tests
   adapters_agreed_lock_registers_test.cpp
   adapters_agreed_prefix_claim_test.cpp
+  adapters_client_door_test.cpp
   adapters_client_tls_test.cpp
   adapters_message_stream_test.cpp
   adapters_object_piece_store_test.cpp

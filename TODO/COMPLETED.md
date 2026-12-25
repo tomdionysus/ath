@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the store node's side of the connection (the end of mount-only step 5c, decision 99)
+
+`adapters::ClientDoor` takes each stream of the listener, reads its hello, has the capability admitted and hands the client
+on; the welcome is sent when the root serves it, and one deadline is on all that comes before. A client whose capability is
+refused is told so; one this node cannot judge or does not serve is told unavailable. Nothing calls it yet. Twelve tests
+over real TLS in memory. A first stub let the streams go and one test crashed, which stopped the run at seven; that test
+got an `ASSERT` and the stub kept its streams: twelve red, none by a crash, then twelve green. The suite once, 929 of 929,
+on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a.
+Without a test of its own: that a request already read behind one that is no request is not served.
+
 ## 2026-12-25: the client's side of the connection (mount-only step 5c, third part, decision 99)
 
 `adapters::StreamConnection` is `client::Connection` over Dannan's connector: the hello and its answer inside `connect`'s
