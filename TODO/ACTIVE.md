@@ -75,6 +75,7 @@ Next, in order:
         LDC's candidates, found by pattern and to be confirmed: `adapters/head_fence`, `lock/register_locks`,
         `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
         `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
+        One more since, not in that list: `client/remote_session`, whose bookings all go through its `later`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
         (`COMPLETED.md`). **In progress: step 4, the client's side**, over fakes, under "Step 4" in the paper. Built in
@@ -83,7 +84,8 @@ Next, in order:
         b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
-        e. next: the three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
+        e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
+           three ports"; next its open points, then headers, stubs and the red run. The three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
            engine has committed it, and the client's `fsync` answers only on that answer. A lock granted after its
            caller was told `timed_out` or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for

@@ -265,6 +265,25 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
   `TakeOver` was made but not answered, followed by a move to a third node, loses that lock: the client cannot prove the
   lease it never heard of. The holder is told.
 
+**The three ports** (step 4e; from reading the ports, `Session` and `message.h`, nothing built or run):
+
+- **The session's number.** `hold`, `release`, `end_session`, `append`, `stage` and `unstage` are given a `SessionId`. No
+  message has one: the store node uses its own for the connection's session, so the ports drop it.
+- **`stage` sends nothing.** The node stages a piece as it answers its `Put`, so `stage` is answered from what
+  `RemotePieces` put. `unstage` sends `Unstage`, and the bytes kept are let go.
+- **`put` answers an object id**, and the `Put`'s answer is a whole `PieceRef`, the node's own hash with it. A name that is
+  not the hash of the bytes sent is a failure.
+- **A `Write` or an `Append` answered `not_found`** was refused before the engine was asked: its piece is not staged there.
+  `RemoteMetadata` has `RemotePieces` put it again, then repeats the change, a write with the `first_sent` it was answered with.
+- **Proofs are shared.** `Extents` and `Get` both name the file, and one is `RemoteMetadata`'s and the other
+  `RemotePieces`'s, so what keeps the proofs is given to all three ports.
+- **`TestLock`** answers a `Blocking`, a process and a range, and `Locks::test` a `Table::Conflict`.
+
+Open, to be settled from the code before the headers: how long a proof is kept between the answer that gave it and the
+`hold` that follows, and for an inode looked up and never held; whether the object id a second `Put` answers can differ
+from the first, which the repeated write must then name; whether `end_session` sends `End` or leaves it to
+`RemoteSession::stop`; and how a late grant is passed up from `RemoteSession`.
+
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
 a piece the file does not have at that place (`OnlyTheBytesAFileHasAreReadOfAPiece`). The other way, a table on the client
