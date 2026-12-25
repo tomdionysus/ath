@@ -473,7 +473,7 @@ refused, never accepted and ignored.
 | 5a | The record, its codec and its merge | Malformed and oversized records refused; revoked against unchanged is revoked, both ways round; removed against revoked is removed; one the other side has not heard of stands; two differing give one result in either order |
 | 5b | Issue, check, revoke, and ending open sessions | Each altered field refused; another volume's refused; another certificate's refused; none, expired and revoked refused; any user refused without the setting; no expiry refused; a session ends at the head that brings its revocation, its endless lock wait with it |
 | 5c | The connection over Dannan's listener and connector | No certificate refused before a request is read; a server not pinned refused; a non-post-quantum handshake refused; an oversized frame ends the connection; a lost connection answers what was sent and calls `lost` once |
-| 5d | Quota | With its design |
+| 5d | Quota | "Quota", below |
 
 ## The connection (5c's design, 2026-12-25; from reading Dannan's `listen` and `RemoteSession`, nothing run)
 
@@ -552,3 +552,65 @@ Taken by the coordinator (2026-12-24): a client rather than a member, and the li
    does not change.
 2. Inodes are named by authenticated handles (decision 87).
 3. A range fixed in place keeps the stamp of the change that laid its bytes (decision 88).
+
+## Quota (5d's design, 2026-12-25; from reading `merged/`, `client/session` and Dagda's `heads`, nothing run)
+
+**What it is.** A capability may carry a quota, in bytes, in files or both, on the subtree under its root. Every client of
+that subtree counts towards it, and so does what a store node's own mount puts there; it binds only the holder of the
+capability. Two capabilities on one root may carry different ones.
+
+**What is counted.** Each file with a name in the subtree, once however many names it has there: its stored bytes, as
+`st_blocks` and `statfs` give them, and its extended attributes, names and values, since M.27 sets those no other bound.
+Directories count as files. The usage is so a function of the head alone, and any two nodes with one head have one figure.
+
+**Where it is counted: in each store node's memory, never in the tree.** `merged::Usage` walks a subtree once, when the
+first session with a quota on it opens, and then follows each move of the head by the difference of the two trees, as Dagda's
+`ReferenceCensus` does. The two others looked at:
+
+| | Cost where there is no quota | Trouble |
+| --- | --- | --- |
+| Recursive counts in every directory's record | each write rewrites a record for every directory above it | the same on every volume |
+| A count stored at the quota's root | none | the merge must keep it exact; a quota given to an old tree, or a directory moved across its edge, is a walk inside a commit |
+| In memory, followed by difference | none | a walk after each start of the store node |
+
+**Following.** A changed file is placed by climbing from its directory, the climbs of one difference remembered for it. A
+directory that crossed the edge has its subtree walked, in the tree that has it inside. A file with several names keeps a
+count of those inside: its record names only its first. That map is memory in proportion to such files, and only in
+subtrees with a quota. A difference that cannot be read, or that does not fit the count, is a new walk. All of it runs on
+the work executor, one at a time; moves of the head that come meanwhile are followed as one.
+
+**Refusing.** In `Session`, before the engine is asked, with `EDQUOT` (`Error::quota`):
+
+- A make past the quota in files.
+- A `Write`, an `Append` or a `setxattr` that would take the usage past the quota in bytes. The growth is first taken as
+  the whole length; only where that does not fit are the extents under a write read, or the attribute's old value, and what
+  they free taken off, so writing over what is there works at the quota and past it.
+- Never what frees or adds nothing: unlink, punch, truncate, rename, a link.
+- A `Put` is refused only when the usage is at the quota or past it: its piece may be for a write over old data, so
+  that alone is not refused where an overwrite may follow. What is staged is bounded by the session's window, not here.
+
+What has been let through and is not yet in the count is held beside it, for all the sessions of that root on the node, and
+let go once the count is at a head that has the change, or the change has failed. One that timed out may yet land, so it is
+held until the count has next followed.
+
+**While it is first counted, writes go on.** Refusing or holding them would stop every client of a large subtree at each
+start of a store node. The overrun is what is written meanwhile, and `EDQUOT` follows until it is under: M.17's rule for a
+merge, and no worse than CephFS, whose clients learn of a full quota late. `statfs` waits for the count, to its deadline.
+A count that cannot be made is tried again after a wait that doubles, and logged at WARN.
+
+**Between store nodes** each counts its own head, so two may each let through the last of a quota. The overrun is what
+both took before their heads met. The allowances of design 4.3 are for the agreed engine, which has one order to take
+them in.
+
+**Known gaps, to be said in the docs.** A piece of which one byte is still used counts as one byte, as in `st_blocks`,
+though the store keeps it whole. A file unlinked while open, and a conflict's alternative kept aside, are not counted.
+
+**To settle before the count is written.** How long Dagda keeps the nodes of a head that is no longer current: a long first
+walk must end on the tree it began on, or go on from where it was on the next one. To be read in its collector and history,
+and asked of its session if it does not say.
+
+| Piece | What it is | Forced tests |
+| --- | --- | --- |
+| 5d-1 | The quota in the record, its proof and `client::Capability`; refused at issue only when 0 | A record altered in either field refused; a merge keeps it; both forms round trip; a truncated one refused |
+| 5d-2 | `merged::Usage` | After each kind of change, and after a merge, the followed count is the walked one: make, write, punch, unlink, a second name inside and outside, the first name removed while others stand, a directory moved in, out and within, attributes; an unreadable difference walks again |
+| 5d-3 | `Session` refuses, and `statfs` gives the quota | Each refusal above and each thing never refused; an overwrite at the quota; two sessions of one root share what is not yet counted; a timed-out write is held until the count has followed; writes go on while it first counts |

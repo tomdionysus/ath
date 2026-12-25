@@ -117,7 +117,10 @@ Next, in order:
              `adapters/client_door`. The root is to give `ClientDoor` the listener's streams and its volumes, and to call
              `Client::serve` or `turn_away` for each client let in; one it forgets is told unavailable at the deadline.
              The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
-           (5d) NEXT: quota, which needs a design of its own: nothing counts a subtree's usage.
+           (5d) quota: DESIGNED (decision 100; the paper's "Quota"), no code yet. NEXT, in order: 5d-1, the quota in the
+             capability's record, its proof and `client::Capability`; then read in Dagda how long a superseded head's nodes
+             are kept, which bounds the first walk; 5d-2, `merged::Usage`; 5d-3, `Session`'s refusals and `statfs`. The
+             root is to tell `Usage` that the head has moved and to stop it before the space.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where
@@ -1007,3 +1010,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     64 MiB piece on a slow link holds back `Renew`'s answer past the 8 s a client takes for a loss, and it would drop a good
     connection for ever. Two lanes, one long message at a time, need no stream numbers and one buffer. The store node stops
     reading while it holds 128 MiB for a client, rather than closing it as `Stream::send` would. The hello names the volume.
+100. **A quota is counted in each store node's memory, and stored nowhere (Ath, 2026-12-25).** Recursive counts in the
+    directories would make every write on every volume rewrite a record for each directory above it; a count stored at the
+    quota's root would have to be kept exact by the merge. In memory it is walked once and then followed by the trees'
+    difference, and costs nothing where there is no quota. The price: while a store node first counts, and between store
+    nodes whose heads have not met, writes may pass the quota, and then get `EDQUOT` until under it, as M.17 has it.
