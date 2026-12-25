@@ -69,6 +69,8 @@ inline constexpr uint32_t slots_max = 65536;
 // extents of one range (meta::extents_range_max) may each be a byte.
 inline constexpr size_t request_max = piece_max + (size_t{4} << 20);
 inline constexpr size_t response_max = size_t{160} << 20;
+// The most ranges a holder is answered with: as many as such an answer has room for.
+inline constexpr size_t ranges_max = size_t{8} << 20;
 
 // A session's name, drawn at random by the client. Whoever has it may go on with the session, under
 // the same certificate, so it is never logged.
@@ -216,7 +218,16 @@ struct Punch {
   meta::Caller caller;
 };
 
-// Locks: lock::Locks's operations, asked of the one the store node runs for the session.
+// The lease a holder's locks are under on the store node that granted them, and its proof that they
+// are this session's and that holder's (ath/client/handles.h).
+struct ProvenLease {
+  lock::LeaseId lease{};
+  Proof proof{};
+  bool operator==(const ProvenLease&) const = default;
+};
+
+// Locks: lock::Locks's operations, asked of the one the store node runs for the session. TakeLock's
+// answer is the lease the lock is under.
 enum class Waits : uint8_t { no, until_deadline, for_ever };
 struct TakeLock {
   lock::Want want;
@@ -250,10 +261,18 @@ struct LockStands {
   meta::InodeRef file;
   lock::Holder holder;
 };
+// Sent after Begin on another store node: what `holder`, of process `pid`, holds at `place` is to go on
+// there, under the lease that node runs for the session. Only while the lease named still stands.
+struct TakeOver {
+  lock::Place place;
+  lock::Holder holder;
+  uint32_t pid = 0;
+  ProvenLease under;
+};
 
 using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Readlink, Make, Link, Unlink, Rmdir, Rename, Setattr, Getxattr, Listxattr, Setxattr,
                                Removexattr, Hold, Release, Statfs, Extents, Get, Put, Unstage, Write, Append, Punch, TakeLock, InterruptLock, Unlock,
-                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands>;
+                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver>;
 // The inodes `operation` names, in the order declared.
 std::vector<meta::InodeRef> inodes_of(const Operation& operation);
 
@@ -281,9 +300,14 @@ struct Blocking {
 struct Tested {
   std::optional<Blocking> blocking;
 };
+// TakeOver's answer: the lease the holder's locks are under now, and all it was found to hold.
+struct TakenOver {
+  ProvenLease under;
+  lock::Ranges ranges;
+};
 
 using Result = std::variant<Nothing, meta::Attr, meta::DirPage, std::string, data::Bytes, std::vector<std::string>, meta::StatFs, data::ExtentRange,
-                            meta::Appended, data::PieceRef, Tested>;
+                            meta::Appended, data::PieceRef, Tested, ProvenLease, TakenOver>;
 // The inodes whose attributes `result` gives, in order.
 std::vector<meta::InodeRef> inodes_of(const Result& result);
 

@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## The messages that move a lock (mount-only machine, step 4a, 2026-12-25)
+
+`TakeOver` and its answer, and the lease and its proof (`ProvenLease`) that `TakeLock` is to answer with. The proof is
+the volume's code over a label of its own, the capability, the session, the holder and the lease, so another session's,
+another holder's, an inode's and none at all are refused. An answer's ranges are at least one, in order and apart. The
+messages are seeds of the fuzz target. Nothing serves them yet: the session refuses `TakeOver` until step 4b.
+
+Red first: 12 tests failed on stubs, then 44 of 44. The suite once: 717 of 717 (709 before), on Dannan 0.15.0 and
+Dagda 31dd64440. The fuzz target ran on its seeds only.
+
 ## The client's rules (mount-only machine, step 1, 2026-12-25)
 
 `docs/operations.md`, "A client", M.30 to M.40: what a client is promised, and the prices, each stated plainly (an

@@ -38,6 +38,11 @@ class Handles {
   // an inode with no generation, which would name whatever file has the number.
   bool proven(const CapabilityId& capability, const Request& request) const;
 
+  // The same for the lease `holder`'s locks are under, given to one session: a client that could name
+  // any lease could take another's locks. A proof of a lease is never one of an inode.
+  ProvenLease prove(const CapabilityId& capability, const SessionToken& session, const lock::Holder& holder, const lock::LeaseId& lease) const;
+  bool proven(const CapabilityId& capability, const SessionToken& session, const lock::Holder& holder, const ProvenLease& under) const;
+
  private:
   const dannan::crypto::Mac& _mac;
   const dannan::crypto::Secret _key;

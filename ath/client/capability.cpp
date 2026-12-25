@@ -55,6 +55,8 @@ struct NeedsWrite {
   bool operator()(const RecordFlush&) const { return false; }
   bool operator()(const ConfirmChange&) const { return false; }
   bool operator()(const LockStands&) const { return false; }
+  // What it finds was granted under this capability, by TakeLock's rule; only a writer locks a name.
+  bool operator()(const TakeOver& over) const { return !over.place.name.empty(); }
 };
 
 // Who asks, or null for an operation that does not say.

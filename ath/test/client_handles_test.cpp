@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -106,8 +107,19 @@ std::vector<Named> every_operation() {
           {TestLock{want}, {a}},
           {RecordFlush{a}, {a}},
           {ConfirmChange{lock::Place(a), holder}, {a}},
-          {LockStands{a, holder}, {a}}};
+          {LockStands{a, holder}, {a}},
+          {TakeOver{lock::Place(a), holder, 7, {}}, {a}}};
 }
+
+template <size_t Size>
+std::array<uint8_t, Size> filled(uint8_t with) {
+  std::array<uint8_t, Size> out;
+  out.fill(with);
+  return out;
+}
+SessionToken session(uint8_t of) { return filled<std::tuple_size_v<SessionToken>>(of); }
+lock::LeaseId lease(uint8_t of) { return filled<std::tuple_size_v<lock::LeaseId>>(of); }
+constexpr lock::Holder flock_1{lock::Kind::flock, 1};
 
 TEST_F(HandlesTest, EveryInodeAnOperationNamesIsKnown) {
   std::set<size_t> seen;
@@ -124,6 +136,8 @@ TEST_F(HandlesTest, EveryInodeAnAnswerGivesIsKnown) {
   EXPECT_EQ(inodes_of(Result{meta::Appended{attr_of(a), {1}}}), std::vector{a});
   EXPECT_TRUE(inodes_of(Result{Nothing{}}).empty());
   EXPECT_TRUE(inodes_of(Result{data::ExtentRange{}}).empty());
+  EXPECT_TRUE(inodes_of(Result{ProvenLease{}}).empty());
+  EXPECT_TRUE(inodes_of(Result{TakenOver{}}).empty());
 }
 
 TEST_F(HandlesTest, AnOperationIsTakenWithTheProofsOfItsInodesAndRefusedWithout) {
@@ -190,6 +204,45 @@ TEST_F(HandlesTest, EveryEntryOfADirectoryIsGivenWithItsProof) {
   answer.result = meta::DirPage{{{"x", attr_of(b), 1}, {"y", attr_of(a), 2}}, true};
   _handles.prove(capability(1), answer);
   EXPECT_EQ(answer.proofs, (std::vector{given(_handles, capability(1), b), given(_handles, capability(1), a)}));
+}
+
+TEST_F(HandlesTest, ALeaseIsProvenToItsOwnSessionAndHolderAndToNoOther) {
+  const ProvenLease under = _handles.prove(capability(1), session(2), flock_1, lease(3));
+  EXPECT_EQ(under.lease, lease(3));
+  EXPECT_TRUE(_handles.proven(capability(1), session(2), flock_1, under));
+  EXPECT_FALSE(_handles.proven(capability(4), session(2), flock_1, under));
+  EXPECT_FALSE(_handles.proven(capability(1), session(4), flock_1, under));
+  EXPECT_FALSE(_handles.proven(capability(1), session(2), {lock::Kind::flock, 2}, under));
+  EXPECT_FALSE(_handles.proven(capability(1), session(2), {lock::Kind::record, 1}, under));
+  EXPECT_FALSE(_handles.proven(capability(1), session(2), flock_1, {lease(4), under.proof}));
+  // Which of them is which is part of what is proven.
+  EXPECT_FALSE(_handles.proven(capability(2), session(1), flock_1, under));
+  EXPECT_FALSE(_handles.proven(capability(1), session(3), flock_1, {lease(2), under.proof}));
+}
+
+TEST_F(HandlesTest, ALeaseWithNoProofOrAChangedOneIsRefused) {
+  const ProvenLease under = _handles.prove(capability(1), session(2), flock_1, lease(3));
+  EXPECT_FALSE(_handles.proven(capability(1), session(2), flock_1, {under.lease, {}}));
+  for (const size_t at : {size_t{0}, under.proof.size() / 2, under.proof.size() - 1}) {
+    ProvenLease changed = under;
+    changed.proof[at] ^= 1;
+    EXPECT_FALSE(_handles.proven(capability(1), session(2), flock_1, changed)) << at;
+  }
+}
+
+TEST_F(HandlesTest, AStoreNodeTakesALeaseAnotherOfItsClusterProvedAndNoOther) {
+  const ProvenLease under = _handles.prove(capability(1), session(2), flock_1, lease(3));
+  EXPECT_TRUE(Handles(_mac, key(1)).proven(capability(1), session(2), flock_1, under));
+  EXPECT_FALSE(Handles(_mac, key(2)).proven(capability(1), session(2), flock_1, under));
+}
+
+TEST_F(HandlesTest, AProofOfAnInodeIsNoneOfALeaseNorTheOtherWay) {
+  // The inode's fields are the bytes of the session's name, or of the lease.
+  const InodeRef like{0x0202020202020202, 0x0202020202020202};
+  const Proof of_inode = given(_handles, capability(1), like);
+  EXPECT_FALSE(_handles.proven(capability(1), session(2), flock_1, {lease(2), of_inode}));
+  const ProvenLease under = _handles.prove(capability(1), session(2), flock_1, lease(2));
+  EXPECT_FALSE(_handles.proven(capability(1), asking(Getattr{like}, {under.proof})));
 }
 
 TEST_F(HandlesTest, ACodeOfAnotherSizeAndAnEmptyKeyAreRefused) {

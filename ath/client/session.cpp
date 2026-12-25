@@ -103,6 +103,8 @@ struct Session::Run {
   void operator()(const Punch& o) const { metadata().punch(o.ino, o.offset, o.length, o.caller, within, to._strand, relay<meta::Attr>()); }
 
   void operator()(const TakeLock& o) const { to.take_lock(asked, o, within); }
+  // Refused until the locks can take one over: a client told so has lost the lock.
+  void operator()(const TakeOver&) const { to.fail(asked, Fault::refused); }
   void operator()(const InterruptLock& o) const {
     to.interrupt(o.request);
     to.succeed(asked, Nothing{});

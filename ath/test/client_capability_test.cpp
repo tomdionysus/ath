@@ -62,7 +62,8 @@ std::vector<Operation> changes() {
           Append{3, 1, {}, {}, 0, 1, {}},
           Punch{3, 0, 1, {}},
           TakeLock{want(meta::InodeRef{3}, lock::Kind::record, lock::Mode::write)},
-          TakeLock{want({2, "a"}, lock::Kind::flock, lock::Mode::write)}};
+          TakeLock{want({2, "a"}, lock::Kind::flock, lock::Mode::write)},
+          TakeOver{{2, "a"}, {lock::Kind::flock, 1}, 0, {}}};
 }
 
 // Every other operation.
@@ -92,7 +93,8 @@ std::vector<Operation> the_rest() {
           TestLock{want(meta::InodeRef{3}, lock::Kind::record, lock::Mode::write)},
           RecordFlush{3},
           ConfirmChange{meta::InodeRef{3}, holder},
-          LockStands{3, holder}};
+          LockStands{3, holder},
+          TakeOver{meta::InodeRef{3}, holder, 0, {}}};
 }
 
 TEST(CapabilityTest, AWholeCapabilityAllowsEveryOperation) {

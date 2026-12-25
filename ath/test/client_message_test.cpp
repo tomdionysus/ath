@@ -31,6 +31,12 @@ HeadClock clock_of(uint8_t author, uint64_t sequence) {
 meta::Caller caller() { return {1000, 1001, {4, 27}}; }
 data::PieceRef piece() { return {Bytes(data::piece_name_size, 7), Bytes(33, 8), 4096}; }
 lock::Want want() { return {lock::Place({12, 13}, "name"), {lock::Kind::flock, 14}, 15, {16, 17, lock::Mode::write}}; }
+ProvenLease under() {
+  ProvenLease out;
+  out.lease.fill(21);
+  out.proof.fill(22);
+  return out;
+}
 meta::Attr attr() { return {2, 3, meta::Type::directory, 0750, 4, 5, 6, 7, 8, 9, -10, 11, 12}; }
 
 // As many proofs, each unlike the others.
@@ -253,6 +259,11 @@ TEST(ClientMessage, LockRequestsArriveWhole) {
   const auto stands = sent(LockStands{{26, 27}, want().holder});
   EXPECT_EQ(stands.file, (meta::InodeRef{26, 27}));
   EXPECT_EQ(stands.holder, want().holder);
+  const auto over = sent(TakeOver{want().place, want().holder, 28, under()});
+  EXPECT_EQ(over.place, want().place);
+  EXPECT_EQ(over.holder, want().holder);
+  EXPECT_EQ(over.pid, 28u);
+  EXPECT_EQ(over.under, under());
 }
 
 TEST(ClientMessage, AnswersArriveWhole) {
@@ -280,6 +291,68 @@ TEST(ClientMessage, AnswersArriveWhole) {
   EXPECT_EQ(answered(Tested{}).blocking, std::nullopt);
   const Blocking blocking{70, {1, 2, lock::Mode::write}};
   EXPECT_EQ(answered(Tested{blocking}).blocking, blocking);
+  EXPECT_EQ(answered(under()), under());
+  const lock::Ranges ranges{{0, 9, lock::Mode::read}, {10, 19, lock::Mode::write}, {30, lock::last_byte, lock::Mode::write}};
+  const auto over = answered(TakenOver{under(), ranges});
+  EXPECT_EQ(over.under, under());
+  EXPECT_EQ(over.ranges, ranges);
+}
+
+TEST(ClientMessage, WhatAHolderIsFoundToHoldIsSomethingInOrderAndApart) {
+  using enum lock::Mode;
+  const auto takes = [](lock::Ranges ranges) {
+    return decode_response(encoded(Response{1, Fault::none, meta::Error::none, {}, TakenOver{under(), std::move(ranges)}})).has_value();
+  };
+  EXPECT_TRUE(takes({{0, 9, write}, {11, 19, write}}));
+  EXPECT_TRUE(takes({{0, 9, write}, {10, 19, read}}));
+  EXPECT_FALSE(takes({}));
+  EXPECT_FALSE(takes({{0, 9, write}, {10, 19, write}}));
+  EXPECT_FALSE(takes({{0, 9, write}, {9, 19, read}}));
+  EXPECT_FALSE(takes({{11, 19, write}, {0, 9, write}}));
+  EXPECT_FALSE(takes({{9, 0, write}}));
+  EXPECT_FALSE(takes({{0, lock::last_byte + 1, write}}));
+  EXPECT_FALSE(takes({{0, 9, lock::Mode{3}}}));
+}
+
+TEST(ClientMessage, AnAnswerHasRoomForTheMostRangesTaken) {
+  const Bytes answer = encoded(Response{1, Fault::none, meta::Error::none, {}, TakenOver{under(), {{0, 9, lock::Mode::read}}}});
+  ASSERT_TRUE(decode_response(answer));
+  const lock::Range range;
+  EXPECT_LE(answer.size() + ranges_max * (sizeof(range.first) + sizeof(range.last) + sizeof(range.mode)), response_max);
+}
+
+TEST(ClientMessage, ACutTakeOverOrOneWithMoreAfterItIsRefused) {
+  const Bytes request = encoded(Request{1, 0, 2, TakeOver{want().place, want().holder, 28, under()}});
+  const Bytes response = encoded(Response{1, Fault::none, meta::Error::none, {}, TakenOver{under(), {{0, 9, lock::Mode::read}}}});
+  ASSERT_TRUE(decode_request(request));
+  ASSERT_TRUE(decode_response(response));
+  // The place, the holder, the process, the lease and its proof are all there to be cut.
+  EXPECT_GT(request.size(), 2 * sizeof(Proof) + sizeof(lock::LeaseId));
+  EXPECT_GT(response.size(), sizeof(Proof) + sizeof(lock::LeaseId));
+  for (size_t length = 0; length < request.size(); ++length) EXPECT_FALSE(decode_request(std::span(request).first(length))) << length;
+  for (size_t length = 0; length < response.size(); ++length) EXPECT_FALSE(decode_response(std::span(response).first(length))) << length;
+  Bytes longer = request;
+  longer.push_back(0);
+  EXPECT_FALSE(decode_request(longer));
+  longer = response;
+  longer.push_back(0);
+  EXPECT_FALSE(decode_response(longer));
+}
+
+TEST(ClientMessage, ATakeOverOfNoFileOrOfNoHolderIsRefused) {
+  const TakeOver whole{want().place, want().holder, 28, under()};
+  EXPECT_TRUE(taken(whole));
+  TakeOver wrong = whole;
+  wrong.place.inode.generation = 0;
+  EXPECT_FALSE(taken(wrong));
+  wrong = whole;
+  wrong.place.name = "a/b";
+  EXPECT_FALSE(taken(wrong));
+  wrong.place.name = std::string(meta::name_max + 1, 'a');
+  EXPECT_FALSE(taken(wrong));
+  wrong = whole;
+  wrong.holder.kind = lock::Kind{3};
+  EXPECT_FALSE(taken(wrong));
 }
 
 TEST(ClientMessage, AnAnswerThatIsNoSuccessCarriesNoResult) {

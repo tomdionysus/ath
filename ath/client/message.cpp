@@ -8,7 +8,7 @@
 #include "ath/client/message.h"
 
 #include <algorithm>
-#include <tuple>
+#include <array>
 #include <type_traits>
 #include <utility>
 
@@ -45,7 +45,10 @@ class Writing {
   }
   void text(const std::string& value, size_t) { _out.string(value); }
   void blob(const Bytes& value, size_t, size_t) { _out.bytes(value); }
-  void token(const SessionToken& value) { _out.fixed(value); }
+  template <size_t Size>
+  void fixed(const std::array<uint8_t, Size>& value) {
+    _out.fixed(value);
+  }
   void clock(const HeadClock& value) { dagda::heads::encode_clock(_out, value); }
   template <typename T, typename One>
   void maybe(const std::optional<T>& value, One one) {
@@ -107,7 +110,10 @@ class Reading {
     require(got.size() >= least, "bytes too few");
     value.assign(got.begin(), got.end());
   }
-  void token(SessionToken& value) { value = _in.fixed<std::tuple_size_v<SessionToken>>(); }
+  template <size_t Size>
+  void fixed(std::array<uint8_t, Size>& value) {
+    value = _in.fixed<Size>();
+  }
   // A clock is read in any order of its authors, so its bytes are compared with the one order written.
   // All else has one form by how it is read, and a piece's bytes are not written again to learn it.
   void clock(HeadClock& value) {
@@ -139,7 +145,7 @@ class Reading {
   template <typename Names>
   void proofs(std::vector<Proof>& values, const Names& names) {
     values.resize(inodes_of(names).size());
-    for (Proof& value : values) value = _in.fixed<std::tuple_size_v<Proof>>();
+    for (Proof& value : values) fixed(value);
   }
   void require(bool holds, const char* why) {
     if (!holds) throw DecodeError(why);
@@ -276,7 +282,7 @@ void carry(C& c, Of<C, lock::Want>& v) {
 
 template <typename C>
 void carry(C& c, Of<C, Begin>& v) {
-  c.token(v.session);
+  c.fixed(v.session);
   c.clock(v.seen);
 }
 template <typename C>
@@ -471,6 +477,30 @@ void carry(C& c, Of<C, LockStands>& v) {
   carry_locked(c, v.file);
   carry(c, v.holder);
 }
+template <typename C>
+void carry(C& c, Of<C, ProvenLease>& v) {
+  c.fixed(v.lease);
+  c.fixed(v.proof);
+}
+template <typename C>
+void carry(C& c, Of<C, TakeOver>& v) {
+  carry(c, v.place);
+  carry(c, v.holder);
+  c.number(v.pid);
+  carry(c, v.under);
+}
+template <typename C>
+void carry(C& c, Of<C, TakenOver>& v) {
+  carry(c, v.under);
+  std::optional<lock::Range> before;
+  c.list(v.ranges, ranges_max, [&](auto& range) {
+    carry(c, range);
+    c.require(!before || range.first > before->last, "a holder's ranges out of order");
+    c.require(!before || range.first > before->last + 1 || range.mode != before->mode, "a holder's range in two");
+    before = range;
+  });
+  c.require(before.has_value(), "a lock of no range");
+}
 
 template <typename C>
 void carry(C&, Of<C, Nothing>&) {}
@@ -574,6 +604,7 @@ struct NamedBy {
   Inodes operator()(const RecordFlush& v) const { return {v.file}; }
   Inodes operator()(const ConfirmChange& v) const { return {v.place.inode}; }
   Inodes operator()(const LockStands& v) const { return {v.file}; }
+  Inodes operator()(const TakeOver& v) const { return {v.place.inode}; }
 };
 
 // The inodes an answer gives, each named likewise.
@@ -596,6 +627,8 @@ struct GivenBy {
   Inodes operator()(const meta::Appended& v) const { return {of(v.attr)}; }
   Inodes operator()(const data::PieceRef&) const { return {}; }
   Inodes operator()(const Tested&) const { return {}; }
+  Inodes operator()(const ProvenLease&) const { return {}; }
+  Inodes operator()(const TakenOver&) const { return {}; }
 };
 
 template <typename C>

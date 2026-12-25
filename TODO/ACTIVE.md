@@ -70,9 +70,11 @@ Next, in order:
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
         (`COMPLETED.md`). **In progress: step 4, the client's side**, over fakes, under "Step 4" in the paper. Built in
-        this order, each red first; no code is written yet:
-        a. the messages (`TakeLock`'s answer with the lease and its proof, `TakeOver`), with the proof;
-        b. `RegisterLocks::take_over` and the session's use of it. `docs/operations.md` then says how long a lock in doubt
+        this order, each red first:
+        a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
+        b. next: `RegisterLocks::take_over` and the session's use of it. The session refuses `TakeOver` and answers
+           `TakeLock` with nothing until then. It keeps `Begin`'s token, which the proof covers, and needs the lease's
+           id and the takeover from its locks. `docs/operations.md` then says how long a lock in doubt
            at a move may be waited for: from the configured period and margin, never as a number (the coordinator);
         c. `PieceStore::get` with the file and the place (the commit names `OnlyTheBytesAFileHasAreReadOfAPiece`);
         d. `Connection`'s fake and `Link`, which keeps some slots back so that an unlock can always be sent;
