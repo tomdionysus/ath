@@ -282,7 +282,25 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
 Open, to be settled from the code before the headers: how long a proof is kept between the answer that gave it and the
 `hold` that follows, and for an inode looked up and never held; whether the object id a second `Put` answers can differ
 from the first, which the repeated write must then name; whether `end_session` sends `End` or leaves it to
-`RemoteSession::stop`; and how a late grant is passed up from `RemoteSession`.
+`RemoteSession::stop`.
+
+**A late grant** (from `RemoteSession::settle`, `answer`, `move_calls` and `RegisterLocks::give_back`):
+
+- **`Answer` gains `in_doubt`:** the session answered by itself (`timed_out`, `cancelled`) a request it had sent. `ask` takes
+  a second function, called once when such a request is over: answered late, dropped at a move, or at stop. A wait
+  interrupted and then lost at a move is in doubt too: the last store node may have granted it.
+- **`RemoteLocks` keeps what its holders were told they have**, by place and holder, and sends one holder's requests at one
+  place one at a time, the next only when the one before is over. A caller still waiting is answered at its own deadline.
+- **After a take in doubt it gives back before the next request**, unless the late answer was a refusal: in the range asked,
+  bytes the holder did not have are unlocked, and bytes it had are asked for again in the weaker of the two modes, which is
+  `RegisterLocks`'s rule. Both are harmless when nothing was granted. After a move they go to the new store node, once
+  the takeovers are settled, so what a takeover found beyond what was told is given back the same way.
+- **An unlock or a forget is asked again until it is made.** `RemoteSession` drops a request still queued at its deadline,
+  and `lock::Locks` promises that the lock is given up all the same.
+
+To check in `restore_lease` before the headers: a takeover that finds less than was recorded, or nothing, keeps what it
+found and tells the holder nothing. That is right after an unlock whose answer was lost. If it can happen any other way, the
+holder has lost bytes and must be told (P.5), with a forced test.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
