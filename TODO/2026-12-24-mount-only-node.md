@@ -104,7 +104,7 @@ waits until its own head covers the clock (`Fence::reach`), so the client never 
 | A write at an offset whose answer was lost | Sent again with the clock of its first sending, and laid only where nothing newer stands (below) |
 | An append, or a change of names, whose answer was lost | `EIO`, not retried, as a mount does today for a change that timed out. Back on the same node, the request's number finds the first answer |
 | Changes only the lost node had | The new node cannot reach the clock. The request waits by C.7 or gives `EIO` at its deadline. If the operator declares the lost node gone, the client remounts |
-| Locks | Kept, if the new node renews the lease within its period (30 s); otherwise lost by M.16 |
+| Locks | Kept, if the new node takes them over while the old lease stands; otherwise lost by M.16 |
 | A file unlinked while open | Lost: the copy is in the old node's memory (K.9), so its descriptors answer `ESTALE` |
 
 **A write sent again** must not cover a newer write. The client sends with it the clock it had when it first sent it.
@@ -160,9 +160,8 @@ cluster-wide `O_EXCL` do not, and `fsync` answers from the store node it uses.
 
 From reading the code; nothing was run.
 
-**Locks at a move.** The table above says the new node renews the client's lease. That would leave one lease with two
-nodes: the old one, if it still runs, could end it, or write under it a lock the client never heard of. Proposed
-instead: **the new node moves each lock to the lease it runs for the session**, one lease for all the session's locks,
+**Locks at a move.** A lease renewed by the new node would be one lease with two nodes: the old one, if it still runs,
+could end it, or write under it a lock the client never heard of. So **the new node moves each lock to the lease it runs for the session**, one lease for all the session's locks,
 kept by the client's `Renew`, so the cost of renewal does not grow with the locks.
 
 - A file's register names the lease each lock is under. For each lock the client names, the new node makes one change to
@@ -180,8 +179,8 @@ kept by the client's `Renew`, so the cost of renewal does not grow with the lock
 - The answer says which ranges were found, and comes only once the new node's head covers the table's fence, as a grant's
   does. So a client whose holder had a lock, and asked for more without an answer, learns what it got and asks again.
 - A holder whose first request was in doubt has no proof to show (below). If the old node did grant it, the client's own
-  old lease is in its way until that ends, a period and a margin at most: a blocking request waits, and one that does not
-  wait gives `EAGAIN`.
+  old lease is in its way until that ends, the configured period and margin at most: a blocking request waits, and one
+  that does not wait gives `EAGAIN`.
 - Nothing renews the old lease after the move. Whatever the old node still has under way is written under it, and goes
   when it ends, at most a period and a margin later.
 - M.37 stays as it is.
@@ -213,13 +212,19 @@ call gains them; a store node's own mount passes them and its adapter ignores th
 a piece the file does not have at that place (`OnlyTheBytesAFileHasAreReadOfAPiece`). The other way, a table on the client
 from object to file, would be a second record of the extents that can go stale.
 
-**Tests**, red first, each forced over the fake connection, with real `Session`s on two nodes: step 4's list below; a lock
-taken over is still held and its old lease ended does not drop it; one taken by another in between is lost and is told;
-a takeover just past the old lease's end is refused and told as lost, though nobody took the range, and so is one whose
-old lease ends while the change is made; another session's proof is refused, and another holder's; a further take in
-doubt is found, and a late write of the old node's under the old lease goes with it; a lease without its proof
-is refused; the new messages, malformed and oversized, are refused, and are seeds of the fuzz target; an unlock is sent while every other slot waits; a write is answered only once its engine has committed, and
-`fsync` only on that answer.
+**Tests**, red first, each forced; those of the client's side over the fake connection, with real `Session`s on two nodes:
+
+- a lock taken over is still held, and the end of its old lease does not drop it;
+- one taken by another in between is lost, and the client is told;
+- a takeover just past the old lease's end is refused and told as lost, though nobody took the range, and so is one whose
+  old lease ends while the change is made;
+- another session's proof is refused, another holder's, and a lease without one;
+- a further take in doubt is found, and a late write of the old node's under the old lease goes with it;
+- a first take in doubt at the move, asked again on the new node, waits, or gives `EAGAIN` if it does not wait, and is
+  granted once the old lease ends;
+- the new messages, malformed and oversized, are refused, and are seeds of the fuzz target;
+- an unlock is sent while every other slot waits;
+- a write is answered only once its engine has committed, and `fsync` only on that answer.
 
 ## Settings
 
