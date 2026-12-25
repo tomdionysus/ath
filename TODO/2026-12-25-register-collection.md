@@ -34,14 +34,18 @@ grows with authors, not with locks, and asks nothing of a member that is away.
 2. `change` the table to absent, only if it still has no owner and its fence is the one raised.
 3. `forget` the name, to purge the tombstone, once Dannan's conditional form ships.
 
-A request that finds no table must:
+A table says whether its fence *has the floor*. One never written, or removed, has not. Whoever is to rely on the fence of a
+table without it (a take, a move):
 
-1. write the table with itself as owner and a mark, *floor not yet joined*;
-2. only then read the floor. Read before the write, it could miss a lock taken, given up and collected in between;
-3. join the floor into the table's fence and clear the mark, then wait for the fence as today.
+1. writes itself in as owner first, as today;
+2. only then reads the floor. Read before the write, it could miss a lock taken, given up and collected in between;
+3. waits until its own head covers the fence and the floor together.
 
-Whoever meets the mark, the first owner having died, does step 3 itself. Without it the empty fence would be believed.
-The mark changes the stored form. The price: a lock on a collected name may wait for a write it did not need.
+A give that raises the fence marks the table as having the floor: the holder's head had covered the floor when it was
+granted, and the clock it publishes covers that head. So no write is added, only the floor's read, on a table's first write
+lock; a file only ever read-locked reads it each time. A first owner that dies leaves no mark, and the next one reads the
+floor for itself. The mark is a field of the stored form. This leans on a node's head not going back, as the fence does.
+The price: a lock on a collected name may wait for a write it did not need.
 Open: one floor for the volume or one for each slot. One is simpler; batching keeps raises few, but each first lock reads it.
 
 **The gap in Dannan.** Step 3 is not safe with the public call: `Registers::forget` commits a tombstone over whatever the name holds,
@@ -67,7 +71,9 @@ Two nodes collecting one name do no harm, since each step is conditional; so no 
 - A node keeps reading the bytes its fence covered when a concurrent head comes after the grant (waits for Dagda's mend).
 - A table with no owner goes, a member being away, and only after the floor holds its fence.
 - A lock taken, given up and collected between another's look and its write is still waited for.
-- The first owner dies before it joined the floor: the next one joins it.
+- The first owner dies before its head reached the floor: the next one still waits for the floor.
+- A table given up after a write no longer has the floor read; one only read-locked does.
+- The floor cannot be read: a request that does not wait is refused, and its range given back.
 - A table with an owner stays. A lock taken between the look and the change stays.
 - A lock taken between the change and the forget stays (waits for Dannan's call).
 - After a table went, the next holder on the node that was last to catch up reads the last holder's bytes.
