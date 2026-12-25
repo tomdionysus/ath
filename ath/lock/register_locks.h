@@ -73,9 +73,13 @@ class RegisterLocks final : public Locks {
  public:
   using Draw = std::function<LeaseId()>;
 
-  // The ports, `time`, `schedule` and `draw` outlive this; `draw` never gives one id twice.
-  RegisterLocks(Registers& registers, Fence& fence, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw, Executor strand,
-                Timing timing, Renewal renewal, dannan::status::ScopedLogger log);
+  using Released = std::function<void(const Place& place)>;
+
+  // The ports, `time`, `schedule`, `draw` and `released` outlive this; `draw` never gives one id twice.
+  // `released` is called on the strand with each place nothing is held or asked for at any more, and
+  // waits on nothing.
+  RegisterLocks(Registers& registers, Fence& fence, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw, Released released,
+                Executor strand, Timing timing, Renewal renewal, dannan::status::ScopedLogger log);
   RegisterLocks(const RegisterLocks&) = delete;
   RegisterLocks& operator=(const RegisterLocks&) = delete;
 
@@ -227,6 +231,7 @@ class RegisterLocks final : public Locks {
   const dannan::contract::TimeSource& _time;
   const dannan::contract::Schedule _schedule;
   const Draw _draw;
+  const Released _released;
   const Executor _strand;
   const Timing _timing;
   const Renewal _renewal;

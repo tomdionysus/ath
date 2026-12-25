@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "ath/lock/register_locks.h"
 #include "ath/test/fakes/fs_fakes.h"
@@ -83,7 +84,8 @@ struct Mount {
               id[1] = ++drawn;
               return id;
             },
-            in.io.get_executor(), Timing{}, renewal, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
+            [this](const Place& place) { released.push_back(place); }, in.io.get_executor(), Timing{}, renewal,
+            dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   Want want(uint64_t holder, Mode mode, uint64_t first = 0, uint64_t last = whole) const {
     return {file, {Kind::record, holder}, static_cast<uint32_t>(holder * 10), {first, last, mode}};
@@ -134,6 +136,7 @@ struct Mount {
   test::RegistersFake registers;
   test::FenceFake fence;
   uint8_t drawn = 0;
+  std::vector<Place> released;
   RegisterLocks locks;
 };
 
@@ -158,6 +161,22 @@ TEST_F(LocksTest, TwoHoldersOfOneMountExcludeEachOther) {
   EXPECT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
   EXPECT_EQ(a.try_lock(2, Mode::write, 9, 9), Fault::conflict);
   EXPECT_EQ(a.try_lock(2, Mode::write, 10, 19), Fault::none);
+}
+
+TEST_F(LocksTest, AMountSaysWhenItHoldsNothingAtAPlace) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 0, 9), Fault::none);
+  ASSERT_EQ(a.try_lock(2, Mode::write, 10, 19), Fault::none);
+  a.locks.lock(a.want(3, Mode::write, 0, 9), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_EQ(a.unlock(2), Fault::none);
+  EXPECT_TRUE(a.released.empty());
+  // The one that waited has it now.
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.drain();
+  ASSERT_EQ(first_answer, Fault::none);
+  EXPECT_TRUE(a.released.empty());
+  ASSERT_EQ(a.unlock(3), Fault::none);
+  EXPECT_EQ(a.released, std::vector<Place>{Place(file)});
 }
 
 TEST_F(LocksTest, AWaiterIsGrantedWhenTheLockIsGivenUp) {

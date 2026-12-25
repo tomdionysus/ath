@@ -260,17 +260,29 @@ class TasksFake {
   }
   // Moves time on, running each task when it is due.
   void pass(std::chrono::milliseconds by) {
+    pass_until(by, [] { return false; });
+  }
+  // The same, stopping between two handlers as soon as `stop` says so. Whether it did.
+  bool pass_until(std::chrono::milliseconds by, const std::function<bool()>& stop) {
     const auto end = _time.now() + by;
-    drain();
+    const auto stopped = [&] {
+      _io.restart();
+      while (!stop()) {
+        if (_io.poll_one() == 0) return false;
+      }
+      return true;
+    };
+    if (stopped()) return true;
     while (!_tasks.empty() && _tasks.begin()->first <= end) {
       const auto due = _tasks.begin()->first;
       auto task = std::move(_tasks.begin()->second);
       _tasks.erase(_tasks.begin());
       if (due > _time.now()) _time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(due - _time.now()));
       task();
-      drain();
+      if (stopped()) return true;
     }
     if (end > _time.now()) _time.advance(std::chrono::duration_cast<std::chrono::milliseconds>(end - _time.now()));
+    return false;
   }
 
  private:
@@ -286,8 +298,11 @@ struct MountLocks {
         mount(tag),
         registers(in),
         locks(
-            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{}, renewal,
-            dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
+            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); },
+            [this](const lock::Place& place) {
+              if (released) released(place);
+            },
+            std::move(strand), lock::Timing{}, renewal, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   lock::LeaseId lease_id(uint8_t number) const {
     lock::LeaseId id{};
@@ -303,6 +318,8 @@ struct MountLocks {
   RegistersFake registers;
   FenceFake fence;
   uint8_t drawn = 0;
+  // Told of the places nothing is held at any more, when set.
+  std::function<void(const lock::Place&)> released;
   lock::RegisterLocks locks;
 };
 

@@ -110,12 +110,13 @@ struct RegisterLocks::Keeping {
 };
 
 RegisterLocks::RegisterLocks(Registers& registers, Fence& fence, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw,
-                             Executor strand, Timing timing, Renewal renewal, dannan::status::ScopedLogger log)
+                             Released released, Executor strand, Timing timing, Renewal renewal, dannan::status::ScopedLogger log)
     : _registers(registers),
       _fence(fence),
       _time(time),
       _schedule(std::move(schedule)),
       _draw(std::move(draw)),
+      _released(std::move(released)),
       _strand(std::move(strand)),
       _timing(timing),
       _renewal(renewal),
@@ -825,7 +826,9 @@ void RegisterLocks::tidy(const Place& place) {
   const auto file = _files.find(place);
   if (file == _files.end()) return;
   std::erase_if(file->second.holders, [](const auto& entry) { return entry.second.held.empty() && entry.second.queue.empty() && !entry.second.lost; });
-  if (file->second.holders.empty() && file->second.waiting.empty()) _files.erase(file);
+  if (!file->second.holders.empty() || !file->second.waiting.empty()) return;
+  _files.erase(file);
+  _released(place);
 }
 
 // The lease.

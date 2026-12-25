@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a lock table nobody holds a lock in goes (part b2, decision 101)
+
+`lock::Collector`, one for each store node, is told by `RegisterLocks` of each place it holds nothing at any more. Once a
+place has been quiet it reads the table, raises the floor once by the fences of all it found with no owner, and removes each
+only if it still has none and the floor covers its fence. With no majority it keeps the places, up to its bound, and doubles
+its wait. Thirteen new tests, all red over stubs; then 113 of 113 green in those files, and the suite once, 1009 of 1009, on
+neptune (private prefix as below). `check` passes. `release` waits for Dagda's tag. Without a test of its own: that an
+`invalid` table is not tried again, and that a stop between two steps of a batch begins no further one. The root does not
+make a `Collector` yet, and the register itself stays, empty, until Dannan has the conditional forget.
+
 ## 2026-12-25: the floor is raised, and an empty table has no register (part b1, decision 101)
 
 `Registers::raise_floor` joins a clock into the floor, which is never lowered, and answers the floor as it then stands; one
