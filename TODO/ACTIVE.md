@@ -82,10 +82,8 @@ Next, in order:
         a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
         b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
-        d. next, designed and no code yet: `Connection`'s fake and `RemoteSession` (decision 90; the paper, "How
-           `RemoteSession` works"). Write `ath/client/connection.h`, `ath/client/remote_session.h` and the stub first, then
-           the forced tests in `ath/test/client_remote_session_test.cpp` over two real `Session`s;
-        e. the three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
+        d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
+        e. next: the three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
            engine has committed it, and the client's `fsync` answers only on that answer. A lock granted after its
            caller was told `timed_out` or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
@@ -928,5 +926,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     still has the session, so requests are sent again under their own numbers and done once. `refused`, it does not, so
     it is a move, even at the same address: a restarted node has forgotten what it was asked, and an append sent again
     under its old number would be made twice. No message is added. `RemoteSession` keeps the holds, the leases and
-    the ranges held under them, which a move must restore, from the answers that pass through it; rejected: asking the ports above it, which would make a circle for
-    the root to wire.
+    the ranges held under them, which a move must restore, from the answers that pass through it; rejected: asking the
+    ports above it, which would make a circle for the root to wire. Three corrections before the code was built, each
+    for a fault found by reading: `Connection` tells of a loss at once, though nothing is under way; `Begin` has a slot
+    of its own; and each lock not taken over yet keeps the end of its own lease. The reasons are in the paper.

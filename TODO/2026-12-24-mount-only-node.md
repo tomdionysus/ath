@@ -214,19 +214,23 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
   only. The token goes with the connection since `Renew` carries none and the node must find the session by it.
   Connecting drops the former connection. Once lost, every request on it answers `unavailable`, and so does every
   later one until `RemoteSession` connects again. It never connects again by itself: a request must not reach a node
-  that `RemoteSession` has not looked at.
+  that `RemoteSession` has not looked at. The loss is told at once, though nothing is under way: a change sent on a
+  connection already gone would have an outcome nobody knows, and be `EIO` at a move for nothing.
 - **Same session or not.** After a loss it connects to the same server and sends `Renew`. An answer other than `refused`
   means the node still has the session, so what was under way is sent again under its own numbers and slots, and each
   change is done once. `refused` means it does not: the node restarted. That is a move, even at the same address. Only
   a session not begun, or ended, answers `Renew` with `refused`; the locks never do. But a number that meets a slot
-  still running is `refused` too, so control requests have a slot of their own (0), one at a time, and a `Renew` that
-  was not answered is sent again under its own number. Another server gets `Begin` at once.
+  still running is `refused` too, so the session's own requests have four slots of their own, one request at a time in
+  each: `Begin`; `Hold` and `TakeOver`; `Renew`; `End`. One that was not answered is sent again under its own number.
+  `Begin` has a slot to itself because it may be tried on another server while the last node still has the session and
+  a `Hold` under way: forgotten there, that `Hold` would be counted twice. Another server gets `Begin` at once.
 - **`Begin` always begins a new session.** A node that still has an earlier one of the same token ends that first,
   without giving up its locks (which `RegisterLocks::stop` would do): its lease runs out, and until then the locks can be
   taken over. This is a rule for the root's step.
 - **Which node next.** The same one first and at once, then the others in turn, waiting longer after each round, with
-  jitter from an injected draw, up to a bound. The wait starts small again only once a `Renew` sent by the timer is
-  answered, so a server that accepts and then drops cannot make a spin. A control request unanswered for `silent`
+  jitter from an injected draw, up to a bound. The wait starts small again, and a lost connection is made again
+  at once, only when a `Renew` sent by the timer was answered since the last loss, so a server that accepts and then
+  drops cannot make a spin. A control request unanswered for `silent`
   counts as a loss.
 - **At a move**, before anything else is sent: `Begin` with the clock seen; `Hold` for each inode held, as many times as it
   is held, since the engine counts holds; `TakeOver` for each holder and place. The record is filled from the answers
@@ -236,9 +240,11 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
   move cut off by another loss goes on where it was: each record says in which session it was last restored. A hold
   refused as `ESTALE` is M.38's file.
 - **A takeover's answers.** Taken: the new lease and the ranges found. `stale`, `refused` or `failed`: lost, kept as lost and
-  told to its holder (`failed`) until it unlocks everything or is forgotten, as `RegisterLocks` does. `timed_out`: asked
+  told to its holder (`failed`) until it is forgotten, as `RegisterLocks` does. But when an unlock of all it held was
+  under way, it is taken as made, and nothing is told as lost. `timed_out`: asked
   again, until the lease's period is over. The client counts that period from when it asked the last `Renew` that was
-  answered; past it every lock is lost, and none is asked for.
+  answered on that lease's own node; past it the lock is lost, and is not asked for. Each lock not taken over yet keeps
+  the end of its own lease, so a further move does not lengthen it.
 - **What was under way at a move.** Sent again with new numbers, in their order and before what waits: a read, `Put`,
   `Unstage`, `Unlock`, `ForgetHolder`, `TakeLock` (M.37), `TestLock`, `RecordFlush`, `ConfirmChange`, `LockStands`; and
   `Hold` and `Release`, which are right to send again because the record counts only what was answered. A `Write` is sent

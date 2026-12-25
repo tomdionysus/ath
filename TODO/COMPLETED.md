@@ -2,6 +2,27 @@
 
 The record, newest first, with the gate counts.
 
+## The client's session (mount-only machine, step 4d, 2026-12-25)
+
+`client::RemoteSession` keeps a client's session over whichever store node it is on (decision 90; the paper, "How
+`RemoteSession` works"), through a port, `client::Connection`, that has only a fake so far. It numbers the requests and
+gives them slots, renews the session, and after a loss connects again. A node that still has the session is sent what was
+under way under its old numbers, so each change is made once. On another node, or a restarted one, it begins anew, gives
+back the holds and the locks first, and answers a change whose outcome is lost `timed_out`; a write goes again with the
+clock it was first sent with. A slot is always left for an unlock, and the queues are bounded.
+
+Three faults in the design were found by reading and mended before the code was built: a loss while nothing is under way
+was not told; a `Begin` tried on another node made the last one's `Hold` forgotten and counted twice; and a second move
+lengthened a lock's old lease. Each is forced: `AChangeNeverSentIsOnlySent`,
+`AHoldWhoseAnswerWasLostCountsOnceThoughAnotherNodeWasTriedInBetween` and
+`ALockNotTakenOverYetIsLostWhenItsOwnLeaseEndsThoughTheSessionMovedOn`. Not forced: `restore_later` leaves a request
+under way alone, for a session begun anew on the same connection during its wait. That guard was added on reading the
+code, after the red run.
+
+Red first: 27 tests failed on the stub and none passed, then 27 of 27. The suite once: 774 of 774 (747 before), on
+Dannan 0.15.0 and Dagda 31dd64440. `check` passed. Left for step 4e: a lock granted after its caller was told
+`timed_out` or `cancelled` is recorded, and not yet given back.
+
 ## A read names its file and its place (mount-only machine, step 4c, 2026-12-25)
 
 `PieceStore::get` takes a `data::FilePlace`: the file's number and generation, and the offset in it. A client's store
