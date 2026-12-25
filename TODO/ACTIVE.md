@@ -119,7 +119,14 @@ Next, in order:
              - The watch, BUILT: `client/open_sessions.h`, over `Capabilities`, a strand, the wall clock and a `Schedule`.
                The root opens an entry for each session it admits, closes it when the client goes, says when the head has
                moved, and stops it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
-             Left open by it, NEXT: who removes capabilities that have ended, which nothing else would collect.
+             - The removal of ended ones, NEXT, designed (decision 98), no code yet: in `Edit::issue_capability`, after the
+               new entry is accepted, walk `capabilities_prefix()` in the tree and `erase` those whose `expires_ms` is a day
+               (`capability_kept_ms`) or more before the change's stamp (`_stamp.time` is ns, `expires_ms` ms), 16
+               (`capabilities_removed_max`) at most, both constants beside `capability_ids_max` in `merged/format.h`.
+               Tests, red first, in `test/merged_edit_test.cpp` after `ACapabilityIsRevokedForGood`, with an `Edit` built
+               at a late stamp (the fixture's stamps are near 1000 ns): one ended a day ago goes and one ended for less,
+               revoked or not, stays; of 20, 16 go with one issue and the rest with the next; an issue refused removes
+               none. M.41 gets a line. Then the suite once (883 before), `check`, commit; then 5c.
            (5c) the connection over Dannan's listener and
            connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
@@ -1003,3 +1010,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     mode bits (M.34), so a capability that names user 0 is root under its directory just as one that allows any user is:
     issuing either needs the setting. Every node that serves clients honours what was issued, whatever its own setting,
     so that a client may move between nodes; ending one is what revoking is for.
+98. **Issuing a capability removes those long ended (Ath, 2026-12-25).** Only issuing makes the set grow, so each issue
+    takes out up to 16 that ended a day ago or more, in the same change. It needs no timer and no node with a role of its
+    own, and a merge keeps a removal (M.41). The day is for clocks that differ, and so that the log of a client refused
+    says "ended" while someone may still ask why. 16 keeps the change small, and is more than an issue adds.
