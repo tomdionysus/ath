@@ -2,6 +2,12 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: bytes refused with `io` are dropped (mount-only step 4e, decision 91)
+
+`Filesystem` no longer asks again for a write or an append its engine refused with `io`: an append goes with the pieces
+after it in its group, the other buffered bytes stay, and every descriptor open on the file is told once. Three forced
+tests, seen red before the code. The suite 780 of 780 on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## An unlock and a release timed out before a move (mount-only machine, step 4d's mend, 2026-12-25)
 
 Two defects of `client::RemoteSession`, found by reading. `move_calls` dropped every request whose caller had been told

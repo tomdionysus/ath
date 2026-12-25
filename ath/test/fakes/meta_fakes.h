@@ -99,8 +99,9 @@ class MetadataFake final : public meta::Metadata {
   void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
              std::optional<meta::Seen> first_sent, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
     run(std::move(executor), std::move(done), [&] {
-      return checked({ino}, [&] {
+      return checked({ino}, [&]() -> meta::Reply<meta::Attr> {
         writes_first_sent.push_back(first_sent);
+        if (const auto error = std::exchange(_refusal, std::nullopt)) return meta::refuse(*error);
         return _space.write(ino.ino, offset, piece, piece_offset, length, caller);
       });
     });
@@ -110,6 +111,7 @@ class MetadataFake final : public meta::Metadata {
     run(std::move(executor), std::move(done), [&] {
       return checked({ino}, [&]() -> meta::Reply<meta::Appended> {
         appends.push_back(Append{id, group, length});
+        if (const auto error = std::exchange(_refusal, std::nullopt)) return meta::refuse(*error);
         const auto key = std::make_pair(id.session, ino.ino);
         const auto held = _laid.find(key);
         if (held != _laid.end() && held->second.first == id.sequence) return meta::Reply<meta::Appended>::success(held->second.second);
@@ -144,6 +146,8 @@ class MetadataFake final : public meta::Metadata {
   }
   // The next `count` calls are decided and kept, and their answers lost: the caller is told timed_out.
   void lose_next(int count = 1) { _losses = count; }
+  // The next write or append is refused with `error` and lays nothing.
+  void refuse_bytes(meta::Error error) { _refusal = error; }
   // While held, answers wait in order until release_answers().
   void hold_answers(bool on) { _holding = on; }
   void release_answers() {
@@ -220,6 +224,7 @@ class MetadataFake final : public meta::Metadata {
   dannan::contract::Fault _failure = dannan::contract::Fault::none;
   int _failures = 0;
   int _losses = 0;
+  std::optional<meta::Error> _refusal;
   // The last append each session laid on each file, by its sequence, and the groups begun.
   std::map<std::pair<meta::SessionId, meta::Ino>, std::pair<uint64_t, meta::Appended>> _laid;
   uint8_t _groups = 0;

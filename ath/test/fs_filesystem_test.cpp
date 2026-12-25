@@ -685,6 +685,73 @@ TEST_F(FilesystemTest, AnAppendWhoseAnswerWasLostIsAskedAgainAndLandsOnce) {  //
   EXPECT_EQ(filesystem.dirty_bytes(), 0u);
 }
 
+TEST_F(FilesystemTest, AnAppendRefusedForGoodIsDroppedAndEachDescriptorToldOnce) {  // M.36, decision 91
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  const Handle other = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, text("lost")).ok());
+  metadata.lose_next();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  metadata.refuse_bytes(Error::io);
+  const auto refused = flush(handle);
+  ASSERT_TRUE(refused.ok()) << refused.message;
+  EXPECT_EQ(refused.value.error, Error::io);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  // The one that asked was told by its own answer; the other is told at its next flush, and once.
+  const auto again = flush(handle);
+  EXPECT_TRUE(again.ok() && again.value.ok()) << again.message;
+  EXPECT_FALSE(flush(other).ok());
+  const auto told = flush(other);
+  EXPECT_TRUE(told.ok() && told.value.ok()) << told.message;
+  // It is not asked for again, and what is appended next is another piece.
+  EXPECT_EQ(metadata.appends.size(), 2u);
+  ASSERT_TRUE(write(handle, 0, text("next")).ok());
+  const auto next = flush(handle);
+  ASSERT_TRUE(next.ok() && next.value.ok()) << next.message;
+  ASSERT_EQ(metadata.appends.size(), 3u);
+  EXPECT_NE(metadata.appends[2].id.sequence, metadata.appends[1].id.sequence);
+}
+
+TEST_F(FilesystemTest, TheRestOfAFlushsAppendsGoWithTheOneRefusedForGood) {  // M.36, decision 91
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, appending);
+  ASSERT_TRUE(write(handle, 0, pattern(3000, 1)).ok());
+  metadata.lose_next();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  // Of another flush, so it is another group.
+  ASSERT_TRUE(write(handle, 0, text("next")).ok());
+  metadata.refuse_bytes(Error::io);
+  EXPECT_EQ(flush(handle).value.error, Error::io);
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+  const auto next = flush(handle);
+  ASSERT_TRUE(next.ok() && next.value.ok()) << next.message;
+  ASSERT_EQ(metadata.appends.size(), 3u);
+  EXPECT_EQ(metadata.appends[2].length, 4u);
+  EXPECT_TRUE(metadata.appends[2].group.empty());
+}
+
+TEST_F(FilesystemTest, AWriteRefusedForGoodIsNotMadeLater) {  // M.36, decision 91
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const Handle other = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("lost")).ok());
+  ASSERT_TRUE(write(handle, 100, text("kept")).ok());
+  metadata.refuse_bytes(Error::io);
+  const auto refused = flush(handle);
+  ASSERT_TRUE(refused.ok()) << refused.message;
+  EXPECT_EQ(refused.value.error, Error::io);
+  // Only the bytes refused go: a later flush makes the others.
+  EXPECT_EQ(filesystem.dirty_bytes(), 4u);
+  EXPECT_FALSE(flush(other).ok());
+  const auto again = flush(handle);
+  ASSERT_TRUE(again.ok() && again.value.ok()) << again.message;
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_EQ(metadata.writes_first_sent.size(), 2u);
+  const auto got = read(handle, 0, 4);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(got.value.value, data::Bytes(4, 0));
+}
+
 TEST_F(FilesystemTest, AReadSettlesAnAppendInDoubtFirst) {  // read-your-writes, decision 71
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino, appending);

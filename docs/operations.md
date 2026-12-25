@@ -397,6 +397,8 @@ with these. "Its store node" is the one it is connected to.
     after the file's last name went (K.9).
   - An append, and any change of names or attributes, is not sent again. It gives `EIO`, and the change may have been
     made.
+  - Written bytes that got `EIO` by these rules are dropped, and no later flush sends them. Each descriptor open on the
+    file is told once, by its next `fsync` or `close`.
 - **M.37** A client holds its locks by M.16's lease, which its store node renews only when the client asks. A move keeps
   them when the new node renews the lease within its period; otherwise they are lost, as M.16 says.
   - A lock whose answer was lost with the old node, asked for by a holder that had none on the file, is not moved. Its

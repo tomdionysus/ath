@@ -29,6 +29,9 @@
 // was lost, so appended bytes are never seen twice or missed. A write at an offset commits the file's
 // appends first, as it may lie over them.
 //
+// Bytes refused with `io` are not asked for again (M.36): they are dropped, an append's with the pieces
+// after it in its group, and every descriptor open on the file is told once.
+//
 // The bound (decision 15): the session buffers at most Limits::dirty_bytes. A write that would pass
 // it flushes every buffered file first, and waits for that within its deadline.
 //
@@ -224,7 +227,7 @@ class Filesystem {
     std::set<lock::Holder> holders;
     // A lock taken through it was lost: it fails until released (P.5).
     bool lost = false;
-    // Bytes of the file were dropped with a lock, and this handle's next flush is to say so.
+    // Bytes of the file were dropped, and this handle's next flush is to say so.
     bool dropped = false;
 
     meta::InodeRef ref() const noexcept { return {ino, generation}; }
@@ -306,7 +309,8 @@ class Filesystem {
   void note_lost(meta::Ino ino, const LockKey& key);
   // The write locks among `ranges` have gone: drops what was written under them and is not committed.
   void drop_under(meta::Ino ino, const lock::Ranges& ranges);
-  void tell_dropped(meta::Ino ino);
+  // Each descriptor open on the file is to be told that bytes of it were dropped; `why` is for the log.
+  void tell_dropped(meta::Ino ino, const char* why);
   // The holder has nothing more of the file.
   void clear_holder(meta::Ino ino, const LockKey& key);
   // `out`, or a failure when the handle lost its lock or has dropped bytes to tell of.

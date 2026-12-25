@@ -63,6 +63,13 @@ bool went_well(const Outcome<Reply<T>>& out) {
 // Whether the cluster did not decide, so that the same call may be made again.
 bool undecided(const Outcome<Reply<Nothing>>& out) { return out.fault == Fault::unavailable || out.fault == Fault::timed_out; }
 
+// Whether bytes may not be laid by asking again: their first asking may have laid them, or others were
+// laid there that their writer had not seen (M.36).
+template <typename T>
+bool refused_for_good(const Outcome<Reply<T>>& out) {
+  return out.ok() && out.value.error == Error::io;
+}
+
 Outcome<Reply<Nothing>> lock_lost() { return failed<Nothing>(Fault::failed, "a lock taken through the file was lost"); }
 
 bool writes(const lock::Ranges& ranges) {
@@ -1052,11 +1059,11 @@ void Filesystem::drop_under(meta::Ino ino, const lock::Ranges& ranges) {
   }
   if (inode.buffered() == before) return;
   _dirty -= before - inode.buffered();
-  tell_dropped(ino);
+  tell_dropped(ino, "under a lock that has gone");
 }
 
-void Filesystem::tell_dropped(meta::Ino ino) {
-  _log.warn("bytes written to inode " + std::to_string(ino) + " under a lock that has gone were dropped");
+void Filesystem::tell_dropped(meta::Ino ino, const char* why) {
+  _log.warn("bytes written to inode " + std::to_string(ino) + " were dropped: " + why);
   for (auto& [handle, open] : _open) {
     if (open.ino == ino) open.dropped = true;
   }
@@ -1077,7 +1084,7 @@ Outcome<Reply<Nothing>> Filesystem::told(Handle handle, Outcome<Reply<Nothing>> 
   const bool dropped = std::exchange(open->second.dropped, false);
   if (!went_well(out)) return out;
   if (open->second.lost) return lock_lost();
-  if (dropped) return failed<Nothing>(Fault::failed, "bytes written to the file were dropped with a lock");
+  if (dropped) return failed<Nothing>(Fault::failed, "bytes written to the file were dropped");
   return out;
 }
 
@@ -1197,12 +1204,18 @@ void Filesystem::commit_range(const std::shared_ptr<Round>& round, data::PieceRe
   const uint64_t size = piece.size;
   _metadata.write(meta::InodeRef{round->ino, _inodes[round->ino].generation}, offset, piece, 0, size, round->writer, std::nullopt, *rest, _strand,
                   [this, round, object = piece.object, offset, size](Outcome<Reply<meta::Attr>> committed) {
-                    if (!committed.ok() || !committed.value.ok()) return end_round(round, carry<Nothing>(committed));
+                    const bool laid = committed.ok() && committed.value.ok();
+                    const bool lost = refused_for_good(committed);
+                    if (!laid && !lost) return end_round(round, carry<Nothing>(committed));
                     Inode& inode = _inodes[round->ino];
                     const uint64_t before = inode.flushing.bytes();
                     inode.flushing.drop(offset, size);
                     _dirty -= before - inode.flushing.bytes();
                     unstage(round, object);
+                    if (lost) {
+                      tell_dropped(round->ino, "refused for good");
+                      return end_round(round, carry<Nothing>(committed));
+                    }
                     ++round->at;
                     step_round(round);
                   });
@@ -1229,6 +1242,14 @@ void Filesystem::commit_append(const std::shared_ptr<Round>& round, data::PieceR
                        inode.appends.pop_front();
                        _dirty -= size;
                        unstage(round, object);
+                     } else if (refused_for_good(committed)) {
+                       // The pieces after it were to follow it in its group, so they go too.
+                       do {
+                         _dirty -= inode.appends.front().bytes.size();
+                         inode.appends.pop_front();
+                       } while (!inode.appends.empty() && !inode.appends.front().begins);
+                       unstage(round, object);
+                       tell_dropped(round->ino, "refused for good");
                      }
                      // Before the next is sent, so each sees the file between the two.
                      auto looks = std::exchange(inode.looks, {});
@@ -1268,7 +1289,7 @@ void Filesystem::end_round(const std::shared_ptr<Round>& round, Outcome<Reply<No
       inode.appends.clear();
       inode.in_doubt = false;
     }
-    if (inode.buffered() != before) tell_dropped(round->ino);
+    if (inode.buffered() != before) tell_dropped(round->ino, "under a lock that has gone");
     // What else was not committed goes back beneath what was written since.
     inode.dirty.restore(inode.flushing.take());
   }

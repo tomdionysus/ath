@@ -84,12 +84,17 @@ Next, in order:
         b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
-        e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
+        e. in progress, none of the ports built: the ports' contracts are read, and what they ask is in the paper under "The
            three ports"; the two defects of 4d named there are mended, 777 of 777
            (`COMPLETED.md`). The paper's open points
-           are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Next, in
-           `ath/client/`: headers and stubs of `RemoteVolume`, `RemoteMetadata`, `RemotePieces` and `RemoteLocks`,
-           `in_doubt` in `RemoteSession`, `io` on an append in `Filesystem`, then their red run (neptune, the private
+           are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Under way:
+           (1) `Filesystem` drops bytes refused with `io`: done, 780 of 780 (`COMPLETED.md`).
+           (2) `RemoteSession` answers `io` to an append left undecided in an earlier session: three tests are written in
+           `client_remote_session_test.cpp` (`AnAppend...`), not yet run; the code is not written. An append counts as
+           decided when its caller got an answer without a fault, or `not_found`, `refused` or `invalid`; a late
+           success leaves it undecided; the entry goes with the file's last `Release`.
+           Next, in `ath/client/`: `in_doubt` in `RemoteSession`, headers and stubs of `RemoteVolume`, `RemoteMetadata`,
+           `RemotePieces` and `RemoteLocks`, then their red run (neptune, the private
            prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
@@ -99,6 +104,8 @@ Next, in order:
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where
         a `Begin` starts anew and ends an older session of that token without giving up its locks; ending the
         session of a client that has gone; stopping the session's locks after its end.
+        To settle within 4e: `Filesystem` flushes a write that timed out again as new, without `first_sent`, so after a
+        move it may lie over newer bytes than M.36 allows.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
@@ -941,5 +948,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     (2026-12-25, Ath's own, within step 4, from M.36). The engine lays an append once per session, and another store node
     has another session, so it could be laid twice. `RemoteSession` keeps the last undecided append of each file with the
     session it was sent in, and answers a repeat in a later session `io`. `Filesystem` drops an append refused with `io`
-    and tells every descriptor of the file once: kept, it would be refused at every flush for ever. Rejected: moving
+    and tells every descriptor of the file once: kept, it would be refused at every flush for ever.
+    A write refused with `io` is dropped too: sent again as new, it would lie over the append M.36 protects. Rejected: moving
     the client's own session number across store nodes, which a store node could not trust.
