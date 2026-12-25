@@ -27,7 +27,10 @@ forced test, seen red before its code and green after; the gate is `check` and `
 POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
 The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody: relatime as a mount option, off by default. It is a new operation of `meta::Metadata`
+Next there, waiting on nobody, in this order: write-back by age, then a walk begun when the collector is full (the two
+gaps under "Law 2's shares" below; first because the one loses data), then relatime.
+
+Relatime is a mount option, off by default, and a new operation of `meta::Metadata`
 that the engine decides (T.6's rule; no change when it does not hold). `fs::Filesystem` asks for it after a read, a
 listing or a readlink is answered: at most one at a time for an inode, never for an `O_NOATIME` open, its failure
 harmless. It moves neither the ctime nor `attr_stamp`, and is in the client protocol too. The merge's later-atime rule
@@ -105,8 +108,19 @@ Next, in order:
         and its loader work (write-back) have no reserved share, no share that rises with the backlog and no option for
         either. The mechanism is Dannan 0.16.0's, item (g5): never-zero floors per class in its scheduler and worker
         pool, an idle node gives all, a live setter, figures per class. Ath uses it and writes none of its own (LDC,
-        2026-12-25). To do now: check each of the four for a wait on a quiet node, record it here and tell LDC (start at
-        "quiet" in `ath/lock/collector.cpp`). At the 0.16.0 repin: the shares as documented options that refuse zero. `idle_for` in 3c-2 may only speed work up, never be what lets it run.
+        2026-12-25). Checked by reading, 2026-12-25: none of the four waits for a quiet node, and two leave owed work undone.
+        - `Collector`: no such wait. `Collecting::quiet` is about one place, not the node: a timer already set is not put
+          off by other places, and at three quarters of the bound the oldest are looked at without waiting.
+        - `Walk`: no such wait; its waits are `lasts`, to time a lease, and the doubling one after a fault. GAP: the
+          collector leaves a place past its bound to a walk, but a walk begins only at start and when a member is
+          retired, so such a table can stay for as long as the node runs. Being full must begin a walk.
+        - `UsageCounts`: no such wait: a count starts when the head moves, on the executor given.
+        - Write-back: no such wait, but GAP: nothing starts it. `fs::Filesystem` flushes for an fsync, a close, a release,
+          a lock given up, a size change or punch, want of room, or the stop, and has no timer. What is written to a file
+          kept open and never synced, under `dirty_bytes` (64 MiB) in all, stays in memory: no other node sees it and a
+          crash loses it, however old. To do: write-back by age, an option that refuses zero, by an injected `Schedule`.
+        At the 0.16.0 repin: the shares as documented options that refuse zero. `idle_for` in 3c-2 may only speed
+        work up, never be what lets it run.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 4 are done (`TODO/COMPLETED.md`; decisions 90 to 95).
            Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
