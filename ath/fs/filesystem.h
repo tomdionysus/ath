@@ -29,6 +29,10 @@
 // was lost, so appended bytes are never seen twice or missed. A write at an offset commits the file's
 // appends first, as it may lie over them.
 //
+// A write whose answer was lost is in doubt (M.36, decision 95). It stays beneath what is written over it
+// since, and the next flush sends it first, alone, with what had been seen when it was first sent, so that
+// it is laid only where nothing newer stands.
+//
 // Bytes refused with `io` are not asked for again (M.36): they are dropped, an append's with the pieces
 // after it in its group, and every descriptor open on the file is told once.
 //
@@ -254,8 +258,11 @@ class Filesystem {
   struct Inode {
     // Written and not yet taken by a flush.
     WriteBuffer dirty;
-    // Taken by the flush under way and not yet committed.
+    // Taken by the flush under way and not yet committed. Between flushes, a write in doubt: its answer
+    // was lost, so it may have landed or may yet.
     WriteBuffer flushing;
+    // What had been seen when the write in doubt was first sent.
+    std::optional<meta::Seen> first_sent;
     // Appended, after everything in the two above: pieces cut, then bytes no flush has taken.
     std::deque<AppendPiece> appends;
     data::Bytes tail;
@@ -340,6 +347,8 @@ class Filesystem {
   void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
   void join_round(meta::Ino ino, Due due, Answer<Nothing> done);
   void start_round(meta::Ino ino);
+  // Takes what is buffered and cuts it into the round's pieces, once no write is in doubt.
+  void take_buffered(const std::shared_ptr<Round>& round);
   void step_round(const std::shared_ptr<Round>& round);
   // Commits the round's piece now stored and staged: the range at the round's place, or, once those are
   // done, the first append.

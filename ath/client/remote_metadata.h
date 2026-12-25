@@ -78,6 +78,7 @@ class RemoteMetadata final : public meta::Metadata {
   // Sends nothing: stopping the RemoteSession ends it on the store node, with every hold.
   void end_session(meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
   void statfs(Deadline deadline, Executor executor, meta::Answer<meta::StatFs> done) override;
+  std::optional<meta::Seen> seen() const override { return _volume.seen(); }
 
  private:
   using TimePoint = dannan::contract::TimePoint;

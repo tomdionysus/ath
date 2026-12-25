@@ -336,6 +336,12 @@ class Metadata {
 
   // F.1: the filesystem's own usage; the mount adds quota and capacity.
   virtual void statfs(Deadline deadline, Executor executor, Answer<StatFs> done) = 0;
+
+  // What this side has seen by now, for a writer to keep before it sends a write, and to give as
+  // `first_sent` if it must send that again. It may be older than what the last answer was told after,
+  // never newer. None when the engine does not say: a repeat is then laid as a new write. Any thread;
+  // does not wait.
+  virtual std::optional<Seen> seen() const = 0;
 };
 
 }  // namespace ath::meta

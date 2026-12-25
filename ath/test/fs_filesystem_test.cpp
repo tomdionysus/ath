@@ -1254,6 +1254,23 @@ TEST_F(FilesystemLockTest, AFlushByAnotherHandleCommitsNothingOfALostLock) {  //
   EXPECT_EQ(filesystem.dirty_bytes(), 0u);
 }
 
+TEST_F(FilesystemLockTest, AWriteInDoubtIsNotSentAgainOnceItsLockHasGone) {  // M.16, M.36
+  const meta::Ino ino = make("f");
+  const Handle holder = opened(ino);
+  const Handle bystander = opened(ino);
+  ASSERT_TRUE(locked(holder, ask(process, lock::Mode::write, 0, 9)));
+  ASSERT_TRUE(write(holder, 0, text("under")).ok());
+  metadata.seen_now.emplace();
+  metadata.lose_next();
+  EXPECT_EQ(flush(holder).fault, Fault::timed_out);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  lose_lease();
+  EXPECT_EQ(flush(bystander).fault, Fault::failed);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_TRUE(flush(bystander).ok());
+  EXPECT_EQ(metadata.writes_first_sent.size(), 1u);
+}
+
 TEST_F(FilesystemLockTest, NothingIsCommittedWhileTheLeaseIsInDoubt) {  // M.16, C.7
   const meta::Ino ino = make("f");
   const Handle holder = opened(ino);

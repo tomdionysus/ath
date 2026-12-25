@@ -59,6 +59,9 @@ class RemoteVolume {
   // RemoteSession::interrupt.
   void interrupt(Ticket ticket) { _session.interrupt(ticket); }
 
+  // What the client has seen of the volume: every change that an answer given here was told after.
+  meta::Seen seen() const DANNAN_EXCLUDES(_mutex);
+
   // Keeps the proof of `ino` until unpin was called as often; false, and nothing to undo, when there is none.
   bool pin(meta::InodeRef ino) DANNAN_EXCLUDES(_mutex);
   void unpin(meta::InodeRef ino) DANNAN_EXCLUDES(_mutex);
@@ -75,7 +78,7 @@ class RemoteVolume {
 
   // The store nodes' name of an inode as the kernel names it.
   meta::InodeRef outward(const meta::InodeRef& ino) const { return ino.ino == meta::root_ino ? _root : ino; }
-  // Keeps the proofs of an answer, and turns the root back in it.
+  // Keeps the clock and the proofs of an answer, and turns the root back in it.
   void take(Response& response) DANNAN_EXCLUDES(_mutex);
 
   // `ino` by its outward name, from here on.
@@ -90,7 +93,8 @@ class RemoteVolume {
   // Set by the constructor alone.
   meta::InodeRef _root;
 
-  dannan::contract::Mutex _mutex;
+  mutable dannan::contract::Mutex _mutex;
+  meta::Seen _seen DANNAN_GUARDED_BY(_mutex);
   std::map<Key, Kept> _proofs DANNAN_GUARDED_BY(_mutex);
   // Those not pinned, the last given or used first.
   std::list<Key> _recent DANNAN_GUARDED_BY(_mutex);

@@ -138,6 +138,7 @@ class MetadataFake final : public meta::Metadata {
   void statfs(Deadline, Executor executor, meta::Answer<meta::StatFs> done) override {
     run(std::move(executor), std::move(done), [&] { return meta::Reply<meta::StatFs>::success(_space.statfs()); });
   }
+  std::optional<meta::Seen> seen() const override { return seen_now; }
 
   // The next `count` calls fail with `fault` and change nothing.
   void fail_next(dannan::contract::Fault fault, int count = 1) {
@@ -173,6 +174,8 @@ class MetadataFake final : public meta::Metadata {
   std::vector<Append> appends;
   // What each write that named a file gave as first_sent, in order. The fake lays them all.
   std::vector<std::optional<meta::Seen>> writes_first_sent;
+  // What seen() answers.
+  std::optional<meta::Seen> seen_now;
 
  private:
   template <typename T, typename Op>

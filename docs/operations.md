@@ -392,6 +392,8 @@ with these. "Its store node" is the one it is connected to.
 - **M.36** A change sent twice to one store node is made once. When the answer to a change is lost with its store node:
   - A write at an offset is sent again to the next node, and lands only where nothing newer than what its writer had
     seen at the first sending stands. Newer bytes, holes and sizes are left as they are, and the write succeeds.
+    The same holds for a client's write whose answer did not come in time: the next flush sends it again so, before
+    anything written over it since, which is a new write and lies on top.
   - Where it meets an append its writer had not seen, it gives `EIO` and changes nothing: either choice of bytes there
     would lose some that a program was told were written. It does the same where it meets a change made to a file
     after the file's last name went (K.9).

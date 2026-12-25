@@ -124,6 +124,8 @@ class Engine final : public meta::Metadata {
   void end_session(meta::SessionId session, Deadline deadline, Executor executor, meta::Answer<Nothing> done) override;
 
   void statfs(Deadline deadline, Executor executor, meta::Answer<meta::StatFs> done) override;
+  // None: a write of this node's own mount that timed out is laid again as a new one.
+  std::optional<meta::Seen> seen() const override { return std::nullopt; }
 
   // The volume's record on this node's head (decision 45), which the root compares with its
   // configuration before it mounts: no_entry when the head has none.

@@ -78,13 +78,13 @@ Next, in order:
         One more since, not in that list: `client/remote_session`, whose bookings all go through its `later`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
-        (`COMPLETED.md`). **In progress: step 4, the client's side**, over fakes, under "Step 4" in the paper. Built in
+        (`COMPLETED.md`). **Step 4, the client's side, is built**, over fakes, under "Step 4" in the paper. Built in
         this order, each red first:
         a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
         b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
-        e. in progress, none of the ports built: the ports' contracts are read, and what they ask is in the paper under "The
+        e. done: the ports' contracts are read, and what they ask is in the paper under "The
            three ports"; the two defects of 4d named there are mended, 777 of 777
            (`COMPLETED.md`). The paper's open points
            are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Under way:
@@ -100,24 +100,17 @@ Next, in order:
            (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
            (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
            (7) `RemoteLocks`: done, 847 of 847 (`COMPLETED.md`, decision 94).
-           Next: the two `fsync` tests (decision 86), which need a `Filesystem` over the three ports:
-           the store node answers a write only once its engine has committed it,
-           and the client's `fsync` answers only on that answer. Then the clock of a write that timed out: `commit_range`
-           sends it again as new, with no `first_sent`.
+           (8) The two `fsync` tests and the clock of a write that timed out: done, 854 of 854 (`COMPLETED.md`, decision 95).
+           Left, Ath's own: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
+           out is sent again as new, and may lie over what another node wrote meanwhile. It can answer the clock of the
+           head it last read.
+        Step 4 is built. Next: that `seen()`, then step 5.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
         any-uid ones, the real `Connection`. Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where
         a `Begin` starts anew and ends an older session of that token without giving up its locks; ending the
         session of a client that has gone; stopping the session's locks after its end.
-        To settle within 4e: `Filesystem` flushes a write that timed out again as new, without `first_sent`, so after a
-        move it may lie over newer bytes than M.36 allows.
-        Found by reading (2026-12-25), not decided: `RemoteMetadata` cannot keep that clock by range alone. Bytes the
-        application wrote over the range after the time-out are a new write and must lie on top, and only `Filesystem`
-        knows them from the old ones (`end_round` puts the old back under the newer). So the clock belongs with the
-        bytes `Filesystem` puts back, a piece must not mix bytes of two clocks, and the port has to tell a write's clock
-        when it answers `timed_out`: its `Outcome` has no place for it today. To choose: how the port tells it.
-        The two `fsync` tests come first, in a new `ath/test/client_filesystem_test.cpp`; nothing of it is written.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
@@ -975,3 +968,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     as `failed` (2026-12-25, Ath's own, within step 4). An unlock of a holder lost at a move leaves it marked lost, and a
     holder that was told of no lock is never forgotten by `Filesystem`, so it could not lock again; and `failed` from
     `stands` means a lost lock. An unlock, a forget and a give-back are asked until made, the wait doubling to 10 s.
+95. A write that timed out is sent again by `Filesystem` with what had been seen when it was first sent, apart from what was
+    written over it since (2026-12-25, Ath's own, within step 4, from M.36). `meta::Metadata` gets `seen()`, which does not
+    wait; `Filesystem` takes it before it sends a piece. A flush sends one piece at a time and stops at the first failure,
+    so one range of a file at most is in doubt: it stays beneath the newer bytes with its clock, and the next flush sends it
+    first, alone. A clock a little old only leaves more of others' bytes in place. Only `timed_out` makes a doubt.
+    Rejected: `RemoteMetadata` keeping the clock by range, as it cannot tell old bytes from new ones over them; and the
+    clock in the answer, as an `Outcome` that timed out has no value.

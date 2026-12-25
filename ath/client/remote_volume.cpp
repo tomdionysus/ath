@@ -24,6 +24,7 @@ RemoteVolume::RemoteVolume(RemoteSession& session, const Response& begun, size_t
   if (!succeeded(begun) || root == nullptr || begun.proofs.size() != 1) throw std::invalid_argument("the session was not begun with a root and its proof");
   _root = {root->ino, root->generation};
   const Lock lock(_mutex);
+  _seen = begun.seen;
   // Pinned for ever.
   _proofs.try_emplace(key_of(_root), Kept{begun.proofs.front(), 1, _recent.end()});
 }
@@ -72,6 +73,11 @@ RemoteVolume::Ticket RemoteVolume::ask(Operation operation, std::optional<Deadli
       });
 }
 
+meta::Seen RemoteVolume::seen() const {
+  const Lock lock(_mutex);
+  return _seen;
+}
+
 bool RemoteVolume::pin(InodeRef ino) {
   const Lock lock(_mutex);
   return add_pin(outward(ino));
@@ -84,9 +90,12 @@ void RemoteVolume::unpin(InodeRef ino) {
 
 void RemoteVolume::take(Response& response) {
   const std::vector<meta::Attr*> given = attributes_in(response.result);
-  if (given.empty()) return;
   {
     const Lock lock(_mutex);
+    for (const auto& [node, sequence] : response.seen) {
+      uint64_t& seen = _seen[node];
+      seen = std::max(seen, sequence);
+    }
     const size_t proven = std::min(given.size(), response.proofs.size());
     for (size_t i = 0; i < proven; ++i) keep({given[i]->ino, given[i]->generation}, response.proofs[i]);
   }

@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: `fsync` over a client, and a lost write's clock (mount-only step 4e, decisions 86 and 95)
+
+`test/client_filesystem_test.cpp` runs a `Filesystem` over the four client classes. A client's `fsync` answers once its
+store node's engine has committed, and not before: two tests, which passed on the code as it was. A write that timed out
+stays beneath what is written over it, and the next flush sends it first, alone, with what had been seen when it was first
+sent (`meta::Metadata::seen()`, kept for a client by `RemoteVolume`): four tests, seen red, then green. It is not sent again
+once the lock it was written under has gone: one test in `fs_filesystem_test.cpp`, written with the code and not seen red.
+Then the named tests, 85 of 85, and the suite once, 854 of 854, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440).
+`check` passes. Left: the merged engine's `seen()` answers none, so a store node's own mount still sends such a write again as new.
+
 ## 2026-12-25: `RemoteLocks` (mount-only step 4e, decision 94)
 
 `lock::Locks` as a client has it (`ath/client/remote_locks.h`). One holder's takes, unlocks and forgets at one place go to

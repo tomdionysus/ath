@@ -93,6 +93,11 @@ struct Filesystem::Round {
   meta::Caller writer;
   std::vector<Piece> pieces;
   size_t at = 0;
+  // Its pieces are the write in doubt; what is buffered is taken once they are laid.
+  bool repeats = false;
+  // What had been seen before the piece at `at` was sent, and whether its answer was then lost.
+  std::optional<meta::Seen> seen;
+  bool unanswered = false;
   // Write locks that went while the round ran: it commits nothing more, and what it holds of these is
   // dropped at its end.
   lock::Ranges gone;
@@ -1049,7 +1054,11 @@ void Filesystem::drop_under(meta::Ino ino, const lock::Ranges& ranges) {
   for (const lock::Range& range : ranges) {
     if (range.mode != lock::Mode::write) continue;
     inode.dirty.drop(range.first, range.last - range.first + 1);
-    if (inode.current) inode.current->gone.push_back(range);
+    if (inode.current) {
+      inode.current->gone.push_back(range);
+    } else {
+      inode.flushing.drop(range.first, range.last - range.first + 1);
+    }
     // Appended bytes go at the file's end, which only a lock without an end is sure to cover.
     if (range.last != lock::last_byte) continue;
     inode.tail.clear();
@@ -1129,10 +1138,23 @@ void Filesystem::start_round(meta::Ino ino) {
   round->writer = inode.writer;
   round->due = inode.round.front().first;
   for (const auto& waiter : inode.round) round->due = std::min(round->due, waiter.first);
+  inode.current = round;
+  if (inode.flushing.empty()) return take_buffered(round);
+  // A write in doubt, which was one piece; less what a lock that went took out of it.
+  round->repeats = true;
+  for (const auto& [offset, bytes] : inode.flushing.ranges()) round->pieces.push_back({offset, bytes});
+  step_round(round);
+}
+
+void Filesystem::take_buffered(const std::shared_ptr<Round>& round) {
+  Inode& inode = _inodes[round->ino];
+  round->repeats = false;
+  round->pieces.clear();
+  round->at = 0;
+  inode.first_sent.reset();
   // All of it moves first, so a failure below gives every byte back.
   const WriteBuffer::Ranges taken = inode.dirty.take();
   for (const auto& [offset, bytes] : taken) inode.flushing.add(offset, bytes);
-  inode.current = round;
   // The bytes' pieces, in order; none when the cutter's lengths do not cover them.
   const auto cut = [this](const data::Bytes& bytes) {
     std::vector<data::Bytes> pieces;
@@ -1173,6 +1195,11 @@ void Filesystem::start_round(meta::Ino ino) {
 void Filesystem::step_round(const std::shared_ptr<Round>& round) {
   const Inode& inode = _inodes[round->ino];
   const bool ranges_done = round->at == round->pieces.size();
+  if (ranges_done && round->repeats) {
+    // What is buffered now may lie where a lock went, under a lock taken since.
+    if (!round->gone.empty() && inode.untaken()) return end_round(round, lock_lost());
+    return take_buffered(round);
+  }
   if (ranges_done && inode.appends.empty()) return end_round(round, succeeded());
   const auto rest = left(round->due);
   if (!rest) return end_round(round, expired<Nothing>());
@@ -1202,10 +1229,13 @@ void Filesystem::commit_range(const std::shared_ptr<Round>& round, data::PieceRe
   if (!rest) return end_round(round, expired<Nothing>());
   const uint64_t offset = round->pieces[round->at].offset;
   const uint64_t size = piece.size;
-  _metadata.write(meta::InodeRef{round->ino, _inodes[round->ino].generation}, offset, piece, 0, size, round->writer, std::nullopt, *rest, _strand,
-                  [this, round, object = piece.object, offset, size](Outcome<Reply<meta::Attr>> committed) {
+  const Inode& file = _inodes[round->ino];
+  round->seen = _metadata.seen();
+  _metadata.write(meta::InodeRef{round->ino, file.generation}, offset, piece, 0, size, round->writer, round->repeats ? file.first_sent : std::nullopt, *rest,
+                  _strand, [this, round, object = piece.object, offset, size](Outcome<Reply<meta::Attr>> committed) {
                     const bool laid = committed.ok() && committed.value.ok();
                     const bool lost = refused_for_good(committed);
+                    round->unanswered = committed.fault == Fault::timed_out;
                     if (!laid && !lost) return end_round(round, carry<Nothing>(committed));
                     Inode& inode = _inodes[round->ino];
                     const uint64_t before = inode.flushing.bytes();
@@ -1290,8 +1320,19 @@ void Filesystem::end_round(const std::shared_ptr<Round>& round, Outcome<Reply<No
       inode.in_doubt = false;
     }
     if (inode.buffered() != before) tell_dropped(round->ino, "under a lock that has gone");
-    // What else was not committed goes back beneath what was written since.
-    inode.dirty.restore(inode.flushing.take());
+    // What else was not committed goes back beneath what was written since; but a write in doubt stays
+    // apart, for what was written since is new and it is not.
+    if (!round->repeats) {
+      WriteBuffer in_doubt;
+      if (round->unanswered && round->seen) {
+        const Round::Piece& sent = round->pieces[round->at];
+        in_doubt = inode.flushing.slice(sent.offset, sent.bytes.size());
+        inode.flushing.drop(sent.offset, sent.bytes.size());
+        inode.first_sent = std::move(round->seen);
+      }
+      inode.dirty.restore(inode.flushing.take());
+      inode.flushing = std::move(in_doubt);
+    }
   }
   _dirty = _dirty + inode.buffered() - before;
   if (!result.ok() || !result.value.ok())
