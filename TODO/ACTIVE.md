@@ -43,6 +43,20 @@ Relatime's places, read 2026-12-25, nothing written yet: `meta::Metadata` (`ath/
 (`merged::Engine` by `on_inode`, `meta::Namespace`, `client::RemoteMetadata`, `fakes/meta_fakes.h`), the client's message
 and session, `fs::OpenFlags`, `fs::Filesystem`, `mount::Options`. `Engine::change` commits whenever the operation does not
 refuse, so look with `read` first and commit only when T.6 holds, deciding again inside the commit.
+Its shape, from reading those places (2026-12-25; code not started):
+  - The rule is one function in `ath/meta/rules`, given the `Attr` and the time, used by `Namespace` and `merged::Edit`.
+    A file with no stored atime shows its mtime, so its first read qualifies.
+  - `Edit` stores only `FileRecord::atime`: no `attr_stamp`, no ctime. `Engine` goes through `on_inode`, so a file removed
+    and still held is served from its kept copy.
+  - The client protocol gets a message of its own, refused by the store node for a read-only capability as every change
+    is; it goes in each list that names `Readlink` or `Setattr`: `message`, `capability`, `requests`, `session`,
+    `remote_session`, `remote_metadata`, and the fuzz seeds.
+  - `fs::OpenFlags` gains the `O_NOATIME` flag, which `ath/mount/mount.cpp:30` reads from the open's flags;
+    `fs::Limits` or `mount::Options` carries the setting, off by default.
+  - Tests: the rule's cases in `meta_namespace_test`, no commit when it does not hold in the engine's tests, no conflict and
+    the later atime in `merged_merge_test`, one at a time and `O_NOATIME` in `fs_filesystem_test`, the message in the
+    client's tests. Run with a copy of `build/full.zsh`. Baseline: 1066 of 1066.
+LDC was told on 2026-12-25 that write-back by age and the collector's walk are done.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
