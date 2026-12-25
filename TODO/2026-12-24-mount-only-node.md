@@ -303,9 +303,15 @@ nobody is granted those bytes while the old lease stands; and one that finds not
 is right, but for one defect of 4d in `move_calls`, found by reading:
 
 - **An unlock or a forget whose caller was told `timed_out`, under way at a move, is dropped**, so `lose_lease` does not see
-  it. A holder that gave up its last bytes itself is marked lost, and its next lock fails. The mend: `move_calls` keeps
-  what `resend` already sends again unasked, and sends it to the new node. A `Release` so kept also gives its hold back,
-  which was known and left at 4d. A forced test for each, red first.
+  it. A holder that gave up its last bytes itself is marked lost, and its next lock fails. The unlock is not to be sent
+  again unasked: made late, it could undo a lock taken since, which is why `resend` voids it. The mend: `move_calls` keeps
+  on the holder's record what such a call was giving up, and `lose_lease` takes that as given up, as it does a queued
+  unlock. Where the lease was not lost, the takeover says what is held, and `RemoteLocks` asks for the unlock again.
+- **A `Release` in the same place** is dropped too, and its hold is restored and stays until the session ends (known and
+  left at 4d). It is kept and sent to the new node: holds count, so one made late undoes nothing newer. A `Hold` so
+  dropped stays dropped: its caller was told it has none.
+
+A forced test for each of the two, red first.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
