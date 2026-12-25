@@ -566,69 +566,70 @@ void carry(C& c, Of<C, Tested>& v) {
 }
 
 // The inodes an operation names. Each operation is named, so that a new one does not compile until it is
-// decided here.
+// decided here. `C` is Writing for one that is only read, and Reading for one that may be changed.
+template <typename C>
 struct NamedBy {
-  using Inodes = std::vector<meta::InodeRef>;
+  using Inodes = std::vector<Of<C, meta::InodeRef>*>;
   Inodes operator()(const Begin&) const { return {}; }
   Inodes operator()(const Renew&) const { return {}; }
   Inodes operator()(const End&) const { return {}; }
-  Inodes operator()(const Getattr& v) const { return {v.ino}; }
-  Inodes operator()(const Lookup& v) const { return {v.parent}; }
-  Inodes operator()(const Readdir& v) const { return {v.dir}; }
-  Inodes operator()(const Readlink& v) const { return {v.ino}; }
-  Inodes operator()(const Make& v) const { return {v.parent}; }
-  Inodes operator()(const Link& v) const { return {v.ino, v.parent}; }
-  Inodes operator()(const Unlink& v) const { return {v.parent}; }
-  Inodes operator()(const Rmdir& v) const { return {v.parent}; }
-  Inodes operator()(const Rename& v) const { return {v.parent, v.new_parent}; }
-  Inodes operator()(const Setattr& v) const { return {v.ino}; }
-  Inodes operator()(const Getxattr& v) const { return {v.ino}; }
-  Inodes operator()(const Listxattr& v) const { return {v.ino}; }
-  Inodes operator()(const Setxattr& v) const { return {v.ino}; }
-  Inodes operator()(const Removexattr& v) const { return {v.ino}; }
-  Inodes operator()(const Hold& v) const { return {v.ino}; }
-  Inodes operator()(const Release& v) const { return {v.ino}; }
+  Inodes operator()(Of<C, Getattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Lookup>& v) const { return {&v.parent}; }
+  Inodes operator()(Of<C, Readdir>& v) const { return {&v.dir}; }
+  Inodes operator()(Of<C, Readlink>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Make>& v) const { return {&v.parent}; }
+  Inodes operator()(Of<C, Link>& v) const { return {&v.ino, &v.parent}; }
+  Inodes operator()(Of<C, Unlink>& v) const { return {&v.parent}; }
+  Inodes operator()(Of<C, Rmdir>& v) const { return {&v.parent}; }
+  Inodes operator()(Of<C, Rename>& v) const { return {&v.parent, &v.new_parent}; }
+  Inodes operator()(Of<C, Setattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Getxattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Listxattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Setxattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Removexattr>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Hold>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Release>& v) const { return {&v.ino}; }
   Inodes operator()(const Statfs&) const { return {}; }
-  Inodes operator()(const Extents& v) const { return {v.ino}; }
-  Inodes operator()(const Get& v) const { return {v.file}; }
+  Inodes operator()(Of<C, Extents>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Get>& v) const { return {&v.file}; }
   Inodes operator()(const Put&) const { return {}; }
   Inodes operator()(const Unstage&) const { return {}; }
-  Inodes operator()(const Write& v) const { return {v.ino}; }
-  Inodes operator()(const Append& v) const { return {v.ino}; }
-  Inodes operator()(const Punch& v) const { return {v.ino}; }
-  Inodes operator()(const TakeLock& v) const { return {v.want.place.inode}; }
+  Inodes operator()(Of<C, Write>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Append>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Punch>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, TakeLock>& v) const { return {&v.want.place.inode}; }
   Inodes operator()(const InterruptLock&) const { return {}; }
-  Inodes operator()(const Unlock& v) const { return {v.place.inode}; }
-  Inodes operator()(const ForgetHolder& v) const { return {v.place.inode}; }
-  Inodes operator()(const TestLock& v) const { return {v.want.place.inode}; }
-  Inodes operator()(const RecordFlush& v) const { return {v.file}; }
-  Inodes operator()(const ConfirmChange& v) const { return {v.place.inode}; }
-  Inodes operator()(const LockStands& v) const { return {v.file}; }
-  Inodes operator()(const TakeOver& v) const { return {v.place.inode}; }
+  Inodes operator()(Of<C, Unlock>& v) const { return {&v.place.inode}; }
+  Inodes operator()(Of<C, ForgetHolder>& v) const { return {&v.place.inode}; }
+  Inodes operator()(Of<C, TestLock>& v) const { return {&v.want.place.inode}; }
+  Inodes operator()(Of<C, RecordFlush>& v) const { return {&v.file}; }
+  Inodes operator()(Of<C, ConfirmChange>& v) const { return {&v.place.inode}; }
+  Inodes operator()(Of<C, LockStands>& v) const { return {&v.file}; }
+  Inodes operator()(Of<C, TakeOver>& v) const { return {&v.place.inode}; }
 };
 
-// The inodes an answer gives, each named likewise.
+// The attributes an answer gives, each named likewise.
+template <typename C>
 struct GivenBy {
-  using Inodes = std::vector<meta::InodeRef>;
-  static meta::InodeRef of(const meta::Attr& attr) { return {attr.ino, attr.generation}; }
-  Inodes operator()(const Nothing&) const { return {}; }
-  Inodes operator()(const meta::Attr& v) const { return {of(v)}; }
-  Inodes operator()(const meta::DirPage& v) const {
-    Inodes out;
+  using Attributes = std::vector<Of<C, meta::Attr>*>;
+  Attributes operator()(const Nothing&) const { return {}; }
+  Attributes operator()(Of<C, meta::Attr>& v) const { return {&v}; }
+  Attributes operator()(Of<C, meta::DirPage>& v) const {
+    Attributes out;
     out.reserve(v.entries.size());
-    for (const auto& entry : v.entries) out.push_back(of(entry.attr));
+    for (auto& entry : v.entries) out.push_back(&entry.attr);
     return out;
   }
-  Inodes operator()(const std::string&) const { return {}; }
-  Inodes operator()(const Bytes&) const { return {}; }
-  Inodes operator()(const std::vector<std::string>&) const { return {}; }
-  Inodes operator()(const meta::StatFs&) const { return {}; }
-  Inodes operator()(const data::ExtentRange&) const { return {}; }
-  Inodes operator()(const meta::Appended& v) const { return {of(v.attr)}; }
-  Inodes operator()(const data::PieceRef&) const { return {}; }
-  Inodes operator()(const Tested&) const { return {}; }
-  Inodes operator()(const ProvenLease&) const { return {}; }
-  Inodes operator()(const TakenOver&) const { return {}; }
+  Attributes operator()(const std::string&) const { return {}; }
+  Attributes operator()(const Bytes&) const { return {}; }
+  Attributes operator()(const std::vector<std::string>&) const { return {}; }
+  Attributes operator()(const meta::StatFs&) const { return {}; }
+  Attributes operator()(const data::ExtentRange&) const { return {}; }
+  Attributes operator()(Of<C, meta::Appended>& v) const { return {&v.attr}; }
+  Attributes operator()(const data::PieceRef&) const { return {}; }
+  Attributes operator()(const Tested&) const { return {}; }
+  Attributes operator()(const ProvenLease&) const { return {}; }
+  Attributes operator()(const TakenOver&) const { return {}; }
 };
 
 template <typename C>
@@ -677,8 +678,21 @@ std::optional<Message> read(std::span<const uint8_t> bytes) {
 
 }  // namespace
 
-std::vector<meta::InodeRef> inodes_of(const Operation& operation) { return std::visit(NamedBy{}, operation); }
-std::vector<meta::InodeRef> inodes_of(const Result& result) { return std::visit(GivenBy{}, result); }
+std::vector<meta::InodeRef> inodes_of(const Operation& operation) {
+  std::vector<meta::InodeRef> out;
+  for (const meta::InodeRef* ino : std::visit(NamedBy<Writing>{}, operation)) out.push_back(*ino);
+  return out;
+}
+std::vector<meta::InodeRef*> inodes_in(Operation& operation) { return std::visit(NamedBy<Reading>{}, operation); }
+
+std::vector<meta::InodeRef> inodes_of(const Result& result) {
+  const auto given = std::visit(GivenBy<Writing>{}, result);
+  std::vector<meta::InodeRef> out;
+  out.reserve(given.size());
+  for (const meta::Attr* attr : given) out.emplace_back(attr->ino, attr->generation);
+  return out;
+}
+std::vector<meta::Attr*> attributes_in(Result& result) { return std::visit(GivenBy<Reading>{}, result); }
 
 Bytes encode(const Request& request) { return write(request); }
 Bytes encode(const Response& response) { return write(response); }

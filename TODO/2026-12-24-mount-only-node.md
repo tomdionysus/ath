@@ -318,12 +318,14 @@ For writing the four classes (read from `message.h`, `Session`, `RemoteSession` 
 
 - **`RemoteVolume`** is given the `RemoteSession`, `Begin`'s answer and the proofs' bound. It turns `root_ino` into the client's
   root in an operation, adds the proofs in the order of `inodes_of`, asks, keeps the proofs of an answer
-  (`Response::proofs` is in the order of `inodes_of(result)`), and turns the root back in every `Attr`. `inodes_of` gives copies,
-  so the turning needs a visit of its own, which names each operation as `NamedBy` does. The proofs are kept before the
-  answer is posted, since its caller may ask with that inode at once.
+  (`Response::proofs` is in the order of `inodes_of(result)`), and turns the root back in every `Attr`. The turning uses
+  `inodes_in` and `attributes_in`, which point into the message, so no `Put`'s bytes are copied. The proofs are kept before the
+  caller's `done` runs, since it may ask with that inode at once.
 - **A proof a lock needs may outlive the hold.** An unlock or a give-back is asked until it is made, perhaps after the file's
-  `Release`. So `RemoteLocks` keeps the proofs of a place with its holder's record, from the first request there, and asks
-  with those.
+  `Release`. So `RemoteLocks` pins the inode of a place, with `RemoteVolume`'s `pin` and `unpin`, for as long as it has a
+  holder's record there; the proofs stay in one keeper.
+- **`Hold` pins** when it is asked, and unpins if it is known not to have been made. One granted after its caller was told it
+  was in doubt stays pinned, and `RemoteMetadata` releases it.
 - **`Release` unpins** when its answer comes or when it is over, never when it is asked: it may be sent again.
 - **Answers.** `Tested` has no owner: `Table::Conflict` is given an empty `Owner`, its process and its range. `ProvenLease` is
   success. A lock request may be answered with an `Error` (`stale`, `again`, or the capability's refusal), which

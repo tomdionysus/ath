@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: `RemoteVolume` (mount-only step 4e)
+
+What a client's ports share (`ath/client/remote_volume.h`, decisions 87 and 89): it sends each operation with the proofs of
+the inodes it names, keeps those that come with the answers, for as long as the inode is held or pinned and otherwise up to
+a bound, the longest unused going first, and turns the client's root into the kernel's inode 1 and back. An inode with no proof
+is answered `stale`, with nothing sent. The two-store-node fixture moved from `client_remote_session_test.cpp` to
+`test/fakes/client_nodes.h`; no test of it changed. Fourteen tests, all seen red over a stub that sent no proofs, then
+green; the suite once, 806 of 806, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## 2026-12-25: answers in doubt (mount-only step 4e)
 
 `client::RemoteSession` says when it answered `timed_out` or `cancelled` for a request it had sent (`Answer::in_doubt`),

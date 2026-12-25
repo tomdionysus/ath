@@ -94,10 +94,11 @@ Next, in order:
            (3) `in_doubt` and "over" in `RemoteSession`: done, 792 of 792 (`COMPLETED.md`). The late answer of a request sent
            again as an `InterruptLock` is passed on only when it is a lock granted, as it does not say which it answers.
            The ports, `Session`, `RemoteSession` and `RegisterLocks` were read for the four classes; what that settled is in the
-           client paper, "For writing the four classes". No file of theirs exists yet, and no cores are claimed.
-           Next, in `ath/client/`: headers and stubs of `RemoteVolume`, `RemoteMetadata`,
-           `RemotePieces` and `RemoteLocks`, then their red run (neptune, the private
-           prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
+           client paper, "For writing the four classes". They are written one at a time, each red over a stub first.
+           (4) `RemoteVolume`: done, 806 of 806 (`COMPLETED.md`). The tests of the other three derive from
+           `test/fakes/client_nodes.h`, the two-store-node fixture.
+           Next: `RemoteMetadata`, with its header, a stub and its tests, red first (neptune, the private prefix).
+           Then `RemoteMetadata`, `RemotePieces` and `RemoteLocks`, with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for

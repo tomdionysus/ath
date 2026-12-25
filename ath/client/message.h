@@ -275,6 +275,8 @@ using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Read
                                ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver>;
 // The inodes `operation` names, in the order declared.
 std::vector<meta::InodeRef> inodes_of(const Operation& operation);
+// The same where they stand in it, to be changed there.
+std::vector<meta::InodeRef*> inodes_in(Operation& operation);
 
 struct Request {
   // The client's number for it, higher than any before it in the session, which its answer names. Sent
@@ -310,6 +312,8 @@ using Result = std::variant<Nothing, meta::Attr, meta::DirPage, std::string, dat
                             meta::Appended, data::PieceRef, Tested, ProvenLease, TakenOver>;
 // The inodes whose attributes `result` gives, in order.
 std::vector<meta::InodeRef> inodes_of(const Result& result);
+// Those attributes where they stand in it, to be changed there.
+std::vector<meta::Attr*> attributes_in(Result& result);
 
 struct Response {
   uint64_t number = 0;
@@ -323,6 +327,7 @@ struct Response {
   // One for each of inodes_of(result), and not carried when it is not.
   std::vector<Proof> proofs = {};
 };
+inline bool succeeded(const Response& response) { return response.fault == Fault::none && response.error == meta::Error::none; }
 
 data::Bytes encode(const Request& request);
 data::Bytes encode(const Response& response);

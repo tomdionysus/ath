@@ -18,8 +18,6 @@ namespace {
 // The store node could not decide in time, as told from its verdict.
 bool undecided(const Response& response) { return response.fault == Fault::timed_out || response.fault == Fault::unavailable; }
 
-bool succeeded(const Response& response) { return response.fault == Fault::none && response.error == meta::Error::none; }
-
 Response fault_of(Fault fault) {
   Response out;
   out.fault = fault;

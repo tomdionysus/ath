@@ -12,7 +12,6 @@
 
 #include <gtest/gtest.h>
 
-#include <boost/asio/io_context.hpp>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -21,13 +20,7 @@
 #include <vector>
 
 #include "ath/client/remote_session.h"
-#include "ath/client/session.h"
-#include "ath/test/fakes/client_fakes.h"
-#include "ath/test/fakes/data_fakes.h"
-#include "ath/test/fakes/fs_fakes.h"
-#include "ath/test/fakes/lock_fakes.h"
-#include "ath/test/fakes/meta_fakes.h"
-#include "dannan/crypto/openssl/adapters.h"
+#include "ath/test/fakes/client_nodes.h"
 
 namespace ath::client {
 namespace {
@@ -43,105 +36,10 @@ HeadClock clock_of(uint8_t author, uint64_t sequence) {
   return {{id, sequence}};
 }
 
-InodeRef ref(const meta::Attr& attr) { return {attr.ino, attr.generation}; }
-
-class ClientRemoteSessionTest : public ::testing::Test {
+class ClientRemoteSessionTest : public test::ClientNodes {
  protected:
   using Answer = RemoteSession::Answer;
   using Answers = std::shared_ptr<std::vector<Answer>>;
-
-  // One client's session on a store node, with the locks that node runs for it.
-  struct Served {
-    std::unique_ptr<test::MountLocks> locks;
-    std::unique_ptr<Session> session;
-  };
-  // A store node. It forgets the client when it restarts, and a Begin starts anew; what it served
-  // before is kept aside, its locks not given up.
-  struct StoreNode {
-    std::vector<Served> served;
-    bool knows = false;
-    test::FenceFake fence;
-    test::StagePinsFake pins;
-
-    test::MountLocks& locks() { return *served.back().locks; }
-  };
-
-  ClientRemoteSessionTest() {
-    file = made("f", Type::regular);
-    capability.id.fill(9);
-    capability.root = meta::root_ino;
-    metadata.getattr(meta::root_ino, 1s, io.get_executor(), [&](auto got) { capability.root = ref(got.value.value); });
-    tasks.drain();
-    capability.expires_ms = wall.unix_ms() + 3'600'000;
-    token.fill(4);
-    for (StoreNode* node : {&first, &second}) {
-      connection.nodes.push_back({[this, node](const Request& request, Requests::Send send) { serve(*node, request, std::move(send)); }});
-    }
-    timing.longest_wait = 1s;
-  }
-
-  InodeRef made(const std::string& name, Type type) {
-    InodeRef out;
-    metadata.make(meta::root_ino, name, {type, 0755, 0, ""}, {}, 1s, io.get_executor(), [&](auto got) {
-      ASSERT_TRUE(got.ok() && got.value.ok()) << name;
-      out = ref(got.value.value);
-    });
-    tasks.drain();
-    return out;
-  }
-  bool exists(const std::string& name) {
-    bool out = false;
-    metadata.lookup(meta::root_ino, name, 1s, io.get_executor(), [&](auto got) { out = got.ok() && got.value.ok(); });
-    tasks.drain();
-    return out;
-  }
-
-  void serve(StoreNode& node, const Request& request, Requests::Send send) {
-    if (std::holds_alternative<Begin>(request.operation)) {
-      Served next;
-      next.locks = std::make_unique<test::MountLocks>(cluster, tasks, time, io.get_executor(), ++tag, lock::Renewal::when_asked);
-      lock::RegisterLocks& locks = next.locks->locks;
-      next.session = std::make_unique<Session>(
-          tag, capability,
-          Session::Services{metadata, pieces, hash, node.pins, locks,
-                            [&locks](auto deadline, auto executor, auto done) { locks.keep(deadline, executor, std::move(done)); },
-                            [&locks](auto executor, auto done) { locks.lease(executor, std::move(done)); },
-                            [&locks](const TakeOver& over, auto deadline, auto executor, auto done) {
-                              locks.take_over(over.place, over.holder, over.pid, over.under.lease, deadline, executor, std::move(done));
-                            },
-                            node.fence, [&node] { return node.fence.head(); }, handles, wall, time},
-          io.get_executor());
-      node.served.push_back(std::move(next));
-      node.knows = true;
-    }
-    if (!node.knows) return send(Response{request.number, Fault::refused, Error::none, {}, {}, {}});
-    node.served.back().session->ask(request, std::move(send));
-  }
-
-  void open() {
-    remote = std::make_unique<RemoteSession>(connection, token, time, tasks.schedule(), [] { return uint64_t{0}; }, limits, timing, io.get_executor());
-  }
-  // Begins on the first store node.
-  void start() {
-    open();
-    std::optional<Response> got;
-    remote->start(5s, io.get_executor(), [&](Response response) { got = std::move(response); });
-    tasks.drain();
-    ASSERT_TRUE(got);
-    ASSERT_EQ(got->fault, Fault::none);
-  }
-  // The store nodes are both gone, and the client knows.
-  void cut() {
-    for (auto& node : connection.nodes) node.up = false;
-    connection.drop();
-    tasks.drain();
-  }
-  // Only the second is back, and the client has found it.
-  void move() {
-    connection.nodes[1].up = true;
-    tasks.pass(1s);
-    ASSERT_EQ(connection.server(), 1u);
-  }
 
   std::vector<Proof> proofs_of(const Operation& operation) const {
     std::vector<Proof> out;
@@ -183,27 +81,6 @@ class ClientRemoteSessionTest : public ::testing::Test {
   }
   Unlock unlock_of(uint64_t holder) const { return {lock::Place(file), {lock::Kind::flock, holder}, 0, lock::last_byte}; }
   LockStands stands_of(uint64_t holder) const { return {file, {lock::Kind::flock, holder}}; }
-
-  boost::asio::io_context io;
-  test::TimeFake time;
-  test::WallFake wall;
-  test::MetadataFake metadata{wall, {}};
-  test::PieceStoreFake pieces;
-  test::HashFake hash;
-  test::TasksFake tasks{io, time};
-  test::LockCluster cluster;
-  dannan::crypto::openssl::EvpHmac mac{dannan::crypto::algorithm::sha384};
-  Handles handles{mac, dannan::crypto::Secret(std::vector<uint8_t>(32, 1))};
-  Capability capability;
-  SessionToken token{};
-  InodeRef file;
-  uint8_t tag = 10;
-  test::MountLocks others{cluster, tasks, time, io.get_executor(), 2};
-  StoreNode first, second;
-  test::ConnectionFake connection{time};
-  RemoteSession::Limits limits;
-  RemoteSession::Timing timing;
-  std::unique_ptr<RemoteSession> remote;
 };
 
 TEST_F(ClientRemoteSessionTest, TheStartAnswersWithTheRootAndEveryRequestIsAnswered) {
@@ -213,7 +90,7 @@ TEST_F(ClientRemoteSessionTest, TheStartAnswersWithTheRootAndEveryRequestIsAnswe
   const Answers early = send(Getattr{file});
   ASSERT_TRUE(got);
   ASSERT_TRUE(std::holds_alternative<meta::Attr>(got->result));
-  EXPECT_EQ(ref(std::get<meta::Attr>(got->result)), capability.root);
+  EXPECT_EQ(test::ref_of(std::get<meta::Attr>(got->result)), capability.root);
   EXPECT_EQ(only(early).response.fault, Fault::none);
   EXPECT_EQ(ask(make_of("x")).error, Error::none);
   EXPECT_TRUE(exists("x"));
