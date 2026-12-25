@@ -44,20 +44,12 @@ Next, in order:
      as long as the process runs, except a head set aside, a recovery or a restored copy. To do here once the
      contract is written: what becomes of the locks held on a node when one of those three happens. Ath makes no
      stopgap, and serves no lock across nodes before the mend.
-     Collection of the registers, before 0.1.0: DESIGNED, draft 2, `TODO/2026-12-25-register-collection.md`, from
-     reading only. A removed table's fence is first joined into a kept floor clock, which a request that finds no
-     table waits for. `held_by_all()` was dropped: Dagda says it does not promise what is needed. Dannan's
-     conditional forget is proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not
-     forgotten. Part a, reading the floor, is DONE (`TODO/COMPLETED.md`,
-     2026-12-25, 994 of 994). b1, raising the floor and an empty table
-     leaving no register, is DONE too (996 of 996). b2, `lock::Collector`, is DONE (1009 of
-     1009); the root is to make one, give its `released` to each `RegisterLocks`, and stop it after them. NEXT:
-     b3. The walk of the node's own acceptor store at start and after a member is retired. In two pieces.
-         b3a, `lock::Walk` over the port `lock::KeptNames`, is DONE (1025 of 1025).
-         b3b, NEXT: `KeptNames`' real adapter over `DurableStore::records` (the slots, sorted) and `page` (`values`
-         false, so no disk is read); the cursor is a slot and a name; a name that is no table's or lease's is skipped.
-         Tests over a real DurableStore, on the simulated disk Dagda's `agree_durable_store_test.cpp` uses.
-         The root then begins a walk at start and after a member is retired, and stops it before the collector.
+     Collection of the registers, before 0.1.0: BUILT (parts a and b, 1030 of 1030; decision 101,
+     `TODO/2026-12-25-register-collection.md`, `TODO/COMPLETED.md`). Left to the root: make one `lock::Collector`, give
+     its `released` to each `RegisterLocks` and its `collect` to one `lock::Walk` over `adapters::StoredLockNames` on
+     the registers' DurableStore; begin the walk at start and after a member is retired. Stop the locks, then the walk,
+     then the collector, and the store's completion executor before the store goes.
+     Dannan's conditional forget is proposed for 0.16.0, its maintainer's yes awaited.
      Clear and do not forget until Dannan's call ships.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),

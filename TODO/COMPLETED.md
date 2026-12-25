@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the names of the lock registers a node keeps (part b3b, decision 101)
+
+`adapters::StoredLockNames`, the real `lock::KeptNames`, over the slots and names of Dagda's `DurableStore`; no value is
+read. Five tests over the real store on Dannan's simulated disk: four red over a stub (the fifth, an empty store, passes
+over it too), then the 22 named green; the suite once, 1030 of 1030, on neptune (private prefix: Dannan 0.15.0, Dagda
+31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a. Without a test of its own: a store that cannot be
+read (`failed`), which Dagda does not answer when no values are asked for. So the collection of the lock and name
+registers is built; left are the root's wiring and the conditional forget.
+
 ## 2026-12-25: a node walks the lock registers it keeps (part b3a, decision 101)
 
 `lock::Walk` over the new port `lock::KeptNames`: a page at a time, it ends the leases of mounts that stopped renewing
@@ -9,7 +18,6 @@ them, drops their locks, and hands the places left with no owner to `Collector::
 for. `lease_named` reads a lease back from its register's name, and the lock register fuzz target reads it too
 (compiled into the tests; no fuzzing run). 16 new tests: all red over stubs, then the 130 of those files green; the suite once, 1025 of 1025, on
 neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a.
-`KeptNames` has only its fake so far.
 
 ## 2026-12-25: a lock table nobody holds a lock in goes (part b2, decision 101)
 

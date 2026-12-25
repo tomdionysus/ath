@@ -13,6 +13,7 @@ add_executable(ath_tests
   adapters_message_stream_test.cpp
   adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
+  adapters_stored_lock_names_test.cpp
   adapters_stream_connection_test.cpp
   client_capabilities_test.cpp
   client_capability_test.cpp
@@ -36,8 +37,8 @@ add_executable(ath_tests
   ioc_check_test.cpp
   lock_collector_test.cpp
   lock_locks_test.cpp
-  lock_walk_test.cpp
   lock_table_test.cpp
+  lock_walk_test.cpp
   merged_convergence_test.cpp
   merged_edit_test.cpp
   merged_engine_test.cpp
