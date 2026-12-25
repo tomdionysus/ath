@@ -172,6 +172,11 @@ class RemoteSession {
     // has gone.
     uint64_t session = 0;
     TimePoint until;
+    // The number of the last lock granted, and what unlocks sent after it were giving up when a move left
+    // them unanswered, their callers having been told timed_out. They are not sent again: nothing else
+    // would say that the holder does not miss those bytes.
+    uint64_t taken = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> given_up;
     // Lost at a move: the holder is told so until it is forgotten.
     bool lost = false;
   };

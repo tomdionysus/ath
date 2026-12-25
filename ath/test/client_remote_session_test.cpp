@@ -508,6 +508,54 @@ TEST_F(ClientRemoteSessionTest, AHolderThatGaveAllUpHasNothingToLose) {
   EXPECT_EQ(ask(lock_of(1)).fault, Fault::none);
 }
 
+TEST_F(ClientRemoteSessionTest, AHolderWhoseUnlockTimedOutBeforeTheMoveHasNothingToLose) {
+  start();
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  // Made, and its answer lost.
+  connection.lose_answers = true;
+  const Answers unlocked = send(unlock_of(1), 2s);
+  ASSERT_TRUE(cluster.table(file).owners().empty());
+  tasks.pass(2s);
+  ASSERT_EQ(only(unlocked).response.fault, Fault::timed_out);
+  connection.lose_answers = false;
+  cut();
+  move();
+  EXPECT_EQ(connection.sent_of<TakeOver>().size(), 1u);
+  EXPECT_EQ(ask(lock_of(1)).fault, Fault::none);
+  // Not sent again, or it would have undone the lock taken since.
+  EXPECT_EQ(connection.sent_of<Unlock>().size(), 1u);
+  EXPECT_EQ(ask(stands_of(1)).fault, Fault::none);
+}
+
+TEST_F(ClientRemoteSessionTest, ALockTakenSinceAnUnlockTimedOutIsStillToldAsLost) {
+  start();
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  connection.loses_answer = [](const Request& request) { return std::holds_alternative<Unlock>(request.operation); };
+  const Answers unlocked = send(unlock_of(1), 2s);
+  tasks.pass(2s);
+  ASSERT_EQ(only(unlocked).response.fault, Fault::timed_out);
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  connection.loses_answer = nullptr;
+  cut();
+  first.locks().end_lease();
+  move();
+  EXPECT_EQ(ask(stands_of(1)).fault, Fault::failed);
+}
+
+TEST_F(ClientRemoteSessionTest, AReleaseThatTimedOutBeforeTheMoveLeavesNoHold) {
+  start();
+  ASSERT_EQ(ask(Hold{file}).error, Error::none);
+  connection.lose_answers = true;
+  const Answers released = send(Release{file}, 2s);
+  tasks.pass(2s);
+  ASSERT_EQ(only(released).response.fault, Fault::timed_out);
+  connection.lose_answers = false;
+  cut();
+  move();
+  EXPECT_EQ(released->size(), 1u);
+  EXPECT_EQ(ask(Release{file}).error, Error::invalid) << "the hold went along, and nobody is left to release it";
+}
+
 TEST_F(ClientRemoteSessionTest, ALockWaitedForAtTheMoveIsWaitedForOnTheNewNode) {
   start();
   ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);

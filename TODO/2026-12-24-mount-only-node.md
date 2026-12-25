@@ -300,18 +300,15 @@ from the first, which the repeated write must then name; whether `end_session` s
 
 Checked in `RegisterLocks::move_over`: a takeover finds less than was recorded only after the holder's own unlock, as
 nobody is granted those bytes while the old lease stands; and one that finds nothing answers `failed`. So `restore_lease`
-is right, but for one defect of 4d in `move_calls`, found by reading:
+is right. What a move does with a request whose caller was already told `timed_out`:
 
-- **An unlock or a forget whose caller was told `timed_out`, under way at a move, is dropped**, so `lose_lease` does not see
-  it. A holder that gave up its last bytes itself is marked lost, and its next lock fails. The unlock is not to be sent
-  again unasked: made late, it could undo a lock taken since, which is why `resend` voids it. The mend: `move_calls` keeps
-  on the holder's record what such a call was giving up, and `lose_lease` takes that as given up, as it does a queued
-  unlock. Where the lease was not lost, the takeover says what is held, and `RemoteLocks` asks for the unlock again.
-- **A `Release` in the same place** is dropped too, and its hold is restored and stays until the session ends (known and
-  left at 4d). It is kept and sent to the new node: holds count, so one made late undoes nothing newer. A `Hold` so
-  dropped stays dropped: its caller was told it has none.
-
-A forced test for each of the two, red first.
+- **An unlock or a forget** is not sent again: made late, it could undo a lock taken since, which is why `resend` voids it
+  too. What it was giving up is kept on the holder's record, unless a lock was granted after it was sent, and
+  `lose_lease` takes that as given up, as it does a queued unlock's; so a holder that gave up its last bytes is not told
+  that it lost them. Where the lease was not lost, the takeover says what is held, and `RemoteLocks` asks for the unlock
+  again.
+- **A `Release`** is kept and sent to the new node: holds count, so one made late undoes nothing newer. A `Hold` is
+  dropped, as its caller was told that it has none.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses

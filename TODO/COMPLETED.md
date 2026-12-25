@@ -2,6 +2,18 @@
 
 The record, newest first, with the gate counts.
 
+## An unlock and a release timed out before a move (mount-only machine, step 4d's mend, 2026-12-25)
+
+Two defects of `client::RemoteSession`, found by reading. `move_calls` dropped every request whose caller had been told
+`timed_out`. A holder whose last unlock was among them was then told it had lost a lock it gave up itself, and could not
+lock again; and a hold whose release was among them went along and stayed until the session ended. What such an unlock or
+forget was giving up is now kept as given up, unless a lock was granted after it, and it is not sent again; a release is.
+
+Red first: `AHolderWhoseUnlockTimedOutBeforeTheMoveHasNothingToLose` and
+`AReleaseThatTimedOutBeforeTheMoveLeavesNoHold` failed. `ALockTakenSinceAnUnlockTimedOutIsStillToldAsLost` guards the
+mend and passed before it. A timed-out `ForgetHolder` takes the same path and has no test of its own. Then 30 of 30, and
+the suite once: 777 of 777 (774 before), on Dannan 0.15.0 and Dagda 31dd64440. `check` passed.
+
 ## The client's session (mount-only machine, step 4d, 2026-12-25)
 
 `client::RemoteSession` keeps a client's session over whichever store node it is on (decision 90; the paper, "How

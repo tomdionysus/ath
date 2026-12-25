@@ -85,10 +85,11 @@ Next, in order:
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
         e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
-           three ports"; next, first, the defect of 4d named there (`move_calls` drops a timed-out unlock), red then green; then
-           its open points, headers, stubs and the red run. The three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
-           engine has committed it, and the client's `fsync` answers only on that answer. A lock granted after its
-           caller was told `timed_out` or `cancelled` is given back.
+           three ports"; the two defects of 4d named there are mended, 777 of 777
+           (`COMPLETED.md`). Next: the paper's open points, headers, stubs and the red run of the three remote ports,
+           with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
+           and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
+           or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
         any-uid ones, the real `Connection`. Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with

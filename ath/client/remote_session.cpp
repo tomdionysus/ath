@@ -307,8 +307,22 @@ void RemoteSession::move_calls() {
   std::vector<CallPtr> waiting;
   std::vector<CallPtr> others;
   for (const CallPtr& call : calls) {
-    call->request.number = 0;
-    if (call->answered) continue;
+    const uint64_t number = std::exchange(call->request.number, 0);
+    if (call->answered) {
+      const auto gave_up = [this, number](const lock::Place& place, const lock::Holder& holder, uint64_t from, uint64_t to) {
+        const auto leased = _leases.find({place, holder});
+        if (leased != _leases.end() && leased->second.taken < number) leased->second.given_up.emplace_back(from, to);
+      };
+      if (const auto* unlock = std::get_if<Unlock>(&call->request.operation)) {
+        gave_up(unlock->place, unlock->holder, unlock->first, unlock->last);
+      } else if (const auto* forget = std::get_if<ForgetHolder>(&call->request.operation)) {
+        gave_up(forget->place, forget->holder, 0, lock::last_byte);
+      } else if (std::holds_alternative<Release>(call->request.operation)) {
+        // Its hold goes along, and is still to be let go.
+        others.push_back(call);
+      }
+      continue;
+    }
     if (call->interrupted) {
       fail(call, Fault::cancelled);
       continue;
@@ -380,6 +394,7 @@ void RemoteSession::restore_lease(const LeasedKey& key) {
       now.under = over->under;
       now.ranges = over->ranges;
       now.session = _session;
+      now.given_up.clear();
     }
     restore();
   });
@@ -390,6 +405,7 @@ void RemoteSession::lose_lease(const LeasedKey& key) {
   Leased& leased = _leases.at(key);
   // An unlock that may have been made already and is sent again is taken as made.
   lock::Ranges left = leased.ranges;
+  for (const auto& [from, to] : leased.given_up) left = lock::lay(left, from, to, std::nullopt);
   for (const CallPtr& call : _others) {
     if (const auto* unlock = std::get_if<Unlock>(&call->request.operation); unlock != nullptr && LeasedKey(unlock->place, unlock->holder) == key) {
       left = lock::lay(left, unlock->first, unlock->last, std::nullopt);
@@ -543,6 +559,7 @@ void RemoteSession::record(const Call& call, const Response& response) {
     leased.proofs = call.request.proofs;
     leased.under = *under;
     leased.session = _session;
+    leased.taken = call.request.number;
     leased.ranges = lock::lay(leased.ranges, take->want.range.first, take->want.range.last, take->want.range.mode);
     return;
   }
