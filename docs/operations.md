@@ -187,12 +187,15 @@ P.1 and P.5, and these additions.
 - **M.3** Convergence: any two nodes that hold the same heads hold the same namespace, whatever order the heads
   arrived in. The merge is deterministic and reads only the two heads.
 - **M.4** A write returns once its bytes are in the node's local spool, before they are durable, as on a local
-  filesystem; a group commit makes them durable on the node's disk within a bound. `fsync` returns once the file's
-  data and every change to it (its creation and renames included) are durable on the node's disk and published:
-  its pieces stored in Dagda to quorum, or `EIO`, and the change committed in the namespace. It does not wait for
-  other nodes to receive the change. So a node lost for good, before another has received it, can lose a change
-  whose `fsync` had answered. `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush`
-  asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
+  filesystem; a group commit makes them durable on the node's disk within a bound. Bytes a mount buffers are written
+  back once the oldest of a file's is `dirty_age` old (30 s by default, Linux's; zero is refused), whether or not
+  the file is ever synced or closed, and later writes do not put it off. A write-back that fails is tried again, the
+  wait doubling up to `dirty_retry_longest` (5 minutes by default), and what is dropped is told as A.6 says. `fsync`
+  returns once the file's data and every change to it (its creation and renames included) are durable on the node's
+  disk and published: its pieces stored in Dagda to quorum, or `EIO`, and the change committed in the namespace. It
+  does not wait for other nodes to receive the change. So a node lost for good, before another has received it, can
+  lose a change whose `fsync` had answered. `fdatasync` and `O_SYNC` follow A.4's split between data and times.
+  `flush` asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
 - **M.5** A full spool makes a write wait, by C.7, until there is room. The disk's free-space reserve and the
   journal's limit give `ENOSPC`. A single write larger than the whole spool is never refused for its size: it
   takes the spool in parts, each waiting for room, and its bytes are taken whole. A failed durability sync

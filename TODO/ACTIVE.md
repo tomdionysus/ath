@@ -27,24 +27,10 @@ forced test, seen red before its code and green after; the gate is `check` and `
 POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
 The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody, in this order: write-back by age, then a walk begun when the collector is full (the two
-gaps under "Law 2's shares" below; first because the one loses data), then relatime.
+Write-back by age (M.4, decision 105) is done, `TODO/COMPLETED.md`.
 
-Write-back by age, designed 2026-12-25, nothing written yet (`fs::Filesystem`; `docs/operations.md` M.4 and A.6 first):
-  - `fs::Limits` gets `dirty_age` (30 s, Linux's `dirty_expire_centisecs`), `dirty_retry_longest` (5 min) and
-    `write_back_call` (60 s, one write-back's deadline). The constructor throws `std::invalid_argument` for one that is
-    zero or less, as `merged::Engine` does, and takes a `Schedule` (four test files build a `Filesystem`: the fixtures in
-    `fs_filesystem_test`, `client_filesystem_test`, `mount_mount_test`, `adapters_fuse_session_test`; the first and the
-    second have a `TasksFake`).
-  - An inode holds when its oldest buffered byte is due: set by `place` if unset, so later writes do not put it off;
-    cleared when a round takes the bytes; set again by `end_round` when bytes are left after a failure, the wait doubling
-    from `dirty_age` to `dirty_retry_longest`, and back to `dirty_age` after a success.
-  - One timer for the whole `Filesystem`, booked only while something is buffered, never further ahead than `dirty_age`,
-    so no newer write can be due before it. One timer an inode would leave a booking for every file closed since.
-  - An inode with a round running is left alone and looked at again when the round ends: joining would bring the
-    write-back's deadline into an fsync's round.
-  - What a write-back drops is told by the next flush of each descriptor, as `tell_dropped` does already.
-  - The timer posts to the strand under a `weak_ptr` guard, as `lock::Collector` does, and does nothing after stop.
+Next there, waiting on nobody, in this order (LDC accepted it, 2026-12-25): a walk begun when the collector is full (the
+gap under "Law 2's shares" below), then relatime.
 
 Relatime is a mount option, off by default, and a new operation of `meta::Metadata`
 that the engine decides (T.6's rule; no change when it does not hold). `fs::Filesystem` asks for it after a read, a
@@ -116,7 +102,7 @@ Next, in order:
         thread, after the task ran and twice, and once cancelled the task never runs and what it holds is dropped.
         Holders of a `Schedule` here, by a search of 2026-12-25 (told to LDC): `adapters/` `head_fence`, `client_door`,
         `stream_connection`, `stored_lock_names`; `client/` `open_sessions`, `remote_locks`, `remote_session`; `lock/`
-        `register_locks`, `collector`, `walk`; `merged/` `engine`, `usage_counts`. Tests: `fakes/lock_fakes.h`,
+        `register_locks`, `collector`, `walk`; `merged/` `engine`, `usage_counts`; `fs/` `filesystem`. Tests: `fakes/lock_fakes.h`,
         `lock_locks`, `merged_convergence`, `merged_engine`, `merged_nodes`, `merged_usage_counts`, `node_space`,
         `client_capabilities`, `client_open_sessions`, `client_session`. No override of `Time` was found. At the repin,
         read each holder for a booking that can outlive it, and cancel it at stop: not yet looked at.
@@ -124,17 +110,14 @@ Next, in order:
         and its loader work (write-back) have no reserved share, no share that rises with the backlog and no option for
         either. The mechanism is Dannan 0.16.0's, item (g5): never-zero floors per class in its scheduler and worker
         pool, an idle node gives all, a live setter, figures per class. Ath uses it and writes none of its own (LDC,
-        2026-12-25). Checked by reading, 2026-12-25: none of the four waits for a quiet node, and two leave owed work undone.
+        2026-12-25). Checked by reading, 2026-12-25: none of the four waits for a quiet node, and one leaves owed work undone.
         - `Collector`: no such wait. `Collecting::quiet` is about one place, not the node: a timer already set is not put
           off by other places, and at three quarters of the bound the oldest are looked at without waiting.
         - `Walk`: no such wait; its waits are `lasts`, to time a lease, and the doubling one after a fault. GAP: the
           collector leaves a place past its bound to a walk, but a walk begins only at start and when a member is
           retired, so such a table can stay for as long as the node runs. Being full must begin a walk.
         - `UsageCounts`: no such wait: a count starts when the head moves, on the executor given.
-        - Write-back: no such wait, but GAP: nothing starts it. `fs::Filesystem` flushes for an fsync, a close, a release,
-          a lock given up, a size change or punch, want of room, or the stop, and has no timer. What is written to a file
-          kept open and never synced, under `dirty_bytes` (64 MiB) in all, stays in memory: no other node sees it and a
-          crash loses it, however old. To do: write-back by age, an option that refuses zero, by an injected `Schedule`.
+        - Write-back: no such wait. Its gap, that nothing began it by age, is mended (decision 105).
         At the 0.16.0 repin: the shares as documented options that refuse zero. `idle_for` in 3c-2 may only speed
         work up, never be what lets it run.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
@@ -1074,3 +1057,10 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 104. **Law 2 is reworded: background work must happen, with a reserved share (Tom, "Carry it as written", relayed by
     LDC, 2026-12-25; the text is Dagda's eed9af232).** `docs/principles-and-laws.md` has it with Ath's own work named,
     and invariant 7 follows it. The code does not meet it yet: see "Law 2's shares" in the ordered work.
+
+105. **A file is written back once its oldest buffered byte is 30 s old (2026-12-25).** M.4 promises a bound and nothing
+     kept it. `dirty_age` is Linux's `dirty_expire_centisecs`, the reference's value (decision 60). A failure is tried
+     again after a wait doubling from `dirty_age` to `dirty_retry_longest` (5 min), and one write-back has
+     `write_back_call` (60 s); zero is refused for each. One timer for the whole `Filesystem`, since a `Schedule` cannot
+     yet be cancelled and one an inode would leave a booking for every file closed. An fsync that joins a write-back
+     keeps its own deadline, and a write-back joins no round.

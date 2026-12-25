@@ -74,7 +74,7 @@ class MountTest : public ::testing::Test {
       : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
         cutter(1024),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, strand, session, fs::Limits{},
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, tasks.schedule(), strand, session, fs::Limits{},
                    dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")),
         mount(
             filesystem, strand, reach.port(), [] { return capacity_bytes; }, options,

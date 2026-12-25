@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 #include "ath/meta/rules.h"
@@ -93,6 +94,8 @@ struct Filesystem::Round {
   meta::Caller writer;
   std::vector<Piece> pieces;
   size_t at = 0;
+  // Only a write-back waits for it, so the first caller to join gives it that caller's deadline.
+  bool by_age = false;
   // Its pieces are the write in doubt; what is buffered is taken once they are laid.
   bool repeats = false;
   // What had been seen before the piece at `at` was sent, and whether its answer was then lost.
@@ -137,8 +140,8 @@ uint64_t Filesystem::Inode::appended() const noexcept {
   return bytes;
 }
 
-Filesystem::Filesystem(Ports ports, const dannan::contract::TimeSource& time, Executor strand, meta::SessionId session, Limits limits,
-                       dannan::status::ScopedLogger log)
+Filesystem::Filesystem(Ports ports, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Executor strand, meta::SessionId session,
+                       Limits limits, dannan::status::ScopedLogger log)
     : _metadata(ports.metadata),
       _pieces(ports.pieces),
       _hash(ports.hash),
@@ -146,10 +149,15 @@ Filesystem::Filesystem(Ports ports, const dannan::contract::TimeSource& time, Ex
       _pins(ports.pins),
       _locks(ports.locks),
       _time(time),
+      _schedule(std::move(schedule)),
       _strand(std::move(strand)),
       _session(session),
       _limits(limits),
-      _log(std::move(log)) {}
+      _log(std::move(log)) {
+  if (limits.dirty_age.count() <= 0) throw std::invalid_argument("dirty_age must be above zero");
+  if (limits.dirty_retry_longest.count() <= 0) throw std::invalid_argument("dirty_retry_longest must be above zero");
+  if (limits.write_back_call.count() <= 0) throw std::invalid_argument("write_back_call must be above zero");
+}
 
 template <typename T>
 void Filesystem::answer(const Executor& executor, Answer<T> done, Outcome<Reply<T>> value) {
@@ -685,6 +693,8 @@ void Filesystem::write_when_room(Handle handle, std::optional<uint64_t> offset, 
 
 void Filesystem::place(Open& open, std::optional<uint64_t> offset, const data::Bytes& bytes, Executor executor, Answer<uint64_t> done) {
   Inode& inode = _inodes[open.ino];
+  // One left from bytes since dropped, as by a truncation, is not these bytes'.
+  if (!inode.write_back_at || inode.buffered() == 0) inode.write_back_at = due_in(_limits.dirty_age);
   const uint64_t taken = bytes.size();
   const uint64_t before = inode.dirty.bytes();
   if (offset) {
@@ -695,6 +705,7 @@ void Filesystem::place(Open& open, std::optional<uint64_t> offset, const data::B
     _dirty += taken;
   }
   inode.writer = open.caller;
+  set_timer();
   answer(executor, std::move(done), Outcome<Reply<uint64_t>>::success(Reply<uint64_t>::success(taken)));
 }
 
@@ -1127,14 +1138,16 @@ void Filesystem::join_round(meta::Ino ino, Due due, Answer<Nothing> done) {
     return;
   }
   inode.round.emplace_back(due, std::move(done));
-  if (inode.current) inode.current->due = std::min(inode.current->due, due);
+  if (!inode.current) return;
+  inode.current->due = std::exchange(inode.current->by_age, false) ? due : std::min(inode.current->due, due);
 }
 
-void Filesystem::start_round(meta::Ino ino) {
+void Filesystem::start_round(meta::Ino ino, bool by_age) {
   Inode& inode = _inodes[ino];
   inode.busy = true;
   auto round = std::make_shared<Round>();
   round->ino = ino;
+  round->by_age = by_age;
   round->writer = inode.writer;
   round->due = inode.round.front().first;
   for (const auto& waiter : inode.round) round->due = std::min(round->due, waiter.first);
@@ -1152,6 +1165,7 @@ void Filesystem::take_buffered(const std::shared_ptr<Round>& round) {
   round->pieces.clear();
   round->at = 0;
   inode.first_sent.reset();
+  inode.write_back_at.reset();
   // All of it moves first, so a failure below gives every byte back.
   const WriteBuffer::Ranges taken = inode.dirty.take();
   for (const auto& [offset, bytes] : taken) inode.flushing.add(offset, bytes);
@@ -1340,6 +1354,16 @@ void Filesystem::end_round(const std::shared_ptr<Round>& round, Outcome<Reply<No
   auto waiters = std::exchange(inode.round, {});
   inode.busy = false;
   inode.current.reset();
+  if (inode.buffered() == 0) inode.write_back_at.reset();
+  if (went_well(result)) {
+    inode.retry_wait.reset();
+  } else if (inode.buffered() != 0) {
+    if (round->by_age)
+      retry_later(inode);
+    else if (!inode.write_back_at)
+      inode.write_back_at = due_in(inode.retry_wait.value_or(_limits.dirty_age));
+  }
+  set_timer();
   for (auto& waiter : waiters) answer(_strand, std::move(waiter.second), result);
   if (!inode.next.empty()) {
     inode.round = std::exchange(inode.next, {});
@@ -1354,6 +1378,70 @@ void Filesystem::forget_if_idle(meta::Ino ino) {
   const Inode& inode = it->second;
   // The last release still has to give up the locks.
   if (inode.handles == 0 && !inode.busy && inode.buffered() == 0 && inode.next.empty() && inode.locks.empty()) _inodes.erase(it);
+}
+
+// Write-back by age, on the strand.
+
+void Filesystem::set_timer() {
+  if (_timer_set || _stopped) return;
+  std::optional<Due> first;
+  for (const auto& [ino, inode] : _inodes) {
+    // One being flushed is looked at again when that ends.
+    if (!inode.busy && inode.write_back_at && (!first || *inode.write_back_at < *first)) first = inode.write_back_at;
+  }
+  if (!first) return;
+  const auto wait = std::chrono::ceil<std::chrono::milliseconds>(*first - _time.now());
+  _timer_set = true;
+  _schedule(std::clamp(wait, std::chrono::milliseconds(1), _limits.dirty_age), [strand = _strand, alive = std::weak_ptr<int>(_alive), this] {
+    boost::asio::post(strand, [alive, this] {
+      if (alive.expired()) return;
+      _timer_set = false;
+      write_back_due();
+    });
+  });
+}
+
+void Filesystem::write_back_due() {
+  if (_stopped) return;
+  const auto now = _time.now();
+  std::vector<meta::Ino> due;
+  for (const auto& [ino, inode] : _inodes) {
+    if (!inode.busy && inode.write_back_at && *inode.write_back_at <= now) due.push_back(ino);
+  }
+  for (const meta::Ino ino : due) write_back(ino);
+  set_timer();
+}
+
+void Filesystem::write_back(meta::Ino ino) {
+  const auto it = _inodes.find(ino);
+  if (it == _inodes.end()) return;
+  it->second.write_back_at.reset();
+  const Due due = due_in(_limits.write_back_call);
+  // Joins no round: a caller's would take this one's deadline.
+  const auto begin = [this, ino, due] {
+    const auto found = _inodes.find(ino);
+    if (found == _inodes.end() || found->second.busy || found->second.buffered() == 0) return;
+    found->second.round.emplace_back(due, [](const Outcome<Reply<Nothing>>&) {});
+    start_round(ino, true);
+  };
+  std::vector<LockKey> keys;
+  for (const auto& [key, ranges] : it->second.locks) {
+    if (writes(ranges)) keys.push_back(key);
+  }
+  if (keys.empty()) return begin();
+  check_locks(ino, keys, due, [this, ino, begin](Outcome<Reply<Nothing>> known) {
+    if (went_well(known)) return begin();
+    const auto found = _inodes.find(ino);
+    // One being flushed settles it at that flush's end.
+    if (found == _inodes.end() || found->second.busy || found->second.buffered() == 0) return;
+    retry_later(found->second);
+    set_timer();
+  });
+}
+
+void Filesystem::retry_later(Inode& inode) {
+  inode.retry_wait = inode.retry_wait ? std::min<Deadline>(*inode.retry_wait * 2, _limits.dirty_retry_longest) : Deadline(_limits.dirty_age);
+  inode.write_back_at = due_in(*inode.retry_wait);
 }
 
 void Filesystem::flush_all(Due due, Answer<Nothing> done) {

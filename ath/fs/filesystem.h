@@ -39,6 +39,11 @@
 // The bound (decision 15): the session buffers at most Limits::dirty_bytes. A write that would pass
 // it flushes every buffered file first, and waits for that within its deadline.
 //
+// Write-back by age (M.4): a file is flushed unasked once its oldest buffered byte is Limits::dirty_age
+// old, so that bytes never synced are not kept from the cluster for ever. A write-back that fails is tried
+// again after a wait that doubles up to Limits::dirty_retry_longest. One timer serves every file, set only
+// while something is buffered and never further ahead than dirty_age, so no newer byte is due before it.
+//
 // Locks (docs/operations.md P.1 to P.6, M.16; decision 73) are lock::Locks's; what is here ties them to
 // the file's bytes. No byte written in a range under a write lock is committed once that lock has gone:
 // giving one up flushes the file first, and what is still buffered in its range when the lease is found
@@ -48,8 +53,8 @@
 // answers unavailable at its deadline, having changed nothing, so that the mount may wait (C.7).
 //
 // Deadlines: an operation's deadline runs from its call, on the injected TimeSource; each port call
-// is given what is left of it, so the answer comes by the deadline without a timer of Filesystem's
-// own. An answer is posted to the executor the caller passed, never made inline.
+// is given what is left of it, so the answer comes by the deadline without a timer for it. An answer is posted to the executor the caller passed, never made
+// inline.
 //
 // Thread safety: every member may be called from any thread. All state lives on the strand given,
 // which serialises it; no lock is held. stop() flushes every file, ends the session's holds and
@@ -58,6 +63,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -111,6 +117,13 @@ struct Limits {
   uint64_t io_max = uint64_t{1} << 20;
   // The most bytes one read moves, in as many parts as it takes: Linux's MAX_RW_COUNT (M.23).
   uint64_t read_max = uint64_t{0x7ffff000};
+  // How long a file's oldest buffered byte waits before it is written back unasked: Linux's
+  // dirty_expire_centisecs (M.4).
+  std::chrono::milliseconds dirty_age = std::chrono::seconds(30);
+  // The longest wait after write-backs that failed; the wait doubles up to it, from dirty_age.
+  std::chrono::milliseconds dirty_retry_longest = std::chrono::minutes(5);
+  // The deadline of one write-back begun by age.
+  std::chrono::milliseconds write_back_call = std::chrono::seconds(60);
 };
 
 // How a file is opened.
@@ -133,7 +146,9 @@ class Filesystem {
   template <typename T>
   using Answer = meta::Answer<T>;
 
-  Filesystem(Ports ports, const dannan::contract::TimeSource& time, Executor strand, meta::SessionId session, Limits limits, dannan::status::ScopedLogger log);
+  // Throws std::invalid_argument for a dirty_age, dirty_retry_longest or write_back_call not above zero.
+  Filesystem(Ports ports, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Executor strand, meta::SessionId session,
+             Limits limits, dannan::status::ScopedLogger log);
   Filesystem(const Filesystem&) = delete;
   Filesystem& operator=(const Filesystem&) = delete;
 
@@ -290,6 +305,10 @@ class Filesystem {
     meta::Generation generation = 0;
     // The flush under way, while busy.
     std::shared_ptr<Round> current;
+    // When what is buffered and not in a flush is to be written back; none when nothing is.
+    std::optional<Due> write_back_at;
+    // The wait after the last write-back, which failed; none after a success.
+    std::optional<Deadline> retry_wait;
     // What this mount's holders were granted of the file.
     std::map<LockKey, lock::Ranges> locks;
 
@@ -346,7 +365,8 @@ class Filesystem {
   // Commits what is buffered, once every write lock it may have been written under is known to stand.
   void flush_inode(meta::Ino ino, Due due, Answer<Nothing> done);
   void join_round(meta::Ino ino, Due due, Answer<Nothing> done);
-  void start_round(meta::Ino ino);
+  // `by_age` when only a write-back waits for it.
+  void start_round(meta::Ino ino, bool by_age = false);
   // Takes what is buffered and cuts it into the round's pieces, once no write is in doubt.
   void take_buffered(const std::shared_ptr<Round>& round);
   void step_round(const std::shared_ptr<Round>& round);
@@ -357,6 +377,13 @@ class Filesystem {
   void unstage(const std::shared_ptr<Round>& round, const data::Bytes& object);
   void end_round(const std::shared_ptr<Round>& round, dannan::contract::Outcome<meta::Reply<Nothing>> result);
   void forget_if_idle(meta::Ino ino);
+  // Sets the timer for the file due first, unless it is set already or nothing is due.
+  void set_timer();
+  // Writes back every file that is due.
+  void write_back_due();
+  void write_back(meta::Ino ino);
+  // A write-back failed: the file is due again after a longer wait.
+  void retry_later(Inode& inode);
   // Runs `ready` once no append's place in the file is unknown: at once when none is.
   void settle(meta::Ino ino, Due due, Ready ready);
   // The last append sent to the file, for a look to see whether one was sent since it asked.
@@ -384,6 +411,7 @@ class Filesystem {
   StagePins& _pins;
   lock::Locks& _locks;
   const dannan::contract::TimeSource& _time;
+  const dannan::contract::Schedule _schedule;
   const Executor _strand;
   const meta::SessionId _session;
   const Limits _limits;
@@ -394,6 +422,7 @@ class Filesystem {
   std::map<meta::Ino, Inode> _inodes;
   Handle _next_handle = 1;
   uint64_t _dirty = 0;
+  bool _timer_set = false;
   // Names the pieces appended, rising (meta::AppendId), and counts the appends sent.
   uint64_t _append_sequence = 0;
   uint64_t _appends_sent = 0;
@@ -406,6 +435,8 @@ class Filesystem {
   std::atomic<Ticket> _next_ticket{1};
   // Read by the forwarding calls on any thread.
   std::atomic<bool> _stopped{false};
+  // Gone with this, so a timer that fires later does nothing.
+  const std::shared_ptr<int> _alive = std::make_shared<int>(0);
 };
 
 }  // namespace ath::fs

@@ -59,8 +59,9 @@ class ClientFilesystemTest : public test::ClientNodes {
         },
         time, on);
     client_locks = std::make_unique<RemoteLocks>(*volume, time, tasks.schedule(), on);
-    filesystem = std::make_unique<fs::Filesystem>(fs::Ports{*client_metadata, *client_pieces, hash, cutter, *client_pieces, *client_locks}, time, on, 1,
-                                                  fs::Limits{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
+    filesystem =
+        std::make_unique<fs::Filesystem>(fs::Ports{*client_metadata, *client_pieces, hash, cutter, *client_pieces, *client_locks}, time, tasks.schedule(), on,
+                                         1, fs::Limits{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
     const auto found = value<meta::Attr>([&](auto done) { filesystem->lookup(meta::root_ino, "f", 5s, on, done); });
     handle = value<fs::Handle>([&](auto done) { filesystem->open(test::ref_of(found), fs::OpenFlags{true, true, false, false}, {}, 5s, on, done); });
   }

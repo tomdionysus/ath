@@ -21,6 +21,8 @@
 //   the end the file has when it is committed (D.4, M.7b), one flush's appends sharing a group.
 // - An append whose answer was lost is asked for again under its name and lands once, and this session
 //   never sees appended bytes twice or misses them (decision 71).
+// - M.4: a file's bytes are written back unasked once the oldest is dirty_age old; a write-back that
+//   fails is tried again after a growing wait, and what it drops is told by the next flush.
 // - Each operation answers by its deadline, on the injected time; every answer is posted to the
 //   executor given, never made inline.
 // - stop commits what is buffered, ends the session's holds and refuses every later call.
@@ -41,6 +43,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -90,7 +93,7 @@ class FilesystemTest : public ::testing::Test {
       : metadata(wall, meta::Namespace::Root{0, 0, 0777}),
         cutter(1024),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, strand, session, limits,
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, tasks.schedule(), strand, session, limits,
                    dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")) {}
 
   // Calls `call` with a handler, checks it is not answered inline, then runs the io_context until
@@ -625,7 +628,7 @@ TEST_F(FilesystemTest, AnAppendBufferedWhileAnotherIsCommittedOverwritesNothing)
   const Handle mine = opened(ino, OpenFlags{true, true, true, false});
   ASSERT_TRUE(write(mine, 0, text("mine")).ok());
   // Another session's append reaches the file first, as a merge brings another node's.
-  fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins, other_locks.locks}, time, strand, session + 1, fs::Limits{},
+  fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins, other_locks.locks}, time, tasks.schedule(), strand, session + 1, fs::Limits{},
                        dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
   const auto theirs = await<Handle>([&](auto done) { other.open(ino, OpenFlags{true, true, true, false}, alice, deadline, io.get_executor(), done); });
   ASSERT_TRUE(theirs.ok() && theirs.value.ok());
@@ -1041,6 +1044,182 @@ TEST_F(FilesystemTest, StopCommitsEndsTheSessionAndRefusesLaterCalls) {
   EXPECT_EQ(again.fault, Fault::cancelled);
 }
 
+// Write-back by age (M.4), at the default dirty_age.
+constexpr std::chrono::milliseconds age = std::chrono::seconds(30);
+constexpr std::chrono::milliseconds moment{1};
+
+TEST_F(FilesystemTest, BytesNeverSyncedAreWrittenBackAtTheirAge) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  tasks.pass(age - moment);
+  EXPECT_EQ(committed_size(ino), 0u);
+  tasks.pass(moment);
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, AppendedBytesAreWrittenBackAtTheirAge) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino, OpenFlags{true, true, true, false});
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  tasks.pass(age);
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemTest, LaterWritesDoNotPutAWriteBackOff) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  tasks.pass(age - moment);
+  ASSERT_TRUE(write(handle, 3, text("de")).ok());
+  tasks.pass(moment);
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemTest, AnAgeRunsFromTheFirstWriteAfterAFlush) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  tasks.pass(age / 2);
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_TRUE(write(handle, 3, text("de")).ok());
+  tasks.pass(age - moment);
+  EXPECT_EQ(committed_size(ino), 3u);
+  tasks.pass(moment);
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemTest, EachFileIsWrittenBackAtItsOwnAge) {  // M.4
+  const meta::Ino first = make("f");
+  const meta::Ino second = make("g");
+  const Handle one = opened(first);
+  const Handle two = opened(second);
+  ASSERT_TRUE(write(one, 0, text("abc")).ok());
+  tasks.pass(age / 2);
+  ASSERT_TRUE(write(two, 0, text("de")).ok());
+  tasks.pass(age / 2);
+  EXPECT_EQ(committed_size(first), 3u);
+  EXPECT_EQ(committed_size(second), 0u);
+  tasks.pass(age / 2);
+  EXPECT_EQ(committed_size(second), 2u);
+}
+
+fs::Limits short_retry_limits() {
+  fs::Limits limits;
+  limits.dirty_retry_longest = age * 3;
+  return limits;
+}
+
+class FilesystemRetryTest : public FilesystemTest {
+ protected:
+  FilesystemRetryTest() : FilesystemTest(short_retry_limits()) {}
+};
+
+// The waits: the age, twice it, then the longest, three times it; and the age again after a success.
+TEST_F(FilesystemRetryTest, AFailedWriteBackIsTriedAgainAfterAGrowingWait) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.fail_next(Fault::unavailable, 3);
+  tasks.pass(age);
+  EXPECT_EQ(pieces.puts, 1);
+  int puts = 1;
+  for (const int wait : {1, 2, 3}) {
+    tasks.pass(age * wait - moment);
+    EXPECT_EQ(pieces.puts, puts) << wait;
+    EXPECT_EQ(committed_size(ino), 0u) << wait;
+    tasks.pass(moment);
+    EXPECT_EQ(pieces.puts, ++puts) << wait;
+  }
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  ASSERT_TRUE(write(handle, 5, text("x")).ok());
+  tasks.pass(age);
+  EXPECT_EQ(committed_size(ino), 6u);
+}
+
+TEST_F(FilesystemTest, WhatAWriteBackDropsIsToldOnceByTheNextFlush) {  // A.6, M.36
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  metadata.refuse_bytes(Error::io);
+  tasks.pass(age);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_EQ(flush(handle).fault, Fault::failed);
+  const auto again = flush(handle);
+  EXPECT_TRUE(again.ok() && again.value.ok());
+}
+
+// The write-back's own deadline is not the fsync's that joins it.
+TEST_F(FilesystemTest, AFlushThatJoinsAWriteBackHasItsOwnDeadline) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.hold(true);
+  tasks.pass(age);
+  ASSERT_EQ(pieces.held(), 1u);
+  time.advance(fs::Limits{}.write_back_call - std::chrono::seconds(1));
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  tasks.drain();
+  time.advance(std::chrono::seconds(2));
+  pieces.hold(false);
+  pieces.release();
+  tasks.drain();
+  ASSERT_TRUE(flushed.has_value());
+  EXPECT_TRUE(flushed->ok() && flushed->value.ok()) << flushed->message;
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemTest, BytesDueWhileAFlushRunsAreWrittenBackAfterIt) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  pieces.hold(true);
+  std::optional<Outcome<Reply<Nothing>>> flushed;
+  filesystem.flush(handle, age * 4, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  tasks.drain();
+  ASSERT_TRUE(write(handle, 3, text("de")).ok());
+  tasks.pass(age * 2);
+  EXPECT_FALSE(flushed.has_value());
+  EXPECT_EQ(pieces.puts, 1);
+  pieces.hold(false);
+  pieces.release();
+  tasks.drain();
+  ASSERT_TRUE(flushed && flushed->ok() && flushed->value.ok());
+  tasks.pass(moment);
+  EXPECT_EQ(committed_size(ino), 5u);
+}
+
+TEST_F(FilesystemTest, NoWriteBackRunsOnceTheFilesystemHasStoppedAndGone) {
+  auto own = std::make_unique<fs::Filesystem>(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, tasks.schedule(), strand, session,
+                                              fs::Limits{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
+  const meta::Ino ino = make("f");
+  const auto handle = await<Handle>([&](auto done) { own->open(ino, read_write, alice, deadline, io.get_executor(), done); });
+  ASSERT_TRUE(handle.ok() && handle.value.ok());
+  ASSERT_TRUE(await<uint64_t>([&](auto done) { own->write(handle.value.value, 0, text("hello"), deadline, io.get_executor(), done); }).ok());
+  ASSERT_TRUE(await<Nothing>([&](auto done) { own->stop(deadline, io.get_executor(), done); }).ok());
+  EXPECT_EQ(committed_size(ino), 5u);
+  own.reset();
+  tasks.pass(age * 2);
+  EXPECT_EQ(pieces.puts, 1);
+}
+
+TEST_F(FilesystemTest, AWriteBackSettingOfZeroIsRefused) {  // law 2
+  const auto build = [&](fs::Limits limits) {
+    fs::Filesystem built(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, tasks.schedule(), strand, session, limits,
+                         dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
+  };
+  EXPECT_NO_THROW(build(fs::Limits{}));
+  for (const auto setting : {&fs::Limits::dirty_age, &fs::Limits::dirty_retry_longest, &fs::Limits::write_back_call}) {
+    fs::Limits limits;
+    limits.*setting = std::chrono::milliseconds(0);
+    EXPECT_THROW(build(limits), std::invalid_argument);
+  }
+}
+
 TEST_F(FilesystemTest, AnEngineThatDidNotDecideIsPassedOn) {  // C.5, C.7
   const meta::Ino ino = make("f");
   metadata.fail_next(Fault::unavailable);
@@ -1296,6 +1475,22 @@ TEST_F(FilesystemLockTest, NothingIsCommittedWhileTheLeaseIsInDoubt) {  // M.16,
   tasks.pass(std::chrono::seconds(11));
   EXPECT_TRUE(flush(holder).ok());
   EXPECT_EQ(committed_size(ino), 5u);
+}
+
+// The write-back's check of the lock ends undecided at its deadline, and it is tried again.
+TEST_F(FilesystemLockTest, AWriteBackUnderALeaseInDoubtIsTriedAgain) {  // M.4, M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("under")).ok());
+  own_locks.registers.cut_off = true;
+  tasks.pass(age + fs::Limits{}.write_back_call + std::chrono::seconds(1));
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 5u);
+  own_locks.registers.cut_off = false;
+  tasks.pass(age);
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
 }
 
 TEST_F(FilesystemLockTest, ALockLostWhileTheFileIsCommittedStopsTheRest) {  // M.16

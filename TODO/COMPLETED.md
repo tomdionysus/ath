@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: buffered bytes are written back by age (M.4, decision 105)
+
+What was written to a file kept open and never synced stayed in memory with no time limit: no other node saw it, and a
+crash lost it. `fs::Filesystem` now flushes a file once its oldest buffered byte is `dirty_age` old, by an injected
+`Schedule`, and tries a failure again after a growing wait. Twelve tests; red first, 11 failed over the interface alone
+(the twelfth, that nothing runs after stop, passes with no timer too). Then 168 of 168 named, and the suite once, 1062
+of 1062, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as
+in 5a. The settings are not read from a configuration yet: that is the root's.
+
 ## 2026-12-25: the merged engine stores an atime (T.5, M.19, decision 103)
 
 An atime a caller set was dropped: the record had none. `FileRecord::atime` is there once a caller sets either time, and

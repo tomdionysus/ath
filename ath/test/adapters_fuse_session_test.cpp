@@ -84,7 +84,7 @@ class FuseSessionTest : public ::testing::Test {
         cutter(1024),
         work(boost::asio::make_work_guard(io)),
         strand(boost::asio::make_strand(io)),
-        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, strand, session, fs::Limits{},
+        filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, tasks.schedule(), strand, session, fs::Limits{},
                    dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")),
         mount(
             filesystem, strand, reach.port(), [] { return capacity_bytes; }, mount::Options{},
