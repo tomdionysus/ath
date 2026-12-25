@@ -414,3 +414,11 @@ with these. "Its store node" is the one it is connected to.
   and M.15's cluster-wide checks do not.
 - **M.40** A store node that does not hold the cluster's key cannot make or check the proofs of M.32. It serves no
   clients, and says so at its start.
+- **M.41** A client's capability is an entry of the volume's metadata, so every store node has it with the head: the
+  thumbprint of the client's certificate, the root directory with its generation, read-only or not, the users and the
+  groups or any (8192 of each at most), when it ends, a proof over all of these, the change that issued it, and whether
+  it is revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
+  and one that a side had seen and removed stays removed. One that a side had not seen stands. Of two that differ under
+  one id in anything else, the merge takes the same one on every node.
+  - **A revocation holds on a store node once that node has the change.** A node cut off by a split does not have it
+    until it is rejoined, so there only the capability's end bounds it.

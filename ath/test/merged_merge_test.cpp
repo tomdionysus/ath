@@ -1492,6 +1492,79 @@ TEST_F(MergedMergeTest, PlacementsOfTwoVolumesRefuseTheMerge) {
   }
 }
 
+// ---- A client's capability (design 4.3) -----------------------------------------
+
+// One issued by `author`'s first change.
+CapabilityEntry issued_by(uint8_t author) {
+  CapabilityEntry entry;
+  entry.certificate.fill(7);
+  entry.root = meta::InodeRef(root_ino, 9);
+  entry.expires_ms = 5000;
+  entry.issued = change(100, author);
+  return entry;
+}
+
+TEST(MergeCapabilityTest, RevokedOnEitherSideIsRevoked) {
+  const auto live = issued_by(1);
+  auto revoked = live;
+  revoked.revoked = true;
+  EXPECT_EQ(merge_capability(live, revoked), revoked);
+  EXPECT_EQ(merge_capability(revoked, live), revoked);
+  EXPECT_EQ(merge_capability(live, live), live);
+}
+
+TEST(MergeCapabilityTest, TwoThatDifferUnderOneIdMergeAlikeEitherWayRound) {
+  const auto one = issued_by(1);
+  auto wider = one;
+  wider.expires_ms = 9000;
+  auto revoked = wider;
+  revoked.revoked = true;
+  const auto merged = merge_capability(one, wider);
+  EXPECT_EQ(merge_capability(wider, one), merged);
+  // One of the two whole, never terms from both.
+  EXPECT_TRUE(merged == one || merged == wider);
+  // The same one, and revoked, whichever of them the revocation is on.
+  auto expected = merged;
+  expected.revoked = true;
+  EXPECT_EQ(merge_capability(one, revoked), expected);
+  EXPECT_EQ(merge_capability(revoked, one), expected);
+}
+
+TEST_F(MergedMergeTest, ACapabilityIsMergedByWhatEachSideHasSeen) {
+  const std::string key = capability_key(CapabilityKey{});
+  const auto put = [&](Branch& branch, const CapabilityEntry& entry) {
+    branch.root = tree.update(*branch.root, store, {{key, Item(entry)}});
+    branch.clock[entry.issued.dot.author] = entry.issued.dot.sequence;
+  };
+  const auto held = [&](const Branch& branch) -> std::optional<CapabilityEntry> {
+    const auto all = everything(branch);
+    const auto at = all.find(key);
+    return at == all.end() ? std::nullopt : std::optional(std::get<CapabilityEntry>(at->second));
+  };
+  const auto entry = issued_by(201);
+  auto revoked = entry;
+  revoked.revoked = true;
+
+  // Issued on one side, which the other has not heard of.
+  Branch with = base, without = base;
+  put(with, entry);
+  make(without, 2, root_ino, "b", regular());
+  // The other side had it, and revoked it; and had it, and removed it.
+  Branch ended = with, removed = with;
+  put(ended, revoked);
+  make(ended, 2, root_ino, "b", regular());
+  removed.root = tree.update(*removed.root, store, {{key, std::nullopt}});
+  make(removed, 2, root_ino, "b", regular());
+  // Something else changes beside it, so that neither head covers the other.
+  make(with, 1, root_ino, "a", regular());
+  for (const bool flip : {false, true}) {
+    EXPECT_EQ(held(merged(flip ? merge(without, with) : merge(with, without))), entry) << flip;
+    EXPECT_EQ(held(merged(flip ? merge(ended, with) : merge(with, ended))), revoked) << flip;
+    EXPECT_EQ(held(merged(flip ? merge(removed, with) : merge(with, removed))), std::nullopt) << flip;
+    EXPECT_EQ(held(merged(flip ? merge(removed, ended) : merge(ended, removed))), std::nullopt) << flip;
+  }
+}
+
 TEST_F(MergedMergeTest, OnePrefixForTwoNodesRefusesTheMerge) {
   Head p = Codec::head_of(state(base));
   Head s = p;

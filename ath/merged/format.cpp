@@ -55,6 +55,14 @@ constexpr uint8_t volume_version = 1;
 constexpr uint8_t tag_placement = 9;
 // The placement's own layout (decision 82): a later one is refused.
 constexpr uint8_t placement_version = 1;
+constexpr uint8_t tag_capability = 10;
+// The capability's own layout (decision 96): a later one is refused.
+constexpr uint8_t capability_version = 1;
+constexpr uint8_t capability_read_only = 1;
+constexpr uint8_t capability_any_user = 2;
+constexpr uint8_t capability_any_group = 4;
+constexpr uint8_t capability_revoked = 8;
+constexpr uint8_t capability_flags = capability_read_only | capability_any_user | capability_any_group | capability_revoked;
 
 // How a record holds its extents in the tree.
 constexpr uint8_t extents_none = 0;
@@ -84,6 +92,7 @@ constexpr char key_xattr = 'a';
 constexpr char key_conflict_xattr = 'b';
 constexpr char key_link = 'h';
 constexpr char key_placement = 'p';
+constexpr char key_capability = 'c';
 constexpr size_t extent_key_bytes = 1 + 8 + 8;
 constexpr size_t conflict_key_bytes = 1 + 8 + 1 + 16 + 8;
 constexpr size_t conflict_extent_key_bytes = conflict_key_bytes + 8;
@@ -206,6 +215,67 @@ Placement read_placement(Reader& in) {
   for (uint32_t i = 0; i < stamps; ++i) placement.stamps.push_back(read_stamp(in));
   if (const auto fault = placement_fault(placement)) throw DecodeError("merged format: " + *fault);
   return placement;
+}
+
+// The ids a capability names, counted and ascending; any is none, which its flag tells from nobody.
+void write_ids(Writer& out, const std::optional<std::set<uint32_t>>& ids) {
+  out.u32(ids ? static_cast<uint32_t>(ids->size()) : 0);
+  if (!ids) return;
+  for (const uint32_t id : *ids) out.u32(id);
+}
+
+std::optional<std::set<uint32_t>> read_ids(Reader& in, bool any) {
+  const uint32_t count = in.u32();
+  if (any) {
+    if (count != 0) throw DecodeError("merged format: a capability for any id that lists some");
+    return std::nullopt;
+  }
+  if (count > capability_ids_max) throw DecodeError("merged format: a capability of too many ids");
+  std::set<uint32_t> ids;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t id = in.u32();
+    if (!ids.empty() && id <= *ids.rbegin()) throw DecodeError("merged format: a capability's ids out of order");
+    ids.insert(ids.end(), id);
+  }
+  return ids;
+}
+
+void write_capability(Writer& out, const CapabilityEntry& entry) {
+  if (const auto fault = capability_fault(entry)) throw std::invalid_argument("merged format: " + *fault);
+  uint8_t flags = 0;
+  if (entry.read_only) flags |= capability_read_only;
+  if (!entry.uids) flags |= capability_any_user;
+  if (!entry.gids) flags |= capability_any_group;
+  if (entry.revoked) flags |= capability_revoked;
+  out.u8(capability_version);
+  out.u8(flags);
+  out.fixed(entry.certificate);
+  out.u64(entry.root.ino);
+  out.u64(entry.root.generation);
+  out.u64(entry.expires_ms);
+  write_ids(out, entry.uids);
+  write_ids(out, entry.gids);
+  out.fixed(entry.proof);
+  write_stamp(out, entry.issued);
+}
+
+CapabilityEntry read_capability(Reader& in) {
+  if (in.u8() != capability_version) throw DecodeError("merged format: a capability of a version not known");
+  const uint8_t flags = in.u8();
+  if ((flags & ~capability_flags) != 0) throw DecodeError("merged format: a capability's flag not known");
+  CapabilityEntry entry;
+  entry.read_only = (flags & capability_read_only) != 0;
+  entry.revoked = (flags & capability_revoked) != 0;
+  entry.certificate = in.fixed<32>();
+  entry.root.ino = in.u64();
+  entry.root.generation = in.u64();
+  entry.expires_ms = in.u64();
+  entry.uids = read_ids(in, (flags & capability_any_user) != 0);
+  entry.gids = read_ids(in, (flags & capability_any_group) != 0);
+  entry.proof = in.fixed<48>();
+  entry.issued = read_stamp(in);
+  if (const auto fault = capability_fault(entry)) throw DecodeError("merged format: " + *fault);
+  return entry;
 }
 
 void write_entry(Writer& out, const ExtentEntry& entry) {
@@ -811,6 +881,29 @@ std::optional<std::string> placement_fault(const Placement& placement) {
 
 std::string placement_key() { return std::string(1, key_placement); }
 
+std::optional<std::string> capability_fault(const CapabilityEntry& entry) {
+  if (entry.root.ino == 0) return "a capability of no root";
+  if (entry.root.generation == 0) return "a capability whose root may be any file of its number";
+  if (entry.expires_ms == 0) return "a capability that never ends";
+  for (const auto* ids : {&entry.uids, &entry.gids}) {
+    if (!*ids) continue;
+    if ((*ids)->empty()) return "a capability for nobody";
+    if ((*ids)->size() > capability_ids_max) return "a capability of too many ids";
+  }
+  return std::nullopt;
+}
+
+std::string capability_key(const CapabilityKey& id) { return capabilities_prefix() + std::string(id.begin(), id.end()); }
+
+std::optional<CapabilityKey> capability_of_key(std::string_view key) {
+  CapabilityKey id{};
+  if (key.size() != 1 + id.size() || key[0] != key_capability) return std::nullopt;
+  std::copy(key.begin() + 1, key.end(), id.begin());
+  return id;
+}
+
+std::string capabilities_prefix() { return std::string(1, key_capability); }
+
 std::string link_key(Ino number) {
   std::string key(1, key_link);
   put_be64(key, number);
@@ -862,6 +955,8 @@ bool valid_key(std::string_view key) {
     case key_volume:
     case key_placement:
       return key.size() == 1;
+    case key_capability:
+      return capability_of_key(key).has_value();
     case key_xattr:
       return key.size() > 9 && get_be64(key, 1) != 0 && valid_xattr_name(key.substr(9));
     case key_conflict_xattr:
@@ -912,6 +1007,10 @@ bool valid_entry(std::string_view key, const Item& item) {
     case key_placement: {
       const auto* placement = std::get_if<Placement>(&item);
       return placement != nullptr && !placement_fault(*placement);
+    }
+    case key_capability: {
+      const auto* entry = std::get_if<CapabilityEntry>(&item);
+      return entry != nullptr && !capability_fault(*entry);
     }
     case key_xattr:
     case key_conflict_xattr: {
@@ -1012,6 +1111,9 @@ void Values::encode(Writer& out, const Item& item, TreeChildWriter& children) co
   } else if (const auto* placement = std::get_if<Placement>(&item)) {
     out.u8(tag_placement);
     write_placement(out, *placement);
+  } else if (const auto* capability = std::get_if<CapabilityEntry>(&item)) {
+    out.u8(tag_capability);
+    write_capability(out, *capability);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -1049,6 +1151,8 @@ Item Values::decode(Reader& in, const TreeChildReader& children, bool with_child
       return read_link(in);
     case tag_placement:
       return read_placement(in);
+    case tag_capability:
+      return read_capability(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -1101,6 +1205,9 @@ TreeRecordShape Values::shape(Reader& in) const {
     case tag_placement:
       (void)read_placement(in);
       break;
+    case tag_capability:
+      (void)read_capability(in);
+      break;
     default:
       throw DecodeError("merged format: an item kind not known");
   }
@@ -1141,6 +1248,9 @@ void write_flat_item(Writer& out, const Item& item) {
   } else if (const auto* placement = std::get_if<Placement>(&item)) {
     out.u8(tag_placement);
     write_placement(out, *placement);
+  } else if (const auto* capability = std::get_if<CapabilityEntry>(&item)) {
+    out.u8(tag_capability);
+    write_capability(out, *capability);
   } else {
     const auto& conflict = std::get<Conflict>(item);
     out.u8(tag_conflict);
@@ -1177,6 +1287,8 @@ Item read_flat_item(Reader& in) {
       return read_xattr(in);
     case tag_placement:
       return read_placement(in);
+    case tag_capability:
+      return read_capability(in);
     default:
       throw DecodeError("merged format: an item kind not known");
   }

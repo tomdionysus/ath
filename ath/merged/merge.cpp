@@ -24,6 +24,7 @@ namespace {
 
 using dagda::heads::clock_covers;
 using dagda::heads::State;
+using dannan::net::Writer;
 using meta::Ino;
 using meta::Type;
 
@@ -107,6 +108,7 @@ class Merging {
     const auto differences = _tree.diff(*_p.root, *_s.root, _reader, _pause);
     std::map<std::string, Tree::Difference> conflicts;
     std::optional<Placement> placement;
+    Tree::Changes capabilities;
     for (const auto& [key, difference] : differences) {
       if (key.empty()) continue;
       if (key[0] == 'f') {
@@ -132,6 +134,17 @@ class Merging {
         const auto& after = std::get<Placement>(*difference.after);
         if (before.stamps.empty() && after.stamps.empty()) return "the heads are of two volumes";
         placement = merge_placement(before, _p.clock, after, _s.clock);
+      } else if (capability_of_key(key)) {
+        // One side's alone was removed by the other if that one had seen it issued.
+        const auto* mine = difference.before ? &std::get<CapabilityEntry>(*difference.before) : nullptr;
+        const auto* theirs = difference.after ? &std::get<CapabilityEntry>(*difference.after) : nullptr;
+        if (mine != nullptr && theirs != nullptr) {
+          capabilities[key] = merge_capability(*mine, *theirs);
+        } else if (mine != nullptr) {
+          if (clock_covers(_s.clock, mine->issued.dot)) capabilities[key] = std::nullopt;
+        } else if (!clock_covers(_p.clock, theirs->issued.dot)) {
+          capabilities[key] = *theirs;
+        }
       } else if (const auto content = content_of_key(key)) {
         _entries[*content].emplace_back(key, difference);
       } else if (const auto held = conflict_content_of_key(key)) {
@@ -151,6 +164,7 @@ class Merging {
     settle_conflicts(conflicts);
     changes();
     if (placement) _changes[placement_key()] = std::move(*placement);
+    _changes.merge(capabilities);
     return std::nullopt;
   }
 
@@ -1437,6 +1451,19 @@ Placement merge_placement(const Placement& primary, const HeadClock& primary_clo
   // which any change overrides.
   const auto& stamps = standing.empty() ? all : standing;
   out.stamps.assign(stamps.begin(), stamps.end());
+  return out;
+}
+
+CapabilityEntry merge_capability(const CapabilityEntry& primary, const CapabilityEntry& secondary) {
+  // Chosen by what was issued, so that a revocation does not change which of two it is.
+  const auto issued = [](CapabilityEntry entry) {
+    entry.revoked = false;
+    Writer out;
+    write_flat_item(out, entry);
+    return out.take();
+  };
+  CapabilityEntry out = issued(secondary) < issued(primary) ? secondary : primary;
+  out.revoked = primary.revoked || secondary.revoked;
   return out;
 }
 

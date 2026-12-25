@@ -36,6 +36,7 @@
 //   'b' ino kind dot name    one extended attribute of a conflict's alternative (decision 65)
 //   'v'                      the volume's record (decision 45)
 //   'p'                      where the volume's metadata lives (decision 82)
+//   'c' id                   a client's capability (design 4.3)
 //
 // A regular file holds its extents, the ranges a change punched among them, in its record while they
 // are few (held_extents_max). Past that the record is keyed: it holds its size and its bounds
@@ -72,6 +73,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -317,8 +319,36 @@ struct Placement {
 // Why a placement cannot be stored, or nothing when it can.
 std::optional<std::string> placement_fault(const Placement& placement);
 
+// A client's capability (design 4.3), under 'c' and its id: what the holder of one certificate may
+// do. Nothing in it changes once issued but `revoked`.
+using CapabilityKey = std::array<uint8_t, 16>;
+struct CapabilityEntry {
+  // The SHA-256 of the client's certificate.
+  std::array<uint8_t, 32> certificate{};
+  // The directory the client sees as its root, always with its generation.
+  meta::InodeRef root;
+  bool read_only = false;
+  // The users and the groups it may act as; none for any.
+  std::optional<std::set<uint32_t>> uids;
+  std::optional<std::set<uint32_t>> gids;
+  // When it ends, in milliseconds since the Unix epoch; never 0, since every one ends.
+  uint64_t expires_ms = 0;
+  // A code over the id, the volume and all of the above, by a key only the store nodes that serve
+  // clients hold. Not checked here.
+  std::array<uint8_t, 48> proof{};
+  // The change that issued it, by which a merge tells one removed from one not heard of.
+  Stamp issued;
+  bool revoked = false;
+
+  bool operator==(const CapabilityEntry&) const = default;
+};
+// The most users, and the most groups, one names.
+inline constexpr size_t capability_ids_max = 8192;
+// Why a capability cannot be stored, or nothing when it can.
+std::optional<std::string> capability_fault(const CapabilityEntry& entry);
+
 // What a tree entry holds; the key's first byte says which.
-using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry, LinkEntry, Placement>;
+using Item = std::variant<FileRecord, NameLink, Listed, Conflict, ExtentEntry, Volume, XattrEntry, LinkEntry, Placement, CapabilityEntry>;
 
 // The keys.
 std::string file_key(Ino ino);
@@ -383,11 +413,16 @@ std::string conflict_content_moved(std::string_view key, const std::string& conf
 std::string volume_key();
 // The volume's placement's key.
 std::string placement_key();
+// A capability's key, the id such a key names (nothing for another key), and the prefix every
+// capability's key starts with.
+std::string capability_key(const CapabilityKey& id);
+std::optional<CapabilityKey> capability_of_key(std::string_view key);
+std::string capabilities_prefix();
 // The inode a listing entry's key names, the last eight bytes; nothing for another key.
 std::optional<Ino> listed_ino(std::string_view key);
 // The longest key: a conflict's attribute's.
 inline constexpr size_t key_max_bytes = 1 + 8 + 1 + 16 + 8 + meta::xattr_name_max;
-// Whether `key` is one of the ten forms above, and `item` the value that form holds, agreeing
+// Whether `key` is one of the forms above, and `item` the value that form holds, agreeing
 // with what the key names. Every entry a reader takes from another node passes this.
 bool valid_key(std::string_view key);
 bool valid_entry(std::string_view key, const Item& item);

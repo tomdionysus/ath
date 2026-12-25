@@ -13,6 +13,7 @@
 // extent entry and keyed record among them (decision 40).
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -177,12 +178,18 @@ const dannan::fuzz::Registration merged_format("merged_format", decode_and_check
   delta.upsert[merged::name_key(link.parent, link.name)] = merged::NameLink{file.ino, merged::make_ino(1, 9)};
   const merged::Placement placement{merged::Placement::State::whole, 3, {file.name_stamp}};
   delta.upsert[merged::placement_key()] = placement;
+  merged::CapabilityEntry capability;
+  capability.root = {file.parent, 9};
+  capability.uids = std::set<uint32_t>{1000, 1001};
+  capability.expires_ms = 5000;
+  capability.issued = file.name_stamp;
+  delta.upsert[merged::capability_key(merged::CapabilityKey{})] = capability;
   delta.erase.push_back(merged::file_key(merged::make_ino(1, 2)));
   out.push_back(with_pick(pick_delta, merged::encode_delta(delta)));
   Writer flat;
   merged::write_flat_item(flat, merged::Conflict{merged::Conflict::Kind::content, {}, file.name_stamp, file});
   out.push_back(with_pick(pick_flat, flat.take()));
-  const std::vector<Item> items{sample_entry(), sample_hole(), sample_keyed(), merged::XattrEntry{Bytes{1, 2}}, link, placement};
+  const std::vector<Item> items{sample_entry(), sample_hole(), sample_keyed(), merged::XattrEntry{Bytes{1, 2}}, link, placement, capability};
   for (const Item& item : items) {
     Writer more;
     merged::write_flat_item(more, item);

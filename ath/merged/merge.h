@@ -47,6 +47,10 @@
 // The volume's placement (decision 82) is the side's that has seen the other's changes, by its clock
 // and never by a time; where neither has, the one that holds more (merge_placement).
 //
+// A client's capability revoked on either side is revoked. One only one side holds was issued there
+// and stays, or the other had it and removed it, and it goes. No merge gives a client back what
+// either side took from it.
+//
 // Conflicts both sides carry are the union (one pair is one conflict however many heads carry it,
 // M.7). A content or cycle conflict goes with its file; a name conflict stays until resolved (M.12).
 //
@@ -66,6 +70,11 @@ namespace ath::merged {
 // two are `filling`, since one side may have dropped copies the other counts on; the larger number of
 // copies; and the changes either stands on, but one the other has seen and left behind.
 Placement merge_placement(const Placement& primary, const HeadClock& primary_clock, const Placement& secondary, const HeadClock& secondary_clock);
+
+// The capability two heads hold differently under one id, the same whichever is primary: revoked where
+// either is. Honest ones differ in nothing else; of two that do, the one whose bytes sort first, whose
+// proof then says whether it serves.
+CapabilityEntry merge_capability(const CapabilityEntry& primary, const CapabilityEntry& secondary);
 
 class Merge final : public dagda::heads::Merge {
  public:

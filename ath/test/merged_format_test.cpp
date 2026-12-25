@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -1250,6 +1251,145 @@ TEST_F(MergedFormatTest, ThePlacementsReaderRefusesWhatItDoesNotKnow) {
   EXPECT_NE(refused(unknown), "");
   // Every cut, a count past the bytes there are among them.
   for (size_t cut = 0; cut < good.size(); ++cut) EXPECT_NE(refused(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(cut))), "") << cut;
+}
+
+// ---- A client's capability (design 4.3) -----------------------------------------
+
+CapabilityEntry capability() {
+  CapabilityEntry entry;
+  entry.certificate.fill(7);
+  entry.root = meta::InodeRef(make_ino(1, 5), 9);
+  entry.uids = std::set<uint32_t>{1000, 1001};
+  entry.gids = std::set<uint32_t>{100};
+  entry.expires_ms = 5000;
+  entry.proof.fill(8);
+  entry.issued = stamp(1, 1, 7);
+  return entry;
+}
+
+// `count` ids, from 0.
+std::set<uint32_t> ids(size_t count) {
+  std::set<uint32_t> out;
+  for (uint32_t id = 0; id < count; ++id) out.insert(out.end(), id);
+  return out;
+}
+
+TEST(MergedFormatCapabilityTest, ItsKeyNamesItAndHoldsNothingElse) {
+  CapabilityKey id{};
+  id.fill(3);
+  const std::string key = capability_key(id);
+  EXPECT_EQ(key, "c" + std::string(16, '\3'));
+  EXPECT_EQ(capability_of_key(key), id);
+  EXPECT_TRUE(valid_key(key));
+  for (const std::string& other : {std::string("c"), key + "x", key.substr(0, 16), placement_key(), file_key(meta::root_ino)}) {
+    EXPECT_FALSE(capability_of_key(other).has_value()) << other.size();
+  }
+  EXPECT_FALSE(valid_key("c"));
+  EXPECT_FALSE(valid_key(key + "x"));
+  EXPECT_FALSE(valid_key(key.substr(0, 16)));
+
+  EXPECT_TRUE(valid_entry(key, capability()));
+  EXPECT_FALSE(valid_entry(key, Placement{}));
+  EXPECT_FALSE(valid_entry(placement_key(), capability()));
+}
+
+TEST(MergedFormatCapabilityTest, OneThatNamesNoRootNoEndOrNobodyIsRefused) {
+  EXPECT_FALSE(capability_fault(capability()).has_value());
+  const auto refused = [](const std::function<void(CapabilityEntry&)>& change) {
+    auto entry = capability();
+    change(entry);
+    return capability_fault(entry).has_value() && !valid_entry(capability_key(CapabilityKey{}), entry);
+  };
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.root.ino = 0; }));
+  // A number alone would name whatever file has it.
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.root.generation = 0; }));
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.expires_ms = 0; }));
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.uids->clear(); }));
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.gids->clear(); }));
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.uids = ids(capability_ids_max + 1); }));
+  EXPECT_TRUE(refused([](CapabilityEntry& e) { e.gids = ids(capability_ids_max + 1); }));
+  // Any user is none named, which is not nobody; and the most there may be is taken.
+  EXPECT_FALSE(refused([](CapabilityEntry& e) { e.uids.reset(); }));
+  EXPECT_FALSE(refused([](CapabilityEntry& e) { e.uids = ids(capability_ids_max); }));
+}
+
+TEST_F(MergedFormatTest, ACapabilityRoundTripsAndNamesNoPiece) {
+  auto anyone = capability();
+  anyone.uids.reset();
+  anyone.gids.reset();
+  anyone.read_only = true;
+  auto revoked = capability();
+  revoked.revoked = true;
+  auto any_group = capability();
+  any_group.gids.reset();
+  auto most = capability();
+  most.uids = most.gids = ids(capability_ids_max);
+  for (const CapabilityEntry& entry : {capability(), anyone, revoked, any_group, most}) {
+    EXPECT_EQ(round_trip(entry), Item(entry));
+    EXPECT_EQ(round_trip(entry, false), Item(entry));
+    EXPECT_TRUE(references(entry).data.empty());
+    Writer flat;
+    write_flat_item(flat, entry);
+    const Bytes bytes = flat.take();
+    Reader in(bytes);
+    EXPECT_EQ(read_flat_item(in), Item(entry));
+    in.finish();
+    HeadDelta delta;
+    delta.upsert[capability_key(CapabilityKey{})] = entry;
+    EXPECT_EQ(decode_delta(encode_delta(delta)).upsert, delta.upsert);
+  }
+  // Nothing a reader would refuse is written.
+  TreeChildWriter writer(store, form, values);
+  Writer out;
+  auto endless = capability();
+  endless.expires_ms = 0;
+  EXPECT_THROW(values.encode(out, endless, writer), std::invalid_argument);
+}
+
+TEST_F(MergedFormatTest, ACapabilitysReaderRefusesWhatItDoesNotKnow) {
+  TreeChildWriter writer(store, form, values);
+  const TreeChildReader children(store, form);
+  Writer out;
+  values.encode(out, capability(), writer);
+  const Bytes good = out.take();
+  // The item's tag, the entry's own version, its flags, the certificate, the root and its generation,
+  // the end, two users and one group each after its count, the proof, then the stamp.
+  constexpr size_t users_at = 1 + 1 + 1 + 32 + 8 + 8 + 8;
+  constexpr size_t groups_at = users_at + 4 + 2 * 4;
+  ASSERT_EQ(good.size(), groups_at + 4 + 4 + 48 + 48);
+  const auto refused = [&](const Bytes& bytes) {
+    Reader shaped(bytes);
+    EXPECT_THROW((void)values.shape(shaped), DecodeError);
+    Reader in(bytes);
+    EXPECT_THROW((void)values.decode(in, children, true), DecodeError);
+  };
+  const auto with = [&](size_t at, uint8_t value) {
+    Bytes bytes = good;
+    bytes.at(at) = value;
+    return bytes;
+  };
+  refused(with(1, 2));
+  // A flag not known; and any user, beside a list of them.
+  refused(with(2, 0x10));
+  refused(with(2, 0x02));
+  // One user twice, and two out of order: one capability has one form.
+  Bytes twice = good, swapped = good, past = good, nobody;
+  for (size_t i = 0; i < 4; ++i) {
+    twice.at(users_at + 8 + i) = good.at(users_at + 4 + i);
+    swapped.at(users_at + 4 + i) = good.at(users_at + 8 + i);
+    swapped.at(users_at + 8 + i) = good.at(users_at + 4 + i);
+    past.at(users_at + i) = 0xff;
+  }
+  refused(twice);
+  refused(swapped);
+  // A count past the most there may be, and nobody.
+  refused(past);
+  for (size_t i = 0; i < good.size(); ++i) {
+    if (i < groups_at || i >= groups_at + 8) nobody.push_back(good[i]);
+    if (i >= groups_at && i < groups_at + 4) nobody.push_back(0);
+  }
+  refused(nobody);
+  for (size_t cut = 0; cut < good.size(); ++cut) refused(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(cut)));
 }
 
 }  // namespace

@@ -107,13 +107,7 @@ Next, in order:
            write there would meet itself, get `EIO` and be dropped, where today its repeat succeeds. First such changes
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
         Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
-           (5a) the record, its codec and its merge: IN PROGRESS, uncommitted. Written: the declarations in
-           `merged/format.h` and `merge.h`, stubs in `format.cpp` and `merge.cpp`, and the tests
-           (`MergedFormatCapabilityTest.*`, `MergedFormatTest.*Capability*`, `MergeCapabilityTest.*`,
-           `MergedMergeTest.ACapabilityIsMergedByWhatEachSideHasSeen`), never built yet. Next: their red run; then
-           the code (tag 10, version 1, flags read-only 1, any user 2, any group 4, revoked 8; `valid_key`,
-           `valid_entry`, both item writers and readers, `shape`, the merge's branch for 'c'), a fuzz sample, the
-           green run, the suite once, `check`.
+           (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861). Next: 5b.
            (5b) issue, check, revoke, and the end of open sessions. (5c) the connection over Dannan's listener and
            connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.

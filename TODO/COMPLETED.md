@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a client's capability as an entry (mount-only step 5a, decision 96)
+
+The record, its codec and its merge (`CapabilityEntry` in `merged/format.h`, `merge_capability`, M.41), and a fuzz sample.
+Nothing issues or checks one yet. Seven tests: all red over stubs; the three of the merge red again with the codec written
+and the merge not, so each failed on its own rule. Then the merged engine's tests, 285 of 285, and the suite once, 861 of
+861, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` is not run: this branch builds
+only against the private prefix until Dagda's tag.
+
 ## 2026-12-25: `fsync` over a client, and a lost write's clock (mount-only step 4e, decisions 86 and 95)
 
 `test/client_filesystem_test.cpp` runs a `Filesystem` over the four client classes. A client's `fsync` answers once its
