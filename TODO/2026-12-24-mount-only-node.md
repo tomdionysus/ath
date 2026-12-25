@@ -475,6 +475,49 @@ refused, never accepted and ignored.
 | 5c | The connection over Dannan's listener and connector | No certificate refused before a request is read; a server not pinned refused; a non-post-quantum handshake refused; an oversized frame ends the connection; a lost connection answers what was sent and calls `lost` once |
 | 5d | Quota | With its design |
 
+## The connection (5c's design, 2026-12-25; from reading Dannan's `listen` and `RemoteSession`, nothing run)
+
+**The handshake.** TLS 1.3 at least, the Suite's groups and signature algorithms and no relaxation, both ends. The store node
+asks for a certificate (`optional`) and hands it up unjudged; the client pins its servers' thumbprints and checks no chain.
+The root makes the `StreamListener` and the `StreamConnector`; two plain functions beside the adapters give their TLS
+policy from `crypto::TlsAlgorithms`, so that the tests prove the policy that is served.
+
+**The hello.** The client's first message: the protocol's version, the volume's name (a node may serve several), the
+capability's id and the session's token. The answer is one of welcome, refused, or unavailable (the node could not read the
+capability, or does not serve the volume now; another may). Then come requests and answers. Until the welcome the store
+node reads no message longer than a hello, nor waits longer than one deadline for the whole of it, so a stranger costs it
+little. The client's `connect` succeeds on the welcome; refused is `Fault::refused`, logged on the client, and
+`RemoteSession` goes on to the next server as for any fault.
+
+**Frames, in two lanes.** `RemoteSession` takes 8 s without an answer to `Renew` for a loss. Sent whole and in order, a 64 MiB
+piece on a link below about 67 Mbit/s would hold that answer back longer; the connection would be dropped, the piece sent
+again, and nothing ever done. So a message of up to 64 KiB goes whole in one frame, and a longer one is cut into frames of
+64 KiB, one long message at a time. Each write takes the short messages waiting and then one frame of the long one: neither
+lane starves the other. A frame is four bytes (its lane, whether it is the message's last, its length) and its bytes. The
+reader has one long message in parts at most, and its buffer grows with what has come, never with what is claimed. Any
+other frame, or a message past the limit, ends the connection.
+Order is kept in each lane, not between them. The session needs no more: a `Write` waits for its `Put`'s answer, and all that
+must follow one another otherwise are short. `Connection::send`'s contract is to say so.
+
+**Bounds on the store node.** `Stream::send` closes a stream that queues past its bound, so it is not used: an answer may be
+160 MiB. The connection writes by itself, and reads no further request while what it holds for the client is over a
+window (128 MiB): the bytes of each request until it is answered, what a `Get` asks for until then, and the answers not
+yet written. A request that is never answered (`Requests` answers only the last `send` of a slot) gives up its share when
+its `send` is destroyed. A client gone without a word is found by the stream's idle bound, since a client renews.
+
+| File | What it is |
+| --- | --- |
+| `client/frames.h` | The two lanes as values: bytes in and messages out, messages in and bytes out. A fuzz target |
+| `client/hello.h` | The hello and its answer. A fuzz target |
+| `adapters/message_stream.h` | Both over a `listen::Stream`, on its strand |
+| `adapters/stream_connection.h` | `client::Connection` over Dannan's connector |
+| `adapters/client_door.h` | The store node's side: the hello, `Capabilities::admit`, then the client handed to the root's function with its capability, certificate and token |
+
+Built and committed in that order, the first two together. The tests of the last three run over `StreamListener::inject` or a
+loopback socket. Besides 5c's row above: a `Renew` is answered while a long answer is being written; a client that reads
+nothing stops being read from; a store that cannot answer is unavailable, not refused; a message longer than a hello before
+the welcome ends the connection.
+
 ## Steps, each with its forced tests, red first
 
 1. `docs/operations.md`: the client's rules above, after the decisions below.

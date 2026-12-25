@@ -111,8 +111,10 @@ Next, in order:
            (5b) BUILT, 884 of 884 (`TODO/COMPLETED.md`; decisions 97, 98). The root is to wire `client/open_sessions.h`:
              open an entry for each session it admits, close it when the client goes, say when the head has moved, and
              stop it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
-           (5c) NEXT: the connection over Dannan's listener and
-           connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
+           (5c) IN PROGRESS: the connection over Dannan's listener and connector, designed (decision 99; the paper's "The
+             connection"). Order: `client/frames` with `client/hello`; `adapters/message_stream`;
+             `adapters/stream_connection`; `adapters/client_door`. A commit each, tests red first.
+           (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where
@@ -998,3 +1000,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     takes out up to 16 that ended a day ago or more, in the same change. It needs no timer and no node with a role of its
     own, and a merge keeps a removal (M.41). The day is for clocks that differ, and so that the log of a client refused
     says "ended" while someone may still ask why. 16 keeps the change small, and is more than an issue adds.
+99. **The client's connection cuts long messages up, and short ones go ahead (Ath, 2026-12-25).** Sent whole and in order, one
+    64 MiB piece on a slow link holds back `Renew`'s answer past the 8 s a client takes for a loss, and it would drop a good
+    connection for ever. Two lanes, one long message at a time, need no stream numbers and one buffer. The store node stops
+    reading while it holds 128 MiB for a client, rather than closing it as `Stream::send` would. The hello names the volume.
