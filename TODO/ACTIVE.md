@@ -87,8 +87,10 @@ Next, in order:
         e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
            three ports"; the two defects of 4d named there are mended, 777 of 777
            (`COMPLETED.md`). The paper's open points
-           are settled ("Settled from the code"). Next: headers, stubs and the red run of the three remote ports,
-           with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
+           are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Next, in
+           `ath/client/`: headers and stubs of `RemoteVolume`, `RemoteMetadata`, `RemotePieces` and `RemoteLocks`,
+           `in_doubt` in `RemoteSession`, `io` on an append in `Filesystem`, then their red run (neptune, the private
+           prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
@@ -935,3 +937,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     ports above it, which would make a circle for the root to wire. Three corrections before the code was built, each
     for a fault found by reading: `Connection` tells of a loss at once, though nothing is under way; `Begin` has a slot
     of its own; and each lock not taken over yet keeps the end of its own lease. The reasons are in the paper.
+91. An append that lost its answer with its store node is not sent to the next one, though `Filesystem` asks it again
+    (2026-12-25, Ath's own, within step 4, from M.36). The engine lays an append once per session, and another store node
+    has another session, so it could be laid twice. `RemoteSession` keeps the last undecided append of each file with the
+    session it was sent in, and answers a repeat in a later session `io`. `Filesystem` drops an append refused with `io`
+    and tells every descriptor of the file once: kept, it would be refused at every flush for ever. Rejected: moving
+    the client's own session number across store nodes, which a store node could not trust.

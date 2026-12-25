@@ -298,6 +298,22 @@ Settled from the code (`Mount::settle` and `known_ref`, `Filesystem`, `Session::
   turn `root_ino` into that inode on the way out, a lock's place too, and that inode into `root_ino` in every attribute
   that comes back, `.` and `..` included. A client of a subtree is never given the volume's own inode 1.
 
+- **An append repeated after a move.** `Filesystem` asks an append that was not answered again under its sequence, and the
+  engine lays it once per *session*. Another store node has another session, so there it would be laid twice, against
+  M.36. So `RemoteSession` keeps, for each file, the last append sent and not decided, and the session it was sent in; the
+  same sequence asked in a later session is answered `io` and not sent. `Metadata::append` lets it answer that.
+- **`io` ends the bytes it is about.** `Filesystem` keeps what a round could not commit and asks again. Refused with `io`,
+  the answer would be the same for ever, so it drops that piece, as Linux does after a failed write-back, and every
+  descriptor of the file is told once.
+- **A hold in doubt** was told to its caller as not had: granted late, it is released. **A release in doubt** is answered
+  as done, since the session makes it yet, on this store node or the next; asked twice it would let go of another's hold.
+- **The bytes of a piece** are kept as often as it was put and not unstaged, since two files may be given the same bytes at
+  once. A round that fails puts its piece again and never unstages the first, so what is kept is bounded in bytes, the
+  longest kept going first. The price: a write of one that went, refused after a move, fails its flush, and the next puts it.
+
+The classes: `RemoteVolume` (the proofs, the root's name, and the asking with both, which the three ports share),
+`RemoteMetadata`, `RemotePieces` (`data::PieceStore` and `fs::StagePins`) and `RemoteLocks`.
+
 **A late grant** (from `RemoteSession::settle`, `answer`, `move_calls` and `RegisterLocks::give_back`):
 
 - **`Answer` gains `in_doubt`:** the session answered by itself (`timed_out`, `cancelled`) a request it had sent. `ask` takes
