@@ -13,6 +13,7 @@ add_executable(ath_tests
   client_capabilities_test.cpp
   client_capability_test.cpp
   client_filesystem_test.cpp
+  client_frames_test.cpp
   client_handles_test.cpp
   client_message_test.cpp
   client_open_sessions_test.cpp

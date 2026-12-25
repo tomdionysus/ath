@@ -114,6 +114,7 @@ Next, in order:
            (5c) IN PROGRESS: the connection over Dannan's listener and connector, designed (decision 99; the paper's "The
              connection"). Order: `client/frames` with `client/hello`; `adapters/message_stream`;
              `adapters/stream_connection`; `adapters/client_door`. A commit each, tests red first.
+             Built: `client/frames` and `client/hello` (`TODO/COMPLETED.md`). NEXT: `adapters/message_stream`.
            (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with

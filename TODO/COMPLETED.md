@@ -2,6 +2,13 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the client's connection as bytes (mount-only step 5c, first part, decision 99)
+
+`client/frames` (two lanes, short messages ahead of a long one's parts) and `client/hello` (the hello and its answer), plain
+code that nothing calls yet, each with a fuzz target, run on its seeds only. `Connection::send`'s contract says that a short
+request may overtake a long one. Seven tests: all red over stubs, then green; the suite once, 891 of 891, on neptune
+(private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: capabilities long ended are removed (the end of mount-only step 5b, decision 98)
 
 Issuing a capability removes up to 16 that ended a day ago or more (`Edit::issue_capability`, M.41). One test, red before

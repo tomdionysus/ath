@@ -43,9 +43,10 @@ class Connection {
                        std::function<void()> lost) = 0;
 
   // Sends `request` and answers, once and on `executor`, with the store node's answer, or unavailable
-  // when the connection is lost first or there is none. Requests arrive in the order they are sent. It
-  // has no deadline: a store node may take as long as the request allows it, and the session drops a
-  // connection that has gone silent. Any thread.
+  // when the connection is lost first or there is none. Requests that fit one frame (ath/client/frames.h)
+  // arrive in the order they are sent, and so do longer ones, but a short one may overtake a longer one:
+  // whatever must follow a long request waits for its answer. It has no deadline: a store node may take
+  // as long as the request allows it, and the session drops a connection that has gone silent. Any thread.
   virtual void send(const Request& request, Executor executor, Done<Outcome<Response>> done) = 0;
 };
 

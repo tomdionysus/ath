@@ -20,7 +20,9 @@ add_library(ath STATIC
   adapters/sha256_hash.cpp
   client/capabilities.cpp
   client/capability.cpp
+  client/frames.cpp
   client/handles.cpp
+  client/hello.cpp
   client/message.cpp
   client/open_sessions.cpp
   client/remote_locks.cpp
