@@ -19,7 +19,8 @@
 //
 // What a majority did not answer is tried again, after a wait that doubles. The places remembered are
 // bounded, and one past the bound is not remembered: its table is left for a Walk (lock/walk.h) to find,
-// which hands its places in and waits for the answer.
+// which hands its places in and waits for the answer. The Collector asks for that walk itself, once for all
+// the places left out by the time it has been through those it remembers.
 //
 // Thread safety: every member may be called from any thread. All state lives on the strand given; no lock
 // is held. Answers are posted to the caller's executor. The owner destroys a Collector only after stop()
@@ -56,8 +57,10 @@ struct Collecting {
 
 class Collector {
  public:
-  // `registers` and `schedule` outlive this. `batch` and `places` are not 0.
-  Collector(Registers& registers, dannan::contract::Schedule schedule, Executor strand, Collecting settings, dannan::status::ScopedLogger log);
+  // `registers` and `schedule` outlive this. `batch` and `places` are not 0. `left_out` begins a walk: it is
+  // called on the strand, returns at once, and is not called after a stop.
+  Collector(Registers& registers, std::function<void()> left_out, dannan::contract::Schedule schedule, Executor strand, Collecting settings,
+            dannan::status::ScopedLogger log);
   Collector(const Collector&) = delete;
   Collector& operator=(const Collector&) = delete;
 
@@ -105,6 +108,7 @@ class Collector {
   void check_stopped();
 
   Registers& _registers;
+  const std::function<void()> _left_out;
   const dannan::contract::Schedule _schedule;
   const Executor _strand;
   const Collecting _settings;
@@ -117,6 +121,8 @@ class Collector {
   // Handed in, and not yet begun.
   std::deque<BatchPtr> _asked;
   std::chrono::milliseconds _wait;
+  // A place was past the bound since a walk was last asked for.
+  bool _walk_owed = false;
   bool _armed = false;
   bool _busy = false;
   bool _stopped = false;

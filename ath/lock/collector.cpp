@@ -27,8 +27,15 @@ bool covers(const HeadClock& clock, const HeadClock& other) {
 
 }  // namespace
 
-Collector::Collector(Registers& registers, dannan::contract::Schedule schedule, Executor strand, Collecting settings, dannan::status::ScopedLogger log)
-    : _registers(registers), _schedule(std::move(schedule)), _strand(std::move(strand)), _settings(settings), _log(std::move(log)), _wait(settings.quiet) {}
+Collector::Collector(Registers& registers, std::function<void()> left_out, dannan::contract::Schedule schedule, Executor strand, Collecting settings,
+                     dannan::status::ScopedLogger log)
+    : _registers(registers),
+      _left_out(std::move(left_out)),
+      _schedule(std::move(schedule)),
+      _strand(std::move(strand)),
+      _settings(settings),
+      _log(std::move(log)),
+      _wait(settings.quiet) {}
 
 void Collector::on_strand(std::function<void()> task) {
   boost::asio::post(_strand, [alive = std::weak_ptr<int>(_alive), task = std::move(task)] {
@@ -84,7 +91,11 @@ void Collector::check_stopped() {
 void Collector::remember(const Place& place) {
   _old.erase(place);
   _due.erase(place);
-  if (remembered() < _settings.places) _young.insert(place);
+  if (remembered() < _settings.places) {
+    _young.insert(place);
+  } else {
+    _walk_owed = true;
+  }
 }
 
 void Collector::arm() {
@@ -197,6 +208,8 @@ void Collector::finish(const BatchPtr& batch) {
   if (!_asked.empty() || !_due.empty()) return next_batch();
   _busy = false;
   check_stopped();
+  // With no majority too: the walk has a wait of its own, and one place that never settles must not hold it up.
+  if (!_stopped && std::exchange(_walk_owed, false)) _left_out();
   hurry();
   arm();
 }

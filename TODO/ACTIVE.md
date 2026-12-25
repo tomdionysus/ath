@@ -29,8 +29,9 @@ The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
 
 Write-back by age (M.4, decision 105) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody, in this order (LDC accepted it, 2026-12-25): a walk begun when the collector is full (the
-gap under "Law 2's shares" below), then relatime.
+A walk begun when the collector is full (decision 106) is done, `TODO/COMPLETED.md`.
+
+Next there, waiting on nobody (LDC accepted the order, 2026-12-25): relatime.
 
 Relatime is a mount option, off by default, and a new operation of `meta::Metadata`
 that the engine decides (T.6's rule; no change when it does not hold). `fs::Filesystem` asks for it after a read, a
@@ -110,12 +111,11 @@ Next, in order:
         and its loader work (write-back) have no reserved share, no share that rises with the backlog and no option for
         either. The mechanism is Dannan 0.16.0's, item (g5): never-zero floors per class in its scheduler and worker
         pool, an idle node gives all, a live setter, figures per class. Ath uses it and writes none of its own (LDC,
-        2026-12-25). Checked by reading, 2026-12-25: none of the four waits for a quiet node, and one leaves owed work undone.
+        2026-12-25). Checked by reading, 2026-12-25: none of the four waits for a quiet node.
         - `Collector`: no such wait. `Collecting::quiet` is about one place, not the node: a timer already set is not put
           off by other places, and at three quarters of the bound the oldest are looked at without waiting.
-        - `Walk`: no such wait; its waits are `lasts`, to time a lease, and the doubling one after a fault. GAP: the
-          collector leaves a place past its bound to a walk, but a walk begins only at start and when a member is
-          retired, so such a table can stay for as long as the node runs. Being full must begin a walk.
+        - `Walk`: no such wait; its waits are `lasts`, to time a lease, and the doubling one after a fault. Its gap, that a
+          full collector began none, is mended (decision 106).
         - `UsageCounts`: no such wait: a count starts when the head moves, on the executor given.
         - Write-back: no such wait. Its gap, that nothing began it by age, is mended (decision 105).
         At the 0.16.0 repin: the shares as documented options that refuse zero. `idle_for` in 3c-2 may only speed
@@ -1064,3 +1064,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      `write_back_call` (60 s); zero is refused for each. One timer for the whole `Filesystem`, since a `Schedule` cannot
      yet be cancelled and one an inode would leave a booking for every file closed. An fsync that joins a write-back
      keeps its own deadline, and a write-back joins no round.
+106. **A full collector asks for a walk (2026-12-25).** `lock::Collector` takes `left_out`, which the root wires to
+     `Walk::begin`. It is called once at the end of a run of batches, for every place left out since the last call, so
+     many places make one walk. It is called with no majority too: the walk has its own growing wait, and a table that
+     never settles must not hold it up. At the root the walk is stopped before the collector, as before; a walk that has
+     stopped ignores the call.

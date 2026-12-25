@@ -11,7 +11,8 @@
 // - a table with an owner stays, as does one a lock was taken in, or whose fence rose, since it was looked at;
 // - with no majority for a table or for the floor nothing goes, and it is tried again after a longer wait;
 //   a removal whose answer was lost is settled;
-// - the places remembered are bounded, and looked at early when they are many;
+// - the places remembered are bounded, and looked at early when they are many; a walk is asked for once for
+//   those left out, whether a majority answers or not;
 // - after a stop has answered nothing is asked of the registers;
 // - a mount's locks say when they hold nothing at a place, and the next holder of a place whose table went
 //   still waits for what the last one wrote.
@@ -72,14 +73,21 @@ class CollectorTest : public ::testing::Test {
     ASSERT_TRUE(tasks.pass_until(looked_at, [this] { return registers.floor_raises > 0; }));
     ASSERT_EQ(registers.changes, 0);
   }
+  // Gives up more places than are remembered, from `first` on, with no majority to remove any.
+  void overfill(uint64_t first) {
+    registers.cut_off = true;
+    for (uint64_t number = first; number < first + 2 * settings.places; ++number) release(number);
+  }
 
+  int walks = 0;
   boost::asio::io_context io;
   test::TimeFake time;
   test::LockCluster cluster;
   test::TasksFake tasks{io, time};
   test::RegistersFake registers{cluster};
-  Collector collector{registers, tasks.schedule(), io.get_executor(), settings,
-                      dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "collector")};
+  Collector collector{registers,        [this] { ++walks; },
+                      tasks.schedule(), io.get_executor(),
+                      settings,         dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "collector")};
 };
 
 TEST_F(CollectorTest, TablesWithNoOwnerGoUnderOneRaiseOfTheFloor) {
@@ -197,6 +205,32 @@ TEST_F(CollectorTest, ManyPlacesAreLookedAtEarlyAndByTheBatch) {
   // Three quarters of the bound, and no time has passed.
   EXPECT_EQ(cluster.tables(), 0U);
   EXPECT_EQ(registers.floor_raises, 2);
+  // None was left out.
+  EXPECT_EQ(walks, 0);
+}
+
+TEST_F(CollectorTest, PlacesLeftOutAskForOneWalkEvenWithNoMajority) {
+  overfill(1);
+  tasks.pass(4 * settings.longest);
+  EXPECT_EQ(walks, 1);
+  // Those remembered are tried again, and nothing more was left out.
+  tasks.pass(10 * settings.longest);
+  EXPECT_EQ(walks, 1);
+}
+
+TEST_F(CollectorTest, PlacesLeftOutLaterAskForAnotherWalk) {
+  overfill(1);
+  tasks.pass(4 * settings.longest);
+  overfill(100);
+  tasks.pass(4 * settings.longest);
+  EXPECT_EQ(walks, 2);
+}
+
+TEST_F(CollectorTest, NoWalkIsAskedForAfterAStop) {
+  overfill(1);
+  collector.stop(io.get_executor(), [](Outcome<>) {});
+  tasks.pass(4 * settings.longest);
+  EXPECT_EQ(walks, 0);
 }
 
 TEST_F(CollectorTest, NoMoreThanTheBoundIsRemembered) {

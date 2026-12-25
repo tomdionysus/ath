@@ -6,7 +6,7 @@
 //
 
 // The walk of the lock registers a node keeps (ath/lock/walk.h; M.16, P.5, decision 101):
-// - every table with no owner goes, on whichever page it is;
+// - every table with no owner goes, on whichever page it is, those a full collector left out among them;
 // - a lease not renewed for as long as a waiter gives it is ended, with locks or without, and its locks go;
 //   one renewed meanwhile stays, with its locks;
 // - a dead mount is waited for once, however many tables name it;
@@ -34,6 +34,7 @@ using dagda::heads::NodeId;
 using dannan::contract::Fault;
 
 constexpr Walking settings{.lasts = 33s, .call = 5s, .again = 2s, .longest = 16s, .page = 2};
+constexpr Collecting collecting{.quiet = 10s, .longest = 40s, .call = 5s, .places = 8, .batch = 4};
 constexpr LeaseId dead{9};
 constexpr LeaseId living{7};
 
@@ -72,7 +73,7 @@ class LockWalkTest : public ::testing::Test {
   test::TasksFake tasks{io, time};
   test::RegistersFake registers{cluster};
   test::KeptNamesFake kept{cluster};
-  Collector collector{registers, tasks.schedule(), io.get_executor(), Collecting{}, logger()};
+  Collector collector{registers, [this] { walk.begin(); }, tasks.schedule(), io.get_executor(), collecting, logger()};
   Walk walk{kept,
             registers,
             [this](std::vector<Place> places, Executor executor, Done<Outcome<>> done) {
@@ -89,6 +90,18 @@ TEST_F(LockWalkTest, EveryTableWithNoOwnerGoes) {
   begin();
   EXPECT_EQ(cluster.tables(), 0U);
   EXPECT_EQ(cluster.floor(), clock_of(5));
+}
+
+TEST_F(LockWalkTest, TheTablesACollectorLeftOutGo) {
+  registers.cut_off = true;
+  for (uint64_t number = 1; number <= 20; ++number) {
+    cluster.put(place_of(number), given_up(number));
+    collector.released(place_of(number));
+    tasks.drain();
+  }
+  registers.cut_off = false;
+  tasks.pass(20 * collecting.longest);
+  EXPECT_EQ(cluster.tables(), 0U);
 }
 
 TEST_F(LockWalkTest, ADeadMountsLocksGoWithItsLease) {

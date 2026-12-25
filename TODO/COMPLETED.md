@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a full collector asks for a walk (decision 106)
+
+`lock::Collector` left a place past its bound to a walk, and nothing began one, so such a table could stay for as long as
+the node ran. It now asks for one. Four tests; red first, three failed over the interface alone, one of them with 12 of 20
+tables left for good (the fourth, that nothing is asked after a stop, passes there too). Then 31 of 31 named, and the
+suite once, 1066 of 1066, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for
+Dagda's tag, as in 5a.
+
 ## 2026-12-25: buffered bytes are written back by age (M.4, decision 105)
 
 What was written to a file kept open and never synced stayed in memory with no time limit: no other node saw it, and a

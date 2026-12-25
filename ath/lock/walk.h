@@ -9,7 +9,7 @@
 
 // Finds the lock tables and leases that nobody will speak of again, by one walk of the names this node's
 // own store keeps: those of a mount that died, and those a Collector was not told of or let go (decision
-// 101). The composition root begins one when the node starts and after a member is retired. Every node
+// 101). One is begun when the node starts, after a member is retired, and when a Collector let any go. Every node
 // walks its own, so each register is come to by whichever of its replicas walks.
 //
 // A page at a time: the tables are read; a lease of their owners, or one kept on its own, that is not
