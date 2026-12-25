@@ -82,12 +82,13 @@ Next, in order:
           Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node
           with no cluster key serves no clients and says so at start; matching a `SessionToken` to its session; ending
           the session of a client that has gone; stopping the session's locks after its end.
-        - Done: step 1, the client's rules in `docs/operations.md`, M.30 to M.40.
-        - Next: step 4. Its red run includes the `fsync` tests (decision 86): the store node answers a write only once its
+        - Done: step 1, the client's rules, M.30 to M.40 (`COMPLETED.md`).
+        - Next: step 4. Not waiting on the review: the `Connection` port with its fake, and the `Link`'s slots, numbers and clock. Its red run includes the `fsync` tests (decision 86): the store node answers a write only once its
           engine has committed it, and the client's `fsync` answers only on that answer.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
-        Step 4's design is in the paper ("Step 4: the client's side"), with the coordinator for review: at a move the new
+        Step 4's design is in the paper ("Step 4: the client's side"), with the coordinator for review since
+        2026-12-25, and its lock, message and port changes wait on that: at a move the new
         node puts each lock under a lease of its own, by one change to its register, and never runs the old lease.
         `TakeLock`'s answer gives the lease with its proof; `TakeOver` is new; `PieceStore::get` gains the file and place.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of

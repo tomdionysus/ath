@@ -2,6 +2,12 @@
 
 The record, newest first, with the gate counts.
 
+## The client's rules (mount-only machine, step 1, 2026-12-25)
+
+`docs/operations.md`, "A client", M.30 to M.40: what a client is promised, and the prices, each stated plainly (an
+`fsync` on one store node, a reached file, an any-user capability, a repeated write's `EIO`, an open file with no name
+lost at a move). Documents only. The `fsync` tests go with step 4, where the client's half of it is built.
+
 ## The store node's service for a client's session (mount-only machine, step 3's last part, 2026-12-24)
 
 `client::Session` answers one client's requests over the ports of the engine, the pieces, the pins and the locks, its
