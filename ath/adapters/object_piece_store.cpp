@@ -87,8 +87,8 @@ void ObjectPieceStore::put(data::Bytes bytes, dannan::sched::WorkClass work, dan
   }
 }
 
-void ObjectPieceStore::get(const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, dannan::contract::Deadline deadline,
-                           dannan::contract::Executor executor, dannan::contract::Done<Answer> done) {
+void ObjectPieceStore::get(const data::FilePlace&, const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work,
+                           dannan::contract::Deadline deadline, dannan::contract::Executor executor, dannan::contract::Done<Answer> done) {
   dagda::ObjectId id;
   if (object.size() != id.bytes.size()) return refuse(executor, std::move(done), Fault::invalid, "not one of Dagda's object ids");
   if (work == dannan::sched::WorkClass::control) return refuse(executor, std::move(done), Fault::invalid, "control work moves no data (law 1)");

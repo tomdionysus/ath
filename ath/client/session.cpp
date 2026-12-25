@@ -288,10 +288,11 @@ void Session::read_piece(const AskedPtr& asked, const Get& get, Deadline within)
     if (!has) return fail(asked, Fault::conflict);
     const auto more = left(asked);
     if (!more) return;
-    _services.pieces.get(get.object, get.offset, get.length, WorkClass::loader, *more, _strand, [this, asked](Outcome<data::Bytes> bytes) {
-      if (!bytes.ok()) return fail(asked, bytes.fault);
-      succeed(asked, std::move(bytes.value));
-    });
+    _services.pieces.get({get.file.ino, get.file.generation, get.at}, get.object, get.offset, get.length, WorkClass::loader, *more, _strand,
+                         [this, asked](Outcome<data::Bytes> bytes) {
+                           if (!bytes.ok()) return fail(asked, bytes.fault);
+                           succeed(asked, std::move(bytes.value));
+                         });
   });
 }
 

@@ -409,6 +409,96 @@ TEST_F(FilesystemBoundTest, APartFailingAfterOneReadAnswersWhatWasRead) {
   EXPECT_EQ(out->value.value, data::Bytes(bytes.begin(), bytes.begin() + 4096));
 }
 
+// The store of a client is told which file has the bytes, and where: the start of a read inside an
+// extent, and past a hole.
+TEST_F(FilesystemTest, AReadNamesTheFileAndThePlaceOfWhatItAsksFor) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("abcdef")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_TRUE(write(handle, 100, text("ghij")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  const uint64_t generation = getattr(ino).value.value.generation;
+  pieces.places.clear();
+  const auto got = read(handle, 2, 100);
+  ASSERT_TRUE(got.ok() && got.value.ok());
+  EXPECT_EQ(pieces.places, (std::vector<data::FilePlace>{{ino, generation, 2}, {ino, generation, 100}}));
+}
+
+// The bytes a read planned for were replaced before the store looked at the file: the read answers the
+// file as it is now.
+TEST_F(FilesystemTest, AReadOfBytesReplacedSinceIsPlannedAgain) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("old")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  std::optional<Outcome<Reply<data::Bytes>>> out;
+  pieces.fail_next(Fault::conflict);
+  pieces.hold(true);
+  filesystem.read(handle, 0, 100, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> answer) { out = std::move(answer); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(pieces.held(), 1u);
+  pieces.hold(false);
+  ASSERT_TRUE(write(handle, 0, text("newer")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  ASSERT_FALSE(out.has_value());
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(out.has_value());
+  ASSERT_TRUE(out->ok() && out->value.ok()) << out->message;
+  EXPECT_EQ(out->value.value, text("newer"));
+}
+
+// So is a later part: the read is not cut short at what came before it.
+TEST_F(FilesystemBoundTest, ALaterPartReplacedSinceIsPlannedAgain) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  const data::Bytes bytes = pattern(8192, 9);
+  ASSERT_TRUE(write(handle, 0, data::Bytes(bytes.begin(), bytes.begin() + 4096)).ok());
+  ASSERT_TRUE(write(handle, 4096, data::Bytes(bytes.begin() + 4096, bytes.end())).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  std::optional<Outcome<Reply<data::Bytes>>> out;
+  pieces.hold(true);
+  filesystem.read(handle, 0, 8192, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> answer) { out = std::move(answer); });
+  io.restart();
+  io.run();
+  ASSERT_FALSE(out.has_value());
+  ASSERT_GT(pieces.held(), 0u);
+  pieces.hold(false);
+  pieces.fail_next(Fault::conflict);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(out.has_value());
+  ASSERT_TRUE(out->ok() && out->value.ok()) << out->message;
+  EXPECT_EQ(out->value.value, bytes);
+}
+
+// The plan is made again only within the read's deadline.
+TEST_F(FilesystemTest, AReadIsNotPlannedAgainPastItsDeadline) {
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("old")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  std::optional<Outcome<Reply<data::Bytes>>> out;
+  pieces.fail_next(Fault::conflict);
+  pieces.hold(true);
+  filesystem.read(handle, 0, 100, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> answer) { out = std::move(answer); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(pieces.held(), 1u);
+  const int asked = pieces.gets;
+  time.advance(deadline);
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(out.has_value());
+  EXPECT_EQ(out->fault, Fault::timed_out);
+  EXPECT_EQ(pieces.gets, asked);
+}
+
 TEST_F(FilesystemBoundTest, AWritePastTheBoundFlushesFirst) {  // decision 15
   const meta::Ino ino = make("f");
   const Handle handle = opened(ino);

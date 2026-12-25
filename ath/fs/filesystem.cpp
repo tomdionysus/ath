@@ -539,9 +539,14 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length,
                       }
                       // The part answers on the strand; the caller is answered on its own executor.
                       read_planned(
-                          map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
+                          ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
                           [this, ref, offset, length, part, got = std::move(got), due, executor = std::move(executor),
                            done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
+                            // The extents planned from were replaced since: plan the part again.
+                            if (read.fault == Fault::conflict) {
+                              if (left(due)) return read_parts(ref, offset, length, std::move(got), due, std::move(executor), std::move(done));
+                              read = expired<data::Bytes>();
+                            }
                             // A part that fails after others read answers what was read, as read(2) does.
                             if (!read.ok() || !read.value.ok()) {
                               if (got.empty()) return answer(executor, std::move(done), std::move(read));
@@ -559,8 +564,8 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length,
                     });
 }
 
-void Filesystem::read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end,
-                              Due due, Executor executor, Answer<data::Bytes> done) {
+void Filesystem::read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
+                              uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done) {
   const uint64_t size = std::max(map.size, buffered_end);
   if (offset >= size || length == 0) return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success({})));
   length = std::min(length, size - offset);
@@ -598,8 +603,8 @@ void Filesystem::read_planned(const data::ExtentRange& map, uint64_t offset, uin
     }
     ++gather->pending;
     // Decision 15: a cold fetch is loader work, waited on with the request's deadline.
-    _pieces.get(segment.piece->object, segment.piece_offset, segment.length, dannan::sched::WorkClass::loader, *rest, _strand,
-                [gather, finish, at = segment.offset - offset](Outcome<data::Bytes> got) {
+    _pieces.get({ref.ino, ref.generation, segment.offset}, segment.piece->object, segment.piece_offset, segment.length, dannan::sched::WorkClass::loader, *rest,
+                _strand, [gather, finish, at = segment.offset - offset](Outcome<data::Bytes> got) {
                   if (!got.ok()) {
                     if (gather->first.ok()) gather->first = std::move(got);
                   } else if (got.value.size() <= gather->out.size() - at) {

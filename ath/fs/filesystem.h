@@ -359,8 +359,9 @@ class Filesystem {
   void read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
   // The next `part` bytes of it, once no append's place is unknown.
   void read_part(meta::InodeRef ref, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
-  void read_planned(const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty, uint64_t buffered_end, Due due,
-                    Executor executor, Answer<data::Bytes> done);
+  // Reads the pieces `map` names, `ref`'s extents. conflict when they are its extents no longer.
+  void read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
+                    uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done);
   void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
 
   meta::Metadata& _metadata;

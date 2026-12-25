@@ -96,7 +96,7 @@ class ObjectPieceStoreTest : public ::testing::Test {
   }
   Caller::Answer get(const data::Bytes& object, uint64_t offset, uint64_t length, WorkClass work = WorkClass::foreground,
                      std::chrono::milliseconds deadline = kDeadline) {
-    return _caller.await([&](auto executor, auto done) { _store->get(object, offset, length, work, deadline, executor, std::move(done)); });
+    return _caller.await([&](auto executor, auto done) { _store->get({2, 1, 0}, object, offset, length, work, deadline, executor, std::move(done)); });
   }
 
   dagda::test::Cluster _cluster;

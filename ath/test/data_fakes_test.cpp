@@ -23,6 +23,8 @@ namespace {
 
 using dannan::sched::WorkClass;
 constexpr dannan::contract::Deadline deadline{std::chrono::seconds(5)};
+// The fake holds objects, not files: any place does.
+constexpr data::FilePlace place{2, 1, 0};
 
 TEST(PieceStoreFake, AnswersOnTheExecutorNeverInline) {
   boost::asio::io_context io;
@@ -36,7 +38,7 @@ TEST(PieceStoreFake, AnswersOnTheExecutorNeverInline) {
 
   std::optional<Outcome<Bytes>> got;
   io.restart();
-  store.get(put->value, 1, 2, WorkClass::loader, deadline, io.get_executor(), [&](Outcome<Bytes> out) { got = std::move(out); });
+  store.get(place, put->value, 1, 2, WorkClass::loader, deadline, io.get_executor(), [&](Outcome<Bytes> out) { got = std::move(out); });
   EXPECT_FALSE(got);
   io.run();
   ASSERT_TRUE(got && got->ok());
@@ -60,7 +62,7 @@ TEST(PieceStoreFake, KeepsTheStoreContract) {
 
   answers.clear();
   io.restart();
-  store.get(Bytes{0xff}, 0, 1, WorkClass::foreground, deadline, io.get_executor(), keep);
+  store.get(place, Bytes{0xff}, 0, 1, WorkClass::foreground, deadline, io.get_executor(), keep);
   io.run();
   ASSERT_EQ(answers.size(), 1u);
   EXPECT_EQ(answers[0].fault, Fault::not_found);
@@ -94,8 +96,8 @@ TEST(PieceStoreFake, ARangePastThePieceIsInvalid) {
   store.put(Bytes{1, 2, 3}, WorkClass::foreground, deadline, io.get_executor(), keep);
   io.run();
   io.restart();
-  store.get(answers[0].value, 2, 2, WorkClass::foreground, deadline, io.get_executor(), keep);
-  store.get(answers[0].value, 4, 0, WorkClass::foreground, deadline, io.get_executor(), keep);
+  store.get(place, answers[0].value, 2, 2, WorkClass::foreground, deadline, io.get_executor(), keep);
+  store.get(place, answers[0].value, 4, 0, WorkClass::foreground, deadline, io.get_executor(), keep);
   io.run();
   ASSERT_EQ(answers.size(), 3u);
   EXPECT_EQ(answers[1].fault, Fault::invalid);

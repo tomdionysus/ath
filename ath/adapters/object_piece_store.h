@@ -29,8 +29,10 @@ class ObjectPieceStore final : public data::PieceStore {
 
   void put(data::Bytes bytes, dannan::sched::WorkClass work, dannan::contract::Deadline deadline, dannan::contract::Executor executor,
            dannan::contract::Done<dannan::contract::Outcome<data::Bytes>> done) override;
-  void get(const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, dannan::contract::Deadline deadline,
-           dannan::contract::Executor executor, dannan::contract::Done<dannan::contract::Outcome<data::Bytes>> done) override;
+  // This node may read any object it holds, so the place is not looked at.
+  void get(const data::FilePlace& place, const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work,
+           dannan::contract::Deadline deadline, dannan::contract::Executor executor,
+           dannan::contract::Done<dannan::contract::Outcome<data::Bytes>> done) override;
 
  private:
   dagda::Context::Objects& _objects;

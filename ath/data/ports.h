@@ -56,6 +56,15 @@ struct PieceRef {
   bool operator==(const PieceRef&) const = default;
 };
 
+// A byte of a file: the file by its number and generation, never a bare number, and the offset in it.
+struct FilePlace {
+  uint64_t ino = 0;
+  uint64_t generation = 0;
+  uint64_t offset = 0;
+
+  bool operator==(const FilePlace&) const = default;
+};
+
 // Names a piece. Thread-safe, waits on nothing, holds no state but its configuration.
 class Hash {
  public:
@@ -76,11 +85,13 @@ class PieceStore {
   virtual void put(Bytes bytes, dannan::sched::WorkClass work, dannan::contract::Deadline deadline, dannan::contract::Executor executor,
                    dannan::contract::Done<dannan::contract::Outcome<Bytes>> done) = 0;
 
-  // Bytes [offset, offset + length) of the object `object`, whose length is `size`. not_found when
-  // the store does not hold it; invalid when the range passes its end. Thread-safe; waits on the
-  // store's devices and network, as `work`.
-  virtual void get(const Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, dannan::contract::Deadline deadline,
-                   dannan::contract::Executor executor, dannan::contract::Done<dannan::contract::Outcome<Bytes>> done) = 0;
+  // Bytes [offset, offset + length) of the object `object`, which the file at `place` had there when
+  // its extents were read. not_found when the store does not hold it; invalid when the range passes
+  // its end. A store that serves a client looks at the file again, since the client may read only what
+  // its files have: conflict when the file has those bytes there no longer, and its extents are to be
+  // read again. Thread-safe; waits on the store's devices and network, as `work`.
+  virtual void get(const FilePlace& place, const Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work,
+                   dannan::contract::Deadline deadline, dannan::contract::Executor executor, dannan::contract::Done<dannan::contract::Outcome<Bytes>> done) = 0;
 };
 
 }  // namespace ath::data

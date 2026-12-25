@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "ath/data/ports.h"
 
@@ -68,9 +69,10 @@ class PieceStoreFake final : public data::PieceStore {
     deliver(std::move(executor), [done = std::move(done), answer = std::move(answer)]() mutable { done(std::move(answer)); });
   }
 
-  void get(const Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, dannan::contract::Deadline,
+  void get(const data::FilePlace& place, const Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, dannan::contract::Deadline,
            dannan::contract::Executor executor, dannan::contract::Done<Outcome<Bytes>> done) override {
     ++gets;
+    places.push_back(place);
     last_work = work;
     Outcome<Bytes> answer;
     const auto it = _objects.find(object);
@@ -108,6 +110,8 @@ class PieceStoreFake final : public data::PieceStore {
   int puts = 0;
   int gets = 0;
   std::optional<dannan::sched::WorkClass> last_work;
+  // The place each get named, in order.
+  std::vector<data::FilePlace> places;
 
  private:
   std::optional<Fault> take_failure() {

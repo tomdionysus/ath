@@ -342,6 +342,8 @@ TEST_F(ClientSessionTest, OnlyTheBytesAFileHasAreReadOfAPiece) {
   EXPECT_EQ(ask(Get{file, 10, piece.object, 1, UINT64_MAX}).fault, Fault::conflict);
   EXPECT_EQ(pieces.gets, before);
   EXPECT_EQ(ask(Get{file, 11, piece.object, 2, 1}).fault, Fault::none);
+  ASSERT_FALSE(pieces.places.empty());
+  EXPECT_EQ(pieces.places.back(), (data::FilePlace{file.ino, file.generation, 11}));
 }
 
 TEST_F(ClientSessionTest, AWriteSentAgainCarriesWhatItsWriterHadSeen) {

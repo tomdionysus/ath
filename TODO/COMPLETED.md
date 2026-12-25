@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## A read names its file and its place (mount-only machine, step 4c, 2026-12-25)
+
+`PieceStore::get` takes a `data::FilePlace`: the file's number and generation, and the offset in it. A client's store
+node will serve a piece only to a file that has it there; Dagda's adapter does not look. The node checks the file as it
+is now, so a read planned from extents since replaced is told `conflict`, and `fs::Filesystem` plans that part again
+while the read's deadline stands. Past it the read has timed out, or answers what its earlier parts read. A store node's
+own store never answers `conflict`, so its mount reads as before.
+
+Red first: 5 tests failed for the reasons expected and 77 passed, then 82 of 82. The suite once: 747 of 747 (743
+before), on Dannan 0.15.0 and Dagda 31dd64440. `check` passed.
+
 ## A client's locks move to its new store node (mount-only machine, step 4b, 2026-12-25)
 
 `RegisterLocks::take_over` puts what a holder has under the old node's lease under this node's own, by one change of the

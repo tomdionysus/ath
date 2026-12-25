@@ -67,14 +67,22 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
+     Dannan 0.16.0 repin (LDC's notice, 2026-12-25; nothing to do before its tag): `contract::Schedule` returns a
+        `contract::Cancel`, a `std::function<void()>`, and `Agreement::Schedule`, `NodeConfig::schedule`,
+        `WorkerPoolConfig::schedule` and `dannan::Time::after`, the hosted clock port, follow; so does any override or
+        fake of `Time` here. A provider's cancel is never empty, is safe from any
+        thread, after the task ran and twice, and once cancelled the task never runs and what it holds is dropped.
+        LDC's candidates, found by pattern and to be confirmed: `adapters/head_fence`, `lock/register_locks`,
+        `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
+        `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
         (`COMPLETED.md`). **In progress: step 4, the client's side**, over fakes, under "Step 4" in the paper. Built in
         this order, each red first:
         a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
         b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
-        c. next: `PieceStore::get` with the file and the place (the commit names `OnlyTheBytesAFileHasAreReadOfAPiece`);
-        d. `Connection`'s fake and `Link`, which keeps some slots back so that an unlock can always be sent;
+        c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
+        d. next: `Connection`'s fake and `Link`, which keeps some slots back so that an unlock can always be sent;
         e. the three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
            engine has committed it, and the client's `fsync` answers only on that answer.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for

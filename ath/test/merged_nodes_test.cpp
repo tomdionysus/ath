@@ -426,8 +426,8 @@ TEST_F(MergedNodesTest, AWriteSentAgainLeavesAnotherNodesAppendWhole) {
     EXPECT_EQ(map->value.extents[0].piece_offset, 0u);
     adapters::ObjectPieceStore pieces(stores.api(n).objects());
     std::optional<Outcome<Bytes>> got;
-    pieces.get(map->value.extents[0].piece.object, 0, 100, dannan::sched::WorkClass::foreground, deadline, world.io.get_executor(),
-               [&got](Outcome<Bytes> answer) { got = std::move(answer); });
+    pieces.get({file->ino, file->generation, 0}, map->value.extents[0].piece.object, 0, 100, dannan::sched::WorkClass::foreground, deadline,
+               world.io.get_executor(), [&got](Outcome<Bytes> answer) { got = std::move(answer); });
     ASSERT_TRUE(run_paced(world, [&] { return got.has_value(); }));
     ASSERT_TRUE(got->ok()) << got->message;
     EXPECT_EQ(got->value, Bytes(100, 5));
