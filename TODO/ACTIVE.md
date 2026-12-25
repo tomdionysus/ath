@@ -24,18 +24,19 @@ private prefix on neptune; `release` cannot run there, nor the branch be merged,
 Tests (Tom, 2026-12-24): no code mutants, and no brute-force development or testing of any kind. A rule is proved by a
 forced test, seen red before its code and green after; the gate is `check` and `release`, the suite once.
 
-POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
-The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
+Done on `feature/dagda-0.9` and accepted by LDC (`TODO/COMPLETED.md`): POSIX ACLs (decision 102), the stored atime (103),
+write-back by age (105), a walk begun when the collector is full (106), relatime (107), rmdir of a mount point (no code:
+Linux refuses it itself).
 
-Write-back by age (M.4, decision 105) is done, `TODO/COMPLETED.md`.
+Baseline on `feature/dagda-0.9`: 1083 of 1083 on neptune, `check` clean.
 
-A walk begun when the collector is full (decision 106) is done, `TODO/COMPLETED.md`.
-
-Relatime (T.6, M.19, decision 107) is done, `TODO/COMPLETED.md`.
-
-Rmdir of a mount point (K.10, R.10) needs no code: Linux refuses it itself. Tested, `TODO/COMPLETED.md`.
-
-Baseline on `feature/dagda-0.9`: 1083 of 1083 on neptune, `check` clean. LDC has been told of all but the last of these.
+IN PROGRESS: 3c-2, ordered by LDC (2026-12-25), each piece red first, in this order:
+  a. `lseek` `SEEK_DATA` and `SEEK_HOLE` (D.10, decision 108): designed, the source read, no code yet.
+  b. `copy_file_range` on extents (D.11; the design's lines on shared pieces).
+  c. The read observer, the hint and `idle_for`: the background part on the port there is now, its shares wired at the
+     Dannan 0.16.0 repin (decision 104). `idle_for` may only speed work up. Read-ahead is not background work.
+Waiting: Dagda (the heads mend, then the 0.9.0 tag; LDC tells), Dannan (the 0.16.0 tag), Tom through LDC's round
+(audit A and E). No question of Ath's own is open.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -1066,3 +1067,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      looks at its head before it commits, so a read that moves nothing costs no commit. Notes under way are bounded, one for an
      inode; a read past the bound is not noted, since a queue of them would grow with every directory a walk lists. A
      read-only capability's notes are refused, as a read-only export's are.
+108. **`lseek` asks the engine where data or a hole begins (2026-12-25).** A new operation, `meta::Metadata::seek`,
+     answered by one scan of a bounded number of extent entries; at the bound it answers how far it got, and
+     `fs::Filesystem` asks again from there within its deadline. Reason: `extents` covers at most 1 MiB, so finding data in
+     a large sparse file through it would take round trips without bound. The file's buffered bytes are committed
+     first, as `punch` does, so that the answer counts them. The price: a search of several steps is not one snapshot.
+     `ENXIO` is a new `meta::Error`, added last.
