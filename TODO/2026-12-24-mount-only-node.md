@@ -1,7 +1,7 @@
 # A machine that mounts a volume and stores nothing
 
-Draft 4 (2026-12-25): adds "Step 4: the client's side", which is new and not yet accepted; the rest is accepted
-(decisions 84 to 88). The coordinator accepted draft 1: a client, not a member, and
+Draft 5 (2026-12-25): "Step 4: the client's side" is accepted with the coordinator's two mends (decision 89); the rest
+is accepted too (decisions 84 to 88). The coordinator accepted draft 1: a client, not a member, and
 the line as cut. It covers the merged engine. Everything here is from reading the design, `docs/operations.md` and the
 code; nothing was run.
 
@@ -156,29 +156,39 @@ margin later, on its own clocks.
 **With the smaller side of a split.** The client has what a store node there has: reads and changes go on, locks and
 cluster-wide `O_EXCL` do not, and `fsync` answers from the store node it uses.
 
-## Step 4: the client's side (new, not yet accepted)
+## Step 4: the client's side (accepted, decision 89)
 
 From reading the code; nothing was run.
 
 **Locks at a move.** The table above says the new node renews the client's lease. That would leave one lease with two
 nodes: the old one, if it still runs, could end it, or write under it a lock the client never heard of. Proposed
-instead: **the new node moves each lock to a lease of its own.**
+instead: **the new node moves each lock to the lease it runs for the session**, one lease for all the session's locks,
+kept by the client's `Renew`, so the cost of renewal does not grow with the locks.
 
 - A file's register names the lease each lock is under. For each lock the client names, the new node makes one change to
   that register: what stands there under the old lease and that holder is put under the new lease. The change is atomic,
   so another node's request comes wholly before it or wholly after.
-- The register alone says whether the lock stood throughout. Still there: nobody has had the range since. Not there:
-  the old lease was ended and the range taken, so the lock is lost, as M.16 says. This holds even where the old lease
-  has ended and nobody has yet taken the range.
+- A lock is taken over only while the old lease still stands. The new node judges that as it judges any other mount's:
+  its count read, and timed on this node's clock with the margin (`look_at`). A lease can also be ended by another node
+  while the change is made, so the new node reads it once more after the change. An end is never undone, so a lease that
+  stands then stood at the change. If it has ended, the new node gives the lock back and says it is lost.
+- That nobody took the range is not enough. Another process may have tested it, or written there without asking for the
+  lock, and seen it free. Whoever is told a range is free has first ended the lease in its register, so that register is
+  what decides.
+- The client counts its own period from before it last asked (M.16). Past it, it drops what it wrote under its locks and
+  does not ask for them again.
 - The answer says which ranges were found, and comes only once the new node's head covers the table's fence, as a grant's
-  does. So the client also names a holder whose last request was in doubt, learns what it got, and asks again.
+  does. So a client whose holder had a lock, and asked for more without an answer, learns what it got and asks again.
+- A holder whose first request was in doubt has no proof to show (below). If the old node did grant it, the client's own
+  old lease is in its way until that ends, a period and a margin at most: a blocking request waits, and one that does not
+  wait gives `EAGAIN`.
 - Nothing renews the old lease after the move. Whatever the old node still has under way is written under it, and goes
   when it ends, at most a period and a margin later.
-- A lock survives a move of any length if nobody else wanted it. M.37 and the table above then promise more than they
-  say now, and change with this.
+- M.37 stays as it is.
 
 **Proof of the old lease.** A client that could name any lease could take another's locks. So the answer to `TakeLock`
-carries the lease and a proof of it, made as an inode's is (decision 87), under its own label. The new request,
+carries the lease and a proof of it, made as an inode's is (decision 87) under a label of its own, over the volume, the
+capability, the session, the lease and the holder, so a proof from one session is no use in another. The new request,
 `TakeOver`, carries them, with the place, the holder and its process, and the proof of the place's inode. One lock a
 request, so it needs no list and no new bound.
 
@@ -199,13 +209,16 @@ request, so it needs no list and no new bound.
   bound. The next node answers `not_found` to a write naming one, and it is put again.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
-call gains them; a store node's own mount passes them and its adapter ignores them. The other way, a table on the client
+call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses
+a piece the file does not have at that place (`OnlyTheBytesAFileHasAreReadOfAPiece`). The other way, a table on the client
 from object to file, would be a second record of the extents that can go stale.
 
 **Tests**, red first, each forced over the fake connection, with real `Session`s on two nodes: step 4's list below; a lock
 taken over is still held and its old lease ended does not drop it; one taken by another in between is lost and is told;
-a take in doubt is found, and a late write of the old node's under the old lease goes with it; a lease without its proof
-is refused; an unlock is sent while every other slot waits; a write is answered only once its engine has committed, and
+a takeover just past the old lease's end is refused and told as lost, though nobody took the range, and so is one whose
+old lease ends while the change is made; another session's proof is refused, and another holder's; a further take in
+doubt is found, and a late write of the old node's under the old lease goes with it; a lease without its proof
+is refused; the new messages, malformed and oversized, are refused, and are seeds of the fuzz target; an unlock is sent while every other slot waits; a write is answered only once its engine has committed, and
 `fsync` only on that answer.
 
 ## Settings

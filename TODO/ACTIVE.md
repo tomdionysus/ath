@@ -67,7 +67,7 @@ Next, in order:
      E. `Policy::every_node()` keeps all metadata on every node. Tom's clarification (relayed): full replication is
         valid for small data; what grows must spread. Ath proposed a choice per volume. Waits on Dagda's holders, on
         placement with transfer (Dannan 0.17.0).
-     Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 4, accepted but for step 4's design (decisions 84 to 88), for
+     Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
         `COMPLETED.md`). Step 3, the store node's service, is done:
         - Done: a client's lease is renewed only when it asks (`ath/lock/register_locks`; `COMPLETED.md`).
@@ -83,14 +83,14 @@ Next, in order:
           with no cluster key serves no clients and says so at start; matching a `SessionToken` to its session; ending
           the session of a client that has gone; stopping the session's locks after its end.
         - Done: step 1, the client's rules, M.30 to M.40 (`COMPLETED.md`).
-        - Next: step 4. Not waiting on the review: the `Connection` port with its fake, and the `Link`'s slots, numbers and clock. Its red run includes the `fsync` tests (decision 86): the store node answers a write only once its
+        - Next: step 4. Its red run includes the `fsync` tests (decision 86): the store node answers a write only once its
           engine has committed it, and the client's `fsync` answers only on that answer.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
-        Step 4's design is in the paper ("Step 4: the client's side"), with the coordinator for review since
-        2026-12-25, and its lock, message and port changes wait on that: at a move the new
-        node puts each lock under a lease of its own, by one change to its register, and never runs the old lease.
-        `TakeLock`'s answer gives the lease with its proof; `TakeOver` is new; `PieceStore::get` gains the file and place.
+        Step 4's design is accepted (decision 89), in the paper under "Step 4: the client's side". Built in this order,
+        each red first: a. the messages (`TakeLock`'s answer with the lease and its proof, `TakeOver`), with the proof;
+        b. `RegisterLocks::take_over` and the session's use of it; c. `PieceStore::get` with the file and the place;
+        d. `Connection`'s fake and `Link`; e. the three remote ports, with the `fsync` tests.
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
@@ -912,3 +912,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     append its writer had not seen, fixed since or not, is `EIO` and changes nothing (the coordinator, 2026-12-24): laid in
     place it would cover bytes the appender was told were saved. So is one that meets a change to a file kept past its
     last name (K.9), which has no dot.
+89. At a client's move its new store node puts each lock under the one lease it runs for the session, by one change to
+    the file's register, and never runs the old lease (the coordinator, 2026-12-25). Only while the old lease stands,
+    checked again after the change: another process may have seen the range free, though nobody took it, and P.5 has the
+    client drop what it wrote. `TakeLock`'s answer carries the lease and a proof over the volume, capability, session,
+    lease and holder; `TakeOver` moves one lock. `PieceStore::get` gains the file and the place, so the extents have one
+    record.
