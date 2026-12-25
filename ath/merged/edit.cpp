@@ -85,7 +85,7 @@ Attr Edit::attr_of(const FileRecord& record) {
   attr.gid = record.gid;
   attr.rdev = record.rdev;
   attr.mtime = record.mtime;
-  attr.atime = record.mtime;
+  attr.atime = record.atime.value_or(record.mtime);
   attr.ctime = record.ctime;
   // A file's names: its record's, unless it is unnamed, and each further one (decision 66).
   attr.nlink = (record.parent != 0 ? 1 : 0) + record.links;
@@ -935,6 +935,8 @@ Reply<Attr> Edit::setattr(meta::InodeRef ino, const meta::SetAttr& set, const me
   }
   // A truncate may clear the set-id bits, which changes the attributes too (M.24).
   if (set.mode || set.uid || set.gid || times || (attr.mode & meta::mode_bits) != node->mode) node->attr_stamp = _stamp;
+  // Kept from here on even when only the mtime was set, or it would move with it (T.5, M.19).
+  if (times) node->atime = attr.atime;
   take_attr(*node, attr);
   put_record(*node);
   return Reply<Attr>::success(attr_of(*node));

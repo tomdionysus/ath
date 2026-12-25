@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the merged engine stores an atime (T.5, M.19, decision 103)
+
+An atime a caller set was dropped: the record had none. `FileRecord::atime` is there once a caller sets either time, and
+the mtime is shown until then. A merge takes it with the attributes that stand. Red first: four tests, each at the rule it
+names, one of them `SetattrDecidesByT2ToT5`, whose assert that atime follows a set mtime was the old rule. Then 287 of 287
+named, and the suite once, 1050 of 1050, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes.
+`release` waits for Dagda's tag, as in 5a. Without a test yet: that the later atime stands where both sides hold the same
+attributes, which only a read can bring about (it comes with relatime), and the refusal of a record whose atime byte is
+neither 0 nor 1.
+
 ## 2026-12-25: POSIX ACLs are applied (decision 102)
 
 An ACL was stored and never applied. Now the kernel checks access by it (`FUSE_CAP_POSIX_ACL`), and `ath/meta/acl`, used by

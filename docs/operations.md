@@ -323,7 +323,9 @@ P.1 and P.5, and these additions.
   stale, at the commit. A handle or a kernel entry on the number the later born left therefore gets `ESTALE` (C.6),
   and what it had buffered is dropped, never written to the file born there; a fresh lookup finds the file under its
   new number. The agreed engine never reuses a number, and every inode there has generation 1.
-- **M.19** atime always equals mtime; a read never commits a change, and T.6 does not apply.
+- **M.19** A read never commits a change, and T.6 does not apply. atime shows mtime until a caller sets a time (T.5);
+  from then on atime is what was last set, and a write moves only the mtime. A merge takes atime with the attributes
+  that stand (M.24); where both sides hold the same attributes, the later atime. It never makes a conflict.
 - **M.20** A listing carries no extent lists; libath gives a file's extent list (offset, length, hole, piece id) on
   request.
 

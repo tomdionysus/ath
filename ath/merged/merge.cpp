@@ -254,6 +254,8 @@ class Merging {
       later(primary_yielded, merged->primary_yielded);
       later(secondary_yielded, merged->secondary_yielded);
     }
+    // The atime is the standing attributes' (M.19); where both sides hold those, the later, none first.
+    if (primary.attr_stamp == secondary.attr_stamp) settled.atime = std::max(primary.atime, secondary.atime);
     // A time set back must not lose to the other side's unchanged one, so where one side made both
     // the data and the attributes that stand, the time is its own; else the later (decision 70).
     settled.mtime = std::max(primary.mtime, secondary.mtime);

@@ -20,7 +20,7 @@
 //     names are entries of their own, each under a number drawn as a file's is, and its first name
 //     is its record's, which is left unnamed when that name goes while others stand (M.14,
 //     decision 66);
-//   - atime is mtime (M.19);
+//   - a read moves no atime, and atime shows the mtime until a caller sets a time (M.19);
 //   - "fails if it exists" is decided on the tree this node has (M.15);
 //   - a held file whose name went is the engine's, kept in memory (K.9): removed() hands it over.
 //

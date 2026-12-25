@@ -25,8 +25,14 @@ Tests (Tom, 2026-12-24): no code mutants, and no brute-force development or test
 forced test, seen red before its code and green after; the gate is `check` and `release`, the suite once.
 
 POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
-Next there, in order, waiting on nobody: relatime as a mount option (T.6; M.19 stays the default), then rmdir of a
-mount point (K.10's EBUSY, the mount's). `docs/operations.md` first, then the tests, red before the code.
+The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
+
+Next there, waiting on nobody: relatime as a mount option, off by default: an operation of `meta::Metadata` that the engine decides (T.6's
+rule; no change when it does not hold), asked for by `fs::Filesystem` after a read, a listing or a readlink is answered,
+at most one at a time for an inode, never for an `O_NOATIME` open, its failure harmless; it moves neither the ctime nor
+`attr_stamp`. It is in the client protocol too. The merge's later-atime rule gets its forced test there, since only a
+read changes an atime without a stamp. Then rmdir of a mount point (K.10's EBUSY, the mount's). Each:
+`docs/operations.md` first, then the tests, red before the code.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -85,12 +91,12 @@ Next, in order:
         `WorkerPoolConfig::schedule` and `dannan::Time::after`, the hosted clock port, follow; so does any override or
         fake of `Time` here. A provider's cancel is never empty, is safe from any
         thread, after the task ran and twice, and once cancelled the task never runs and what it holds is dropped.
-        LDC's candidates, found by pattern and to be confirmed: `adapters/head_fence`, `lock/register_locks`,
-        `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
-        `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
-        More since, not in that list: `client/remote_session` (all through its `later`), `client/remote_locks`,
-        `merged/usage_counts` (its `retry` and `used`),
-        `client/open_sessions`, `adapters/stream_connection` and `adapters/client_door`.
+        Holders of a `Schedule` here, by a search of 2026-12-25 (told to LDC): `adapters/` `head_fence`, `client_door`,
+        `stream_connection`, `stored_lock_names`; `client/` `open_sessions`, `remote_locks`, `remote_session`; `lock/`
+        `register_locks`, `collector`, `walk`; `merged/` `engine`, `usage_counts`. Tests: `fakes/lock_fakes.h`,
+        `lock_locks`, `merged_convergence`, `merged_engine`, `merged_nodes`, `merged_usage_counts`, `node_space`,
+        `client_capabilities`, `client_open_sessions`, `client_session`. No override of `Time` was found. At the repin,
+        read each holder for a booking that can outlive it, and cancel it at stop: not yet looked at.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 4 are done (`TODO/COMPLETED.md`; decisions 90 to 95).
            Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
@@ -1020,3 +1026,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     that stored ACLs unapplied gave a false sense of protection. An ACL of the three base entries only is the mode and
     is not stored. An ACL stored but unreadable denies in the rules that follow it, is left as it is by `chmod`, and
     gives nothing to a new inode.
+103. **The merged engine stores an atime once one is set, and shows the mtime until then (Ath, 2026-12-25).** T.5 is the
+    reference's: a caller sets atime and mtime independently. Decision 16 stands: a read commits nothing by default, and
+    a file nobody set a time on shows atime equal to mtime. A merge takes atime with the attributes (M.24), and the later
+    where the attributes are the same change, so it never makes a conflict. The form stays version 1: no release and no
+    installed node has written a volume.

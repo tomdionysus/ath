@@ -906,8 +906,8 @@ TEST_F(MergedEditTest, SetattrDecidesByT2ToT5) {
   times.mtime = meta::TimeSet{meta::TimeSet::Kind::given, 42};
   const auto touched = run([&](Edit& e) { return e.setattr(f.ino, times, owner); });
   EXPECT_EQ(touched.value.mtime, 42);
-  // M.19.
-  EXPECT_EQ(touched.value.atime, 42);
+  // T.5: the atime not asked for stays as it was shown.
+  EXPECT_EQ(touched.value.atime, f.atime);
   const auto grown = run([&](Edit& e) { return e.setattr(f.ino, set_size(4096), owner); });
   EXPECT_EQ(grown.value.size, 4096u);
   EXPECT_EQ(grown.value.blocks, 0u);
@@ -917,6 +917,35 @@ TEST_F(MergedEditTest, SetattrDecidesByT2ToT5) {
   Edit nothing = edit();
   EXPECT_TRUE(nothing.setattr(f.ino, meta::SetAttr{}, owner).ok());
   EXPECT_TRUE(nothing.changes().empty());
+}
+
+TEST_F(MergedEditTest, TheAtimeIsTheMtimeUntilACallerSetsATime) {  // M.19, T.5
+  using Kind = meta::TimeSet::Kind;
+  const Attr f = make(root_ino, "f", regular(), owner);
+  const auto grown = run([&](Edit& e) { return e.setattr(f.ino, set_size(10), owner); });
+  EXPECT_GT(grown.value.mtime, f.mtime);
+  EXPECT_EQ(grown.value.atime, grown.value.mtime);
+
+  meta::SetAttr read_at;
+  read_at.atime = meta::TimeSet{Kind::given, 42};
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, read_at, owner); }).ok());
+  const Stamp set_at = last_stamp();
+  EXPECT_EQ(attr(f.ino).atime, 42);
+  EXPECT_EQ(attr(f.ino).mtime, grown.value.mtime);
+  EXPECT_EQ(attr(f.ino).ctime, set_at.time);
+  EXPECT_EQ(record(f.ino).attr_stamp, set_at);
+
+  // Set, it no longer follows a change to the data or to the mode.
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_size(20), owner); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_mode(0600), owner); }).ok());
+  EXPECT_EQ(attr(f.ino).atime, 42);
+  EXPECT_GT(attr(f.ino).mtime, grown.value.mtime);
+
+  meta::SetAttr both;
+  both.atime.kind = both.mtime.kind = Kind::now;
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, both, owner); }).ok());
+  EXPECT_EQ(attr(f.ino).atime, attr(f.ino).ctime);
+  EXPECT_EQ(attr(f.ino).mtime, attr(f.ino).ctime);
 }
 
 TEST_F(MergedEditTest, AFilesGenerationIsItsBirthAndStays) {  // decision 52

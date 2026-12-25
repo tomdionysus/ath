@@ -150,7 +150,8 @@ struct FileRecord {
   uint32_t uid = 0;
   uint32_t gid = 0;
   uint64_t rdev = 0;
-  // atime is mtime (M.19).
+  // None shows the mtime: no caller has set a time (M.19).
+  std::optional<int64_t> atime = std::nullopt;
   int64_t mtime = 0;
   int64_t ctime = 0;
   // A directory's counts, derived from its entries and kept with it so its nlink (T.1: 2 and its

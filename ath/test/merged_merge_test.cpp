@@ -686,6 +686,25 @@ TEST_F(MergedMergeRangeTest, ATimeSetBackStandsUnlessTheOtherSideWrote) {
   }
 }
 
+// M.19, M.24: an atime a caller set stands with the attributes, beside the other side's write, and is not
+// raised to the other side's.
+TEST_F(MergedMergeRangeTest, AnAtimeSetStandsBesideAWrite) {
+  const auto set_atime = [&](Branch& branch, uint8_t author, int64_t to) {
+    meta::SetAttr times;
+    times.atime = meta::TimeSet{meta::TimeSet::Kind::given, to};
+    on(branch, author, [&](Edit& e) { return e.setattr(f, times, owner).error; });
+  };
+  set_atime(base, 1, 500);
+  Branch a = base, b = base;
+  set_atime(a, 2, 42);
+  write(b, 3, 3, 0, 1);
+  for (const auto& m : {merged(merge(a, b)), merged(merge(b, a))}) {
+    EXPECT_EQ(attr(m, f).atime, 42);
+    EXPECT_EQ(attr(m, f).mtime, attr(b, f).mtime);
+    EXPECT_TRUE(conflicts(m).empty());
+  }
+}
+
 // M.3: the size a merge gives does not outlive the data that raised it. The shrink is later than one
 // extension and earlier than the other.
 TEST_F(MergedMergeRangeTest, ThreeSizesConvergeInAnyOrder) {

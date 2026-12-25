@@ -427,6 +427,8 @@ void write_fields(Writer& out, const FileRecord& record) {
   out.u32(record.uid);
   out.u32(record.gid);
   out.u64(record.rdev);
+  out.u8(record.atime ? 1 : 0);
+  if (record.atime) out.i64(*record.atime);
   out.i64(record.mtime);
   out.i64(record.ctime);
   out.u32(record.subdirs);
@@ -451,6 +453,9 @@ FileRecord read_fields(Reader& in) {
   record.uid = in.u32();
   record.gid = in.u32();
   record.rdev = in.u64();
+  const uint8_t has_atime = in.u8();
+  if (has_atime > 1) throw DecodeError("merged format: an atime neither there nor not");
+  if (has_atime == 1) record.atime = in.i64();
   record.mtime = in.i64();
   record.ctime = in.i64();
   record.subdirs = in.u32();

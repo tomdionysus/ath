@@ -233,6 +233,17 @@ TEST_F(MergedFormatTest, ItemsRoundTrip) {
   EXPECT_EQ(round_trip(conflict), Item(conflict));
 }
 
+// M.19: no atime, and one set to any time, 0 and before 1970 included, are told apart.
+TEST_F(MergedFormatTest, AnAtimeRoundTripsAndSoDoesNone) {
+  auto f = file(make_ino(1, 1), "t", 1);
+  for (const auto atime : {std::optional<int64_t>{}, std::optional<int64_t>{0}, std::optional<int64_t>{-5}, std::optional<int64_t>{1002}}) {
+    f.atime = atime;
+    const Item back = round_trip(f);
+    EXPECT_EQ(std::get<FileRecord>(back).atime, atime);
+    EXPECT_EQ(back, Item(f));
+  }
+}
+
 TEST_F(MergedFormatTest, ASparseFileKeepsItsSize) {
   auto f = file(make_ino(1, 1), "s", 0);
   ASSERT_TRUE(f.extents.truncate(1 << 20, f.content_stamp));
