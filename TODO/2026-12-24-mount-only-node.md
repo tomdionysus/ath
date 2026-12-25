@@ -298,9 +298,14 @@ from the first, which the repeated write must then name; whether `end_session` s
 - **An unlock or a forget is asked again until it is made.** `RemoteSession` drops a request still queued at its deadline,
   and `lock::Locks` promises that the lock is given up all the same.
 
-To check in `restore_lease` before the headers: a takeover that finds less than was recorded, or nothing, keeps what it
-found and tells the holder nothing. That is right after an unlock whose answer was lost. If it can happen any other way, the
-holder has lost bytes and must be told (P.5), with a forced test.
+Checked in `RegisterLocks::move_over`: a takeover finds less than was recorded only after the holder's own unlock, as
+nobody is granted those bytes while the old lease stands; and one that finds nothing answers `failed`. So `restore_lease`
+is right, but for one defect of 4d in `move_calls`, found by reading:
+
+- **An unlock or a forget whose caller was told `timed_out`, under way at a move, is dropped**, so `lose_lease` does not see
+  it. A holder that gave up its last bytes itself is marked lost, and its next lock fails. The mend: `move_calls` keeps
+  what `resend` already sends again unasked, and sends it to the new node. A `Release` so kept also gives its hold back,
+  which was known and left at 4d. A forced test for each, red first.
 
 **One port changes.** `data::PieceStore::get` names only an object, and a client must name the file and the place too. The
 call gains them; a store node's own mount passes them and its adapter ignores them. The session's service already refuses

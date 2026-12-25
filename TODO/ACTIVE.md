@@ -85,7 +85,8 @@ Next, in order:
         c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
         e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
-           three ports"; next its open points, then headers, stubs and the red run. The three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
+           three ports"; next, first, the defect of 4d named there (`move_calls` drops a timed-out unlock), red then green; then
+           its open points, headers, stubs and the red run. The three remote ports, with the `fsync` tests (decision 86): the store node answers a write only once its
            engine has committed it, and the client's `fsync` answers only on that answer. A lock granted after its
            caller was told `timed_out` or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
