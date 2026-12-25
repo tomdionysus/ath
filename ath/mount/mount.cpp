@@ -662,10 +662,12 @@ void Mount::statfs(ReplyPtr reply) {
       [this](const PendingPtr& pending, meta::StatFs stat) {
         Usage usage;
         const uint64_t used = (stat.bytes + usage.block_size - 1) / usage.block_size;
-        usage.blocks = std::max(_capacity() / usage.block_size, used);
+        const uint64_t capacity = stat.quota.bytes > 0 ? stat.quota.bytes : _capacity();
+        usage.blocks = std::max(capacity / usage.block_size, used);
         usage.blocks_free = usage.blocks - used;
         // No inode table to fill: a file needs at least a block.
         usage.files_free = usage.blocks_free;
+        if (stat.quota.inodes > 0) usage.files_free = stat.quota.inodes - std::min(stat.quota.inodes, stat.inodes);
         usage.files = stat.inodes + usage.files_free;
         usage.max_name = stat.max_name;
         pending->answer().usage(usage);

@@ -170,7 +170,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 
 | Id | Rule |
 | --- | --- |
-| F.1 | `statfs` reports the capability's quota where it has one, else the cluster's capacity, approximately. `f_namemax` is `NAME_MAX`. |
+| F.1 | `statfs` reports the capability's quota where it has one, with what is counted against it, else the cluster's capacity, approximately. `f_namemax` is `NAME_MAX`. |
 
 ## Part 3: the merged engine
 
@@ -417,9 +417,8 @@ with these. "Its store node" is the one it is connected to.
   clients, and says so at its start.
 - **M.41** A client's capability is an entry of the volume's metadata, so every store node has it with the head: the
   thumbprint of the client's certificate, the root directory with its generation, read-only or not, the users and the
-  groups or any (8192 of each at most), when it ends, a quota in bytes and in files (0 for no bound; it is kept and
-  proved, and nothing is refused for it yet), a proof over all of these, the change that issued it, and whether it is
-  revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
+  groups or any (8192 of each at most), when it ends, a quota in bytes and in files (0 for no bound; M.42), a proof
+  over all of these, the change that issued it, and whether it is revoked. Every capability ends. A merge never gives back what either side took: revoked on one side is revoked,
   and one that a side had seen and removed stays removed. One that a side had not seen stands. Of two that differ under
   one id in anything else, the merge takes the same one on every node.
   - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
@@ -432,3 +431,16 @@ with these. "Its store node" is the one it is connected to.
     capability, with any lock they wait for. A node cut off by a split does not have it until it is rejoined, so there
     only the capability's end bounds it. A session also ends when its capability does. While a node cannot read its
     capabilities it ends no session for a revocation, and reads them again, 10 s apart at most.
+- **M.42** A client's quota bounds its root directory and every file with a name below it, each counted once however
+  many names it has there: how many there are, and their stored bytes with the names and values of their extended
+  attributes.
+  - **Refused with `EDQUOT`**, before anything is changed, is a make, a write, an append or the setting of an attribute
+    that would take the count past the quota, by what it adds: over older bytes, or an older value, only what is more.
+    Nothing else is refused for a quota, a rename or a second name that brings a file under the root included.
+  - **An append sent again** to the same store node, its answer having been lost, is not refused for what it filled
+    itself. A store node remembers this for the last 1024 files of a client.
+  - **The count is each store node's own**, made from the volume's head and kept in memory. While it is first made
+    nothing is refused. Clients at several store nodes may together pass the quota before each head has the other's
+    changes, as in a split (M.17).
+  - **Not counted** are a file unlinked while it is open and what a conflict keeps aside. Of a piece that a file keeps
+    only a part of, only that part is counted.

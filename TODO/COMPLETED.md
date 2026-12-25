@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a client's quota is held to (the end of mount-only step 5d, decision 100)
+
+`client::Session` refuses a make, a write, an append and the setting of an attribute with `EDQUOT` when they would pass the
+quota of the client's capability, by what they add; an append whose answer was lost is let through again; `statfs` gives what
+is counted and the quota, in the new `meta::StatFs::quota`, which the mount shows as its capacity (M.42). Sixteen new tests
+and one changed. Over a session that took no capability to have a quota, and the message and the mount as they were, fifteen
+were red; the other two passed there: a client with no quota is left alone, which was so before, and a write said to be longer
+than its piece has no extents read for it, a guard that was therefore never seen red. Then 75 of 75 green in those files, and
+the suite once, 983 of 983, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits
+for Dagda's tag, as in 5a.
+
 ## 2026-12-25: a store node's counts for its quotas (mount-only step 5d-2b, decision 100)
 
 `merged::UsageCounts`, behind the port `meta::Usage`, keeps the count of each directory a client with a quota has open: one

@@ -535,6 +535,8 @@ void carry(C& c, Of<C, meta::StatFs>& v) {
   c.number(v.inodes);
   c.number(v.bytes);
   c.number(v.max_name);
+  c.number(v.quota.bytes);
+  c.number(v.quota.inodes);
 }
 template <typename C>
 void carry(C& c, Of<C, data::ExtentRange>& v) {

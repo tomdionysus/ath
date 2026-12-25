@@ -643,18 +643,20 @@ The shape of (b):
   starts one meanwhile, or each write to a volume with a tree that cannot be read would begin a walk. `stop` ends the
   walks through `pause`, answers once no run is under way, and fails those that wait for `used`.
 
-The shape of 5d-3, from reading `client/session.cpp` (nothing written yet):
+The shape of 5d-3, from reading `client/session.cpp` (built):
 
 - `Services` gains `meta::Usage& usage`. A session whose capability has a quota opens its root when `Begin` first
   succeeds, and closes it once, in the end, when nothing is under way.
 - In `Run`, for `Make`, `Write`, `Append` and `Setxattr`, `take` comes first and the hold is settled where the engine's
   answer is relayed: failed when the answer is an `Error` or a fault other than `timed_out` and `cancelled`.
-- Refused, a `Write` asks the extents under it, and a `Setxattr` the old value, and takes again with what they free off the
-  growth. `Append` and `Make` have nothing to take off. Still refused is `Error::quota`.
+- Refused, a `Write` asks the extents under it (1 MiB an answer, `extents_range_max`, so part by part), and a `Setxattr`
+  the old value, as user 0 since only its size is used, and takes again with what they free off the growth. A `Make`
+  looks its name up: one that is there goes to the engine with nothing held, which answers `EEXIST` or, for a make whose
+  answer was lost, what it made. An `Append` has nothing to take off. Still refused is `Error::quota`.
 - An append asked again after `timed_out` must not be refused: the first may have landed and filled the quota, and the
   engine would answer with what it committed. So the session keeps, for each file, the sequence of the append it let
   through whose answer timed out, and lets that sequence through again without asking. It goes with the next append to the
-  file, its answer, or the end.
+  file, its answer, or the end; at most 1024 are kept, the oldest going first, as the client chooses how many files.
 - `statfs` under a quota: `used` to the deadline, in place of the volume's `inodes` and `bytes`, and the quota itself in a
   new field of the answer, `meta::StatFs::quota` (0 for none, as the engine leaves it; carried by `client/message.cpp`,
   whose form is unreleased). `Mount::statfs` takes the quota's bytes, where there are any, for the capacity it is given,

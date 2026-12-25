@@ -8,7 +8,7 @@
 #pragma once
 
 // Fakes for the metadata port (ath/meta/ports.h): an engine that decides on one in-memory Namespace,
-// so the rules it gives are the real ones, and a wall clock a test moves. Single-threaded: a test
+// so the rules it gives are the real ones, a count of a quota's usage, and a wall clock a test moves. Single-threaded: a test
 // drives them and its io_context from one thread. Every answer is posted to the executor given.
 
 #include <boost/asio/post.hpp>
@@ -18,12 +18,14 @@
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "ath/meta/namespace.h"
 #include "ath/meta/ports.h"
+#include "ath/meta/usage.h"
 #include "dannan/contract/time_source.h"
 
 namespace ath::test {
@@ -136,7 +138,11 @@ class MetadataFake final : public meta::Metadata {
     run(std::move(executor), std::move(done), [&] { return _space.end_session(session); });
   }
   void statfs(Deadline, Executor executor, meta::Answer<meta::StatFs> done) override {
-    run(std::move(executor), std::move(done), [&] { return meta::Reply<meta::StatFs>::success(_space.statfs()); });
+    run(std::move(executor), std::move(done), [&] {
+      meta::StatFs stat = _space.statfs();
+      stat.quota = quota;
+      return meta::Reply<meta::StatFs>::success(stat);
+    });
   }
   std::optional<meta::Seen> seen() const override { return seen_now; }
 
@@ -176,6 +182,8 @@ class MetadataFake final : public meta::Metadata {
   std::vector<std::optional<meta::Seen>> writes_first_sent;
   // What seen() answers.
   std::optional<meta::Seen> seen_now;
+  // What statfs gives as the quota, as a store node does for a client that has one.
+  meta::Quota quota;
 
  private:
   template <typename T, typename Op>
@@ -233,6 +241,63 @@ class MetadataFake final : public meta::Metadata {
   uint8_t _groups = 0;
   bool _holding = false;
   std::deque<std::pair<Executor, std::function<void()>>> _held;
+};
+
+// The count of one directory's usage, which follows only when a test says: until then what was let
+// through and not given back stays held, as while the head has yet to be counted.
+class UsageFake final : public meta::Usage {
+ public:
+  void open(meta::InodeRef root) override {
+    ++opens;
+    ++users[root.ino];
+  }
+  void close(meta::InodeRef root) override {
+    ++closes;
+    --users[root.ino];
+  }
+  std::optional<Hold> take(meta::InodeRef root, const meta::Quota& quota, const meta::Used& growth) override {
+    ++takes;
+    if (users[root.ino] <= 0) return std::nullopt;
+    meta::Used after = counted;
+    for (const auto& [hold, held_growth] : held) {
+      after.bytes += held_growth.bytes;
+      after.inodes += held_growth.inodes;
+    }
+    if (growth.bytes > 0 && quota.bytes > 0 && after.bytes + growth.bytes > quota.bytes) return std::nullopt;
+    if (growth.inodes > 0 && quota.inodes > 0 && after.inodes + growth.inodes > quota.inodes) return std::nullopt;
+    held.emplace(++_last, growth);
+    unsettled.insert(_last);
+    return _last;
+  }
+  void settle(meta::InodeRef, Hold hold, bool failed) override {
+    settled_twice = settled_twice || unsettled.erase(hold) == 0;
+    if (failed) held.erase(hold);
+  }
+  void used(meta::InodeRef, Deadline, Executor executor, dannan::contract::Done<dannan::contract::Outcome<meta::Used>> done) override {
+    using Answer = dannan::contract::Outcome<meta::Used>;
+    Answer answer = failure == dannan::contract::Fault::none ? Answer::success(counted) : Answer::failure(failure, "the fake was told to fail");
+    boost::asio::post(executor, [done = std::move(done), answer = std::move(answer)]() mutable { done(std::move(answer)); });
+  }
+
+  // The count now has all that was answered: `now` lies under the directory.
+  void follow(const meta::Used& now) {
+    counted = now;
+    std::erase_if(held, [this](const auto& each) { return !unsettled.contains(each.first); });
+  }
+
+  meta::Used counted;
+  std::map<Hold, meta::Used> held;
+  std::set<Hold> unsettled;
+  std::map<meta::Ino, int> users;
+  int opens = 0;
+  int closes = 0;
+  int takes = 0;
+  bool settled_twice = false;
+  // What used() fails with, if anything.
+  dannan::contract::Fault failure = dannan::contract::Fault::none;
+
+ private:
+  Hold _last = 0;
 };
 
 }  // namespace ath::test

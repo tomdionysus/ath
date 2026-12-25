@@ -278,7 +278,8 @@ TEST(ClientMessage, AnswersArriveWhole) {
   EXPECT_EQ(answered(std::string("target")), "target");
   EXPECT_EQ(answered(Bytes{1, 2}), (Bytes{1, 2}));
   EXPECT_EQ(answered(std::vector<std::string>{"user.a", "user.b"}), (std::vector<std::string>{"user.a", "user.b"}));
-  const auto statfs = answered(meta::StatFs{5, 6, 7});
+  const auto statfs = answered(meta::StatFs{5, 6, 7, {8, 9}});
+  EXPECT_EQ(statfs.quota, (meta::Quota{8, 9}));
   EXPECT_EQ(statfs.inodes, 5u);
   EXPECT_EQ(statfs.bytes, 6u);
   EXPECT_EQ(statfs.max_name, 7u);

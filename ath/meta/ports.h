@@ -217,20 +217,22 @@ struct DirPage {
   bool end = false;
 };
 
-struct StatFs {
-  uint64_t inodes = 0;
-  // Bytes of stored data.
-  uint64_t bytes = 0;
-  // The filesystem's name limit (F.1's f_namemax).
-  uint32_t max_name = static_cast<uint32_t>(name_max);
-};
-
 // The most a subtree may hold, counted as StatFs counts; 0 for no bound.
 struct Quota {
   uint64_t bytes = 0;
   uint64_t inodes = 0;
 
   bool operator==(const Quota&) const = default;
+};
+
+struct StatFs {
+  uint64_t inodes = 0;
+  // Bytes of stored data.
+  uint64_t bytes = 0;
+  // The filesystem's name limit (F.1's f_namemax).
+  uint32_t max_name = static_cast<uint32_t>(name_max);
+  // What bounds who asked. An engine gives none: a client's session does.
+  Quota quota;
 };
 
 // Names one append, so that asking again after a timed_out answer lays it once. A session's sequence

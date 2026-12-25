@@ -21,6 +21,11 @@
 // a piece not staged here, to be put again; conflict for a Get is a file that no longer has the piece
 // there, whose extents are to be asked for again.
 //
+// Under a quota, a change that would take the subtree past it is refused with EDQUOT before the engine
+// is asked, by the growth it can bring: what it writes over is read, and taken off, only where the whole
+// does not fit. What frees or adds nothing is never refused, nor is a change that was sent before and
+// may have been made.
+//
 // Thread safety: every member may be called from any thread; the state is the strand's alone. Each
 // request waits until its own deadline at most, and never longer than within_most, but a lock waited for
 // for ever, which waits until it is interrupted. Answers are sent on the strand. The owner destroys this only after end() has answered
@@ -45,6 +50,7 @@
 #include "ath/lock/ports.h"
 #include "ath/lock/register_locks.h"
 #include "ath/meta/ports.h"
+#include "ath/meta/usage.h"
 #include "dannan/contract/completion.h"
 #include "dannan/contract/time_source.h"
 
@@ -55,6 +61,9 @@ namespace ath::client {
 inline constexpr std::chrono::minutes within_most{5};
 // How long finding the directories of a lock waited for for ever may take.
 inline constexpr std::chrono::seconds confirm_within{30};
+// The files whose last append's answer was lost that a session under a quota remembers; the oldest goes
+// first.
+inline constexpr size_t lost_appends_max = 1024;
 
 class Session {
  public:
@@ -65,6 +74,8 @@ class Session {
   // What a session is served from. Each outlives the session.
   struct Services {
     meta::Metadata& metadata;
+    // Asked only under a capability with a quota.
+    meta::Usage& usage;
     data::PieceStore& pieces;
     const data::Hash& hash;
     fs::StagePins& pins;
@@ -121,6 +132,10 @@ class Session {
     std::optional<lock::Locks::Ticket> ticket;
     bool interrupted = false;
   };
+  // The growth let through for a change; none where nothing is held for it.
+  using Growth = std::optional<meta::Usage::Hold>;
+  // Asks the engine for a change that was let through.
+  using Change = std::function<void(Deadline within, Growth growth)>;
 
   void start(const AskedPtr& asked);
   // Runs `then` once each of `inodes` that is a directory is found to lie in the subtree.
@@ -136,9 +151,9 @@ class Session {
   void succeed(const AskedPtr& asked, Result result);
   void answer(const AskedPtr& asked, Response response);
 
-  // Each answers `asked` with what a port answers.
+  // Each answers `asked` with what a port answers, and says of `growth` whether it came about.
   template <typename T>
-  meta::Answer<T> relay(const AskedPtr& asked);
+  meta::Answer<T> relay(const AskedPtr& asked, Growth growth = {});
   Done relay_done(const AskedPtr& asked);
 
   void begin(const AskedPtr& asked, Deadline within);
@@ -151,6 +166,18 @@ class Session {
   void take_lock(const AskedPtr& asked, const TakeLock& take, Deadline within);
   void interrupt(uint64_t request);
   void take_over(const AskedPtr& asked, const TakeOver& over, Deadline within);
+
+  bool bounded() const { return _capability.quota != meta::Quota{}; }
+  // Runs `change` when `added` fits the quota, or there is none, and `full` when it does not.
+  void take(const meta::Used& added, Deadline within, const Change& change, const Then& full);
+  void make(const AskedPtr& asked, const Make& make, Deadline within);
+  void write(const AskedPtr& asked, const Write& write, Deadline within);
+  // Finds what `write` lays its bytes over from `done` of them on, `freed` being that of those before,
+  // and takes only the rest.
+  void write_over(const AskedPtr& asked, const Write& write, uint64_t done, uint64_t freed, const Change& change);
+  void append(const AskedPtr& asked, const Append& append, Deadline within);
+  void setxattr(const AskedPtr& asked, const Setxattr& set, Deadline within);
+  void statfs(const AskedPtr& asked, Deadline within);
 
   void finish(Deadline deadline, Done done);
   void clear(dannan::contract::TimePoint due, Done done);
@@ -172,6 +199,15 @@ class Session {
   std::map<data::Bytes, Staged, data::BytesLess> _staged;
   // By the request's number.
   std::map<uint64_t, Wait> _waits;
+  // Whether the subtree is open in the usage.
+  bool _counted = false;
+  // The appends let through that may have landed though their answer was lost, one for each file: such a
+  // one may have filled the quota itself, and is not refused for that when it is sent again.
+  struct Lost {
+    meta::InodeRef ino;
+    uint64_t sequence = 0;
+  };
+  std::deque<Lost> _lost;
   // What ends the session once nothing is under way, one at a time.
   std::deque<Then> _ends;
   bool _clearing = false;

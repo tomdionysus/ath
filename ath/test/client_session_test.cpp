@@ -8,7 +8,8 @@
 // What a store node does for one client (design 4.2 and 4.3, decisions 84 to 88). It serves nothing it
 // has not caught up for; it refuses what the capability does not allow, an inode it did not give, a
 // directory outside the subtree and a piece that is not the client's to name; a request sent twice is run
-// once; a client that stops asking loses its locks; and the end lets go of all the session had.
+// once; a client that stops asking loses its locks; the end lets go of all the session had; and a quota
+// refuses what would grow past it and nothing else (M.41, decision 100).
 
 #include <gtest/gtest.h>
 
@@ -80,10 +81,10 @@ class ClientSessionTest : public ::testing::Test {
     tasks.drain();
   }
 
-  void open() {
+  void open(meta::SessionId id = session_id) {
     session = std::make_unique<Session>(
-        session_id, capability,
-        Session::Services{metadata, pieces, hash, pins, locks.locks,
+        id, capability,
+        Session::Services{metadata, usage, pieces, hash, pins, locks.locks,
                           [this](auto deadline, auto executor, auto done) { locks.locks.keep(deadline, executor, std::move(done)); },
                           [this](auto executor, auto done) { locks.locks.lease(executor, std::move(done)); },
                           [this](const TakeOver& over, auto deadline, auto executor, auto done) {
@@ -96,6 +97,13 @@ class ClientSessionTest : public ::testing::Test {
     open();
     ASSERT_EQ(ask(Begin{}).fault, Fault::none);
   }
+  // The client's root is the volume's, so that the engine is asked for nothing but the change itself.
+  void begin_at_the_top(const meta::Quota& quota) {
+    capability.root = meta::root_ino;
+    capability.quota = quota;
+    begin();
+  }
+  Write write_of(const data::PieceRef& piece, uint64_t offset) const { return {file, offset, piece, 0, piece.size, {}, std::nullopt}; }
 
   Proof proof(const InodeRef& ino) const {
     meta::Attr attr;
@@ -138,6 +146,7 @@ class ClientSessionTest : public ::testing::Test {
   test::TimeFake time;
   test::WallFake wall;
   test::MetadataFake metadata{wall, {}};
+  test::UsageFake usage;
   test::PieceStoreFake pieces;
   test::HashFake hash;
   test::StagePinsFake pins;
@@ -655,6 +664,227 @@ TEST_F(ClientSessionTest, ARequestPastItsDeadlineGoesNoFurther) {
   tasks.drain();
   EXPECT_EQ(only(below).fault, Fault::timed_out);
   EXPECT_EQ(metadata.space().lookup(inner.ino, "x").error, Error::no_entry);
+}
+
+TEST_F(ClientSessionTest, AQuotasCountIsOpenFromTheFirstBeginThatSucceedsToTheEnd) {
+  capability.quota = {100, 10};
+  open();
+  metadata.fail_next(Fault::unavailable);
+  EXPECT_EQ(ask(Begin{}).fault, Fault::unavailable);
+  EXPECT_EQ(usage.opens, 0);
+  EXPECT_EQ(ask(Begin{}).fault, Fault::none);
+  EXPECT_EQ(ask(Begin{}).fault, Fault::none);
+  EXPECT_EQ(usage.opens, 1);
+  EXPECT_EQ(usage.users[home.ino], 1);
+
+  metadata.hold_answers(true);
+  const Sent making = send(request(Make{home, "x", {}, {}}, 1));
+  const Sent ending = send(request(End{}, 2));
+  EXPECT_EQ(usage.closes, 0) << "a change is under way";
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  tasks.drain();
+  EXPECT_EQ(only(ending).fault, Fault::none);
+  EXPECT_EQ(usage.closes, 1);
+  EXPECT_TRUE(usage.unsettled.empty());
+  EXPECT_EQ(ask(End{}).fault, Fault::none);
+  EXPECT_EQ(usage.closes, 1);
+  EXPECT_EQ(usage.users[home.ino], 0);
+}
+
+TEST_F(ClientSessionTest, AClientWithNoQuotaIsNeitherCountedNorBounded) {
+  begin();
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).error, Error::none);
+  EXPECT_EQ(ask(write_of(put({1, 2}), 0)).error, Error::none);
+  const Response got = ask(Statfs{});
+  ASSERT_TRUE(std::holds_alternative<meta::StatFs>(got.result));
+  EXPECT_EQ(std::get<meta::StatFs>(got.result).quota, meta::Quota{});
+  EXPECT_EQ(std::get<meta::StatFs>(got.result).bytes, 2u);
+  EXPECT_EQ(ask(End{}).fault, Fault::none);
+  EXPECT_EQ(usage.opens + usage.closes + usage.takes, 0);
+}
+
+TEST_F(ClientSessionTest, AChangeThatWouldPassTheQuotaIsRefusedAndNotMade) {
+  capability.quota = {4, 3};
+  usage.counted = {3, 3};
+  begin();
+  const data::PieceRef piece = put({1, 2});
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).error, Error::quota);
+  EXPECT_EQ(ask(write_of(piece, 0)).error, Error::quota);
+  EXPECT_EQ(ask(Append{file, 1, {}, piece, 0, 2, {}}).error, Error::quota);
+  EXPECT_EQ(ask(Setxattr{file, "user.a", {1}, {}, {}}).error, Error::quota);
+  EXPECT_EQ(metadata.space().lookup(home.ino, "x").error, Error::no_entry);
+  EXPECT_TRUE(metadata.writes_first_sent.empty());
+  EXPECT_TRUE(metadata.appends.empty());
+  EXPECT_EQ(metadata.space().getxattr(file.ino, "user.a", {}).error, Error::no_data);
+  EXPECT_TRUE(usage.held.empty());
+  // What does fit is let through.
+  EXPECT_EQ(ask(write_of(put({3}), 0)).error, Error::none);
+}
+
+TEST_F(ClientSessionTest, EachBoundOfAQuotaStandsAloneAndNoneIsNoBound) {
+  begin_at_the_top({0, 1});
+  usage.counted = {500, 1};
+  EXPECT_EQ(ask(write_of(put({1, 2}), 0)).error, Error::none);
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).error, Error::quota);
+}
+
+TEST_F(ClientSessionTest, WhatFreesOrAddsNothingIsDoneThoughTheQuotaIsPassed) {
+  begin_at_the_top({10, 1});
+  ASSERT_EQ(ask(write_of(put({1, 2}), 0)).error, Error::none);
+  ASSERT_EQ(ask(Setxattr{file, "user.a", {1}, {}, {}}).error, Error::none);
+  usage.follow({50, 50});
+  ASSERT_EQ(ask(Make{home, "x", {}, {}}).error, Error::quota);
+  const data::PieceRef piece = put({3, 4});
+  EXPECT_EQ(ask(Unstage{piece.object}).fault, Fault::none);
+  meta::SetAttr longer;
+  longer.size = 100;
+  for (const Operation& operation :
+       std::vector<Operation>{Setattr{file, longer, {}}, Punch{file, 0, 1, {}}, Removexattr{file, "user.a", {}}, Link{file, home, "g", {}},
+                              Rename{home, "g", inner, "g", {}, {}}, Unlink{inner, "g", {}}, Hold{file}, Release{file}, Rmdir{home, "a", {}}}) {
+    const Response got = ask(operation);
+    EXPECT_EQ(got.fault, Fault::none) << operation.index();
+    EXPECT_EQ(got.error, Error::none) << operation.index();
+  }
+}
+
+TEST_F(ClientSessionTest, AnOverwriteAtTheQuotaTakesOnlyWhatItAdds) {
+  begin_at_the_top({4, 0});
+  ASSERT_EQ(ask(write_of(put({1, 2, 3, 4}), 0)).error, Error::none);
+  usage.follow({4, 1});
+  const data::PieceRef four = put({5, 6, 7, 8});
+  EXPECT_EQ(ask(write_of(four, 0)).error, Error::none);
+  EXPECT_EQ(ask(write_of(put({9, 9}), 2)).error, Error::none);
+  // Half of it lies over the file, and half past its end.
+  EXPECT_EQ(ask(write_of(four, 2)).error, Error::quota);
+  usage.follow({2, 1});
+  EXPECT_EQ(ask(write_of(four, 2)).error, Error::none);
+}
+
+TEST_F(ClientSessionTest, AnOverwriteLongerThanAnAnswerOfExtentsIsFreedInFull) {
+  const uint64_t size = meta::extents_range_max + 2;
+  begin_at_the_top({size, 0});
+  ASSERT_EQ(ask(write_of(put(data::Bytes(size, 1)), 0)).error, Error::none);
+  usage.follow({size, 1});
+  const data::PieceRef again = put(data::Bytes(size, 2));
+  EXPECT_EQ(ask(write_of(again, 0)).error, Error::none);
+  EXPECT_EQ(ask(write_of(again, 1)).error, Error::quota);
+}
+
+TEST_F(ClientSessionTest, AWriteSaidToBeLongerThanItsPieceIsNotLookedUnder) {
+  begin_at_the_top({4, 0});
+  const data::PieceRef piece = put({1, 2});
+  const int before = metadata.calls;
+  EXPECT_EQ(ask(Write{file, 0, piece, 0, uint64_t{1} << 60, {}, std::nullopt}).error, Error::invalid);
+  EXPECT_EQ(ask(Write{file, UINT64_MAX, piece, 0, 2, {}, std::nullopt}).error, Error::file_too_big);
+  usage.counted = {4, 1};
+  EXPECT_EQ(ask(Write{file, UINT64_MAX, piece, 0, 2, {}, std::nullopt}).error, Error::file_too_big);
+  EXPECT_EQ(metadata.calls, before + 3) << "the engine was asked for each write and nothing else";
+}
+
+TEST_F(ClientSessionTest, AMakeOfANameThatIsThereSaysSoAtTheQuota) {
+  begin_at_the_top({0, 1});
+  metadata.lose_next();
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).fault, Fault::timed_out);
+  usage.follow({0, 1});
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).error, Error::exists) << "it had landed";
+  EXPECT_EQ(ask(Make{home, "y", {}, {}}).error, Error::quota);
+}
+
+TEST_F(ClientSessionTest, AnAttributeSetAgainTakesOnlyWhatItAdds) {
+  begin_at_the_top({10, 0});
+  const meta::Caller writer{1000, 1000, {}};
+  meta::SetAttr write_only;
+  write_only.mode = 0622;
+  ASSERT_EQ(ask(Setattr{file, write_only, {}}).error, Error::none);
+  ASSERT_EQ(ask(Setxattr{file, "user.a", {1, 2, 3, 4}, {}, writer}).error, Error::none);
+  usage.follow({10, 1});
+  EXPECT_EQ(ask(Setxattr{file, "user.a", {5, 6, 7, 8}, {}, writer}).error, Error::none) << "by one who may not read it";
+  EXPECT_EQ(ask(Setxattr{file, "user.a", {1, 2, 3, 4, 5}, {}, writer}).error, Error::quota);
+  EXPECT_EQ(ask(Setxattr{file, "user.b", {}, {}, writer}).error, Error::quota);
+  EXPECT_EQ(ask(Setxattr{file, "user.a", {1}, {}, writer}).error, Error::none);
+}
+
+TEST_F(ClientSessionTest, AnAppendThatFilledTheQuotaUnseenIsNotRefusedWhenSentAgain) {
+  begin_at_the_top({2, 0});
+  const data::PieceRef piece = put({1, 2});
+  const Append first{file, 1, {}, piece, 0, 2, {}};
+  metadata.lose_next();
+  EXPECT_EQ(ask(first).fault, Fault::timed_out);
+  usage.follow({2, 1});
+  // This one was not made, which says nothing of the first.
+  metadata.fail_next(Fault::unavailable);
+  EXPECT_EQ(ask(first).fault, Fault::unavailable);
+  const Response got = ask(first);
+  EXPECT_EQ(got.error, Error::none);
+  ASSERT_TRUE(std::holds_alternative<meta::Appended>(got.result));
+  EXPECT_EQ(std::get<meta::Appended>(got.result).attr.size, 2u) << "laid once";
+  EXPECT_EQ(ask(Append{file, 2, {}, piece, 0, 2, {}}).error, Error::quota);
+  EXPECT_EQ(ask(first).error, Error::quota) << "answered, it is remembered no longer";
+}
+
+TEST_F(ClientSessionTest, TheAppendsWhoseAnswersWereLostAreRememberedToABound) {
+  std::vector<InodeRef> files;
+  for (size_t i = 0; i <= lost_appends_max; ++i) files.push_back(made(home, "n" + std::to_string(i), Type::regular));
+  begin_at_the_top({files.size(), 0});
+  const data::PieceRef piece = put({1});
+  for (const InodeRef& each : files) {
+    metadata.lose_next();
+    ASSERT_EQ(ask(Append{each, 1, {}, piece, 0, 1, {}}).fault, Fault::timed_out);
+  }
+  usage.follow({files.size(), files.size()});
+  EXPECT_EQ(ask(Append{files.front(), 1, {}, piece, 0, 1, {}}).error, Error::quota);
+  EXPECT_EQ(ask(Append{files.at(1), 1, {}, piece, 0, 1, {}}).error, Error::none);
+  EXPECT_EQ(ask(Append{files.back(), 1, {}, piece, 0, 1, {}}).error, Error::none);
+}
+
+TEST_F(ClientSessionTest, RoomIsGivenBackOnlyForAChangeThatWillNotHappen) {
+  begin_at_the_top({0, 100});
+  EXPECT_EQ(ask(Make{home, "f", {}, {}}).error, Error::exists);
+  EXPECT_TRUE(usage.held.empty());
+  metadata.fail_next(Fault::unavailable);
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).fault, Fault::unavailable);
+  EXPECT_TRUE(usage.held.empty());
+  metadata.fail_next(Fault::cancelled);
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).fault, Fault::cancelled);
+  EXPECT_EQ(usage.held.size(), 1u);
+  metadata.lose_next();
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).fault, Fault::timed_out);
+  EXPECT_EQ(usage.held.size(), 2u);
+  EXPECT_EQ(ask(Make{home, "y", {}, {}}).error, Error::none);
+  EXPECT_EQ(usage.held.size(), 3u);
+  EXPECT_TRUE(usage.unsettled.empty());
+  EXPECT_FALSE(usage.settled_twice);
+}
+
+TEST_F(ClientSessionTest, TwoSessionsOfOneRootDoNotEachTakeTheLastOfAQuota) {
+  begin_at_the_top({0, 1});
+  const std::unique_ptr<Session> first = std::move(session);
+  open(session_id + 1);
+  ASSERT_EQ(ask(Begin{}).fault, Fault::none);
+  EXPECT_EQ(usage.users[meta::root_ino], 2);
+  EXPECT_EQ(ask(Make{home, "x", {}, {}}).error, Error::none);
+  EXPECT_EQ(ask(End{}).fault, Fault::none);
+  EXPECT_EQ(usage.users[meta::root_ino], 1);
+  auto answer = std::make_shared<std::vector<Response>>();
+  first->ask(request(Make{home, "y", {}, {}}), [answer](const Response& response) { answer->push_back(response); });
+  tasks.drain();
+  EXPECT_EQ(only(answer).error, Error::quota);
+}
+
+TEST_F(ClientSessionTest, StatfsUnderAQuotaIsOfTheSubtreeAndGivesTheQuota) {
+  capability.quota = {100, 10};
+  usage.counted = {7, 3};
+  begin();
+  const Response got = ask(Statfs{});
+  ASSERT_TRUE(std::holds_alternative<meta::StatFs>(got.result));
+  const auto& stat = std::get<meta::StatFs>(got.result);
+  EXPECT_EQ(stat.bytes, 7u);
+  EXPECT_EQ(stat.inodes, 3u);
+  EXPECT_EQ(stat.max_name, meta::name_max);
+  EXPECT_EQ(stat.quota, (meta::Quota{100, 10}));
+  usage.failure = Fault::timed_out;
+  EXPECT_EQ(ask(Statfs{}).fault, Fault::timed_out);
 }
 
 }  // namespace

@@ -787,6 +787,22 @@ TEST_F(MountTest, StatfsReportsTheCapacityBesideTheUsage) {  // F.1
   EXPECT_EQ(usage->stat.max_name, meta::name_max);
 }
 
+TEST_F(MountTest, StatfsUnderAQuotaReportsTheQuotaAsTheCapacity) {  // F.1, M.41
+  made("f");
+  const auto statfs = [&] { return ask([&](auto r) { mount.statfs(r); })->stat; };
+  const uint64_t files = statfs().files - statfs().files_free;
+  metadata.quota = {10 * 4096, files + 3};
+  EXPECT_EQ(statfs().blocks, 10u);
+  EXPECT_EQ(statfs().blocks_free, 10u);
+  EXPECT_EQ(statfs().files, files + 3);
+  EXPECT_EQ(statfs().files_free, 3u);
+  // Bounded in files alone, and already past it, as after a merge.
+  metadata.quota = {0, 1};
+  EXPECT_EQ(statfs().blocks, capacity_bytes / 4096);
+  EXPECT_EQ(statfs().files, files);
+  EXPECT_EQ(statfs().files_free, 0u);
+}
+
 TEST_F(MountTest, ASymlinkReadsBackItsTarget) {  // N.4, K.6
   const auto made_link = ask([&](auto r) { mount.make(root_ino, "l", meta::NewNode{meta::Type::symlink, 0777, 0, "target/path"}, alice, r); });
   ASSERT_EQ(made_link->kind, Kind::entry);

@@ -37,6 +37,8 @@ bool waits_for_ever(const Operation& operation) {
   return take != nullptr && take->waits == Waits::for_ever;
 }
 
+bool may_have_happened(Fault fault) { return fault == Fault::timed_out || fault == Fault::cancelled; }
+
 }  // namespace
 
 struct Session::Asked {
@@ -74,7 +76,7 @@ struct Session::Run {
   void operator()(const Lookup& o) const { metadata().lookup(o.parent, o.name, within, to._strand, relay<meta::Attr>()); }
   void operator()(const Readdir& o) const { to.list(asked, o, within); }
   void operator()(const Readlink& o) const { metadata().readlink(o.ino, within, to._strand, relay<std::string>()); }
-  void operator()(const Make& o) const { metadata().make(o.parent, o.name, o.node, o.caller, within, to._strand, relay<meta::Attr>()); }
+  void operator()(const Make& o) const { to.make(asked, o, within); }
   void operator()(const Link& o) const { metadata().link(o.ino, o.parent, o.name, o.caller, within, to._strand, relay<meta::Attr>()); }
   void operator()(const Unlink& o) const { metadata().unlink(o.parent, o.name, o.caller, within, to._strand, relay<Nothing>()); }
   void operator()(const Rmdir& o) const { metadata().rmdir(o.parent, o.name, o.caller, within, to._strand, relay<Nothing>()); }
@@ -84,11 +86,11 @@ struct Session::Run {
   void operator()(const Setattr& o) const { metadata().setattr(o.ino, o.set, o.caller, within, to._strand, relay<meta::Attr>()); }
   void operator()(const Getxattr& o) const { metadata().getxattr(o.ino, o.name, o.caller, within, to._strand, relay<data::Bytes>()); }
   void operator()(const Listxattr& o) const { metadata().listxattr(o.ino, o.caller, within, to._strand, relay<std::vector<std::string>>()); }
-  void operator()(const Setxattr& o) const { metadata().setxattr(o.ino, o.name, o.value, o.flag, o.caller, within, to._strand, relay<Nothing>()); }
+  void operator()(const Setxattr& o) const { to.setxattr(asked, o, within); }
   void operator()(const Removexattr& o) const { metadata().removexattr(o.ino, o.name, o.caller, within, to._strand, relay<Nothing>()); }
   void operator()(const Hold& o) const { metadata().hold(o.ino, to._id, within, to._strand, relay<Nothing>()); }
   void operator()(const Release& o) const { metadata().release(o.ino, to._id, within, to._strand, relay<Nothing>()); }
-  void operator()(const Statfs&) const { metadata().statfs(within, to._strand, relay<meta::StatFs>()); }
+  void operator()(const Statfs&) const { to.statfs(asked, within); }
 
   void operator()(const Extents& o) const { metadata().extents(o.ino, o.offset, o.length, within, to._strand, relay<data::ExtentRange>()); }
   void operator()(const Get& o) const { to.read_piece(asked, o, within); }
@@ -96,11 +98,11 @@ struct Session::Run {
   void operator()(const Unstage& o) const { to.unstage(o.object, within, to.relay_done(asked)); }
   void operator()(const Write& o) const {
     if (!to.staged(o.piece)) return to.fail(asked, Fault::not_found);
-    metadata().write(o.ino, o.offset, o.piece, o.piece_offset, o.length, o.caller, o.first_sent, within, to._strand, relay<meta::Attr>());
+    to.write(asked, o, within);
   }
   void operator()(const Append& o) const {
     if (!to.staged(o.piece)) return to.fail(asked, Fault::not_found);
-    metadata().append(o.ino, {to._id, o.sequence}, o.group, o.piece, o.piece_offset, o.length, o.caller, within, to._strand, relay<meta::Appended>());
+    to.append(asked, o, within);
   }
   void operator()(const Punch& o) const { metadata().punch(o.ino, o.offset, o.length, o.caller, within, to._strand, relay<meta::Attr>()); }
 
@@ -232,8 +234,10 @@ void Session::answer(const AskedPtr& asked, Response response) {
 }
 
 template <typename T>
-meta::Answer<T> Session::relay(const AskedPtr& asked) {
-  return [this, asked](Outcome<meta::Reply<T>> got) {
+meta::Answer<T> Session::relay(const AskedPtr& asked, Growth growth) {
+  return [this, asked, growth](Outcome<meta::Reply<T>> got) {
+    // Before the answer, which may be what the end waits for: nothing is settled after the close.
+    if (growth) _services.usage.settle(_capability.root, *growth, got.ok() ? !got.value.ok() : !may_have_happened(got.fault));
     if (!got.ok()) return fail(asked, got.fault);
     if (!got.value.ok()) return refuse(asked, got.value.error);
     succeed(asked, Result(std::in_place_type<T>, std::move(got.value.value)));
@@ -246,8 +250,121 @@ Session::Done Session::relay_done(const AskedPtr& asked) {
 
 void Session::begin(const AskedPtr& asked, Deadline within) {
   _services.metadata.getattr(_capability.root, within, _strand, [this, answer = relay<meta::Attr>(asked)](Outcome<meta::Reply<meta::Attr>> got) {
-    if (got.ok() && got.value.ok()) _begun = true;
+    if (got.ok() && got.value.ok()) {
+      _begun = true;
+      if (bounded() && !std::exchange(_counted, true)) _services.usage.open(_capability.root);
+    }
     answer(std::move(got));
+  });
+}
+
+void Session::take(const meta::Used& added, Deadline within, const Change& change, const Then& full) {
+  if (!bounded()) return change(within, std::nullopt);
+  const Growth growth = _services.usage.take(_capability.root, _capability.quota, added);
+  growth ? change(within, growth) : full();
+}
+
+void Session::make(const AskedPtr& asked, const Make& make, Deadline within) {
+  const Change change = [this, asked, &make](Deadline limit, Growth growth) {
+    _services.metadata.make(make.parent, make.name, make.node, make.caller, limit, _strand, relay<meta::Attr>(asked, growth));
+  };
+  take({0, 1}, within, change, [this, asked, &make, within, change] {
+    // A name that is there takes no more room, and the engine says so: what a make whose answer was lost
+    // made is there too.
+    _services.metadata.lookup(make.parent, make.name, within, _strand, [this, asked, change](Outcome<meta::Reply<meta::Attr>> got) {
+      if (!got.ok()) return fail(asked, got.fault);
+      if (got.value.error == Error::no_entry) return refuse(asked, Error::quota);
+      if (!got.value.ok()) return refuse(asked, got.value.error);
+      const auto more = left(asked);
+      if (more) change(*more, std::nullopt);
+    });
+  });
+}
+
+void Session::write(const AskedPtr& asked, const Write& write, Deadline within) {
+  const Change change = [this, asked, &write](Deadline limit, Growth growth) {
+    _services.metadata.write(write.ino, write.offset, write.piece, write.piece_offset, write.length, write.caller, write.first_sent, limit, _strand,
+                             relay<meta::Attr>(asked, growth));
+  };
+  take({write.length, 0}, within, change, [this, asked, &write, within, change] {
+    // The client says how long it is: no more is read for it than a piece holds, nor past any file's end.
+    // The engine refuses these.
+    const bool too_long = write.length > write.piece.size || write.offset > data::max_file_size || write.length > data::max_file_size - write.offset;
+    too_long ? change(within, std::nullopt) : write_over(asked, write, 0, 0, change);
+  });
+}
+
+void Session::write_over(const AskedPtr& asked, const Write& write, uint64_t done, uint64_t freed, const Change& change) {
+  const auto within = left(asked);
+  if (!within) return;
+  if (done == write.length) return take({write.length - freed, 0}, *within, change, [this, asked] { refuse(asked, Error::quota); });
+  const uint64_t first = write.offset + done;
+  const uint64_t part = std::min(meta::extents_range_max, write.length - done);
+  _services.metadata.extents(write.ino, first, part, *within, _strand,
+                             [this, asked, &write, done, freed, change, first, part](Outcome<meta::Reply<data::ExtentRange>> got) {
+                               if (!got.ok()) return fail(asked, got.fault);
+                               if (!got.value.ok()) return refuse(asked, got.value.error);
+                               uint64_t under = 0;
+                               for (const data::Extent& extent : got.value.value.extents) {
+                                 // An extent is given whole, and may reach past the part on either side.
+                                 const uint64_t from = std::max(first, extent.offset);
+                                 const uint64_t to = std::min(first + part, extent.offset + extent.length);
+                                 if (to > from) under += to - from;
+                               }
+                               write_over(asked, write, done + part, freed + std::min(under, part), change);
+                             });
+}
+
+void Session::append(const AskedPtr& asked, const Append& append, Deadline within) {
+  const auto of_file = [ino = append.ino](const Lost& lost) { return lost.ino == ino; };
+  const Change change = [this, asked, &append, of_file](Deadline limit, Growth growth) {
+    if (bounded()) std::erase_if(_lost, [&](const Lost& lost) { return of_file(lost) && lost.sequence != append.sequence; });
+    _services.metadata.append(append.ino, {_id, append.sequence}, append.group, append.piece, append.piece_offset, append.length, append.caller, limit, _strand,
+                              [this, &append, of_file, answer = relay<meta::Appended>(asked, growth)](Outcome<meta::Reply<meta::Appended>> got) {
+                                // Any other fault says nothing of an earlier try, which stays remembered.
+                                const bool lost_now = bounded() && !got.ok() && may_have_happened(got.fault);
+                                if (got.ok() || lost_now) std::erase_if(_lost, of_file);
+                                if (lost_now) {
+                                  if (_lost.size() == lost_appends_max) _lost.pop_front();
+                                  _lost.push_back({append.ino, append.sequence});
+                                }
+                                answer(std::move(got));
+                              });
+  };
+  take({append.length, 0}, within, change, [this, asked, &append, within, change, of_file] {
+    const bool may_be_there = std::any_of(_lost.begin(), _lost.end(), [&](const Lost& lost) { return of_file(lost) && lost.sequence == append.sequence; });
+    may_be_there ? change(within, std::nullopt) : refuse(asked, Error::quota);
+  });
+}
+
+void Session::setxattr(const AskedPtr& asked, const Setxattr& set, Deadline within) {
+  const Change change = [this, asked, &set](Deadline limit, Growth growth) {
+    _services.metadata.setxattr(set.ino, set.name, set.value, set.flag, set.caller, limit, _strand, relay<Nothing>(asked, growth));
+  };
+  const uint64_t added = set.name.size() + set.value.size();
+  take({added, 0}, within, change, [this, asked, &set, within, change, added] {
+    // As user 0: only its size is used, and who may set it may be unable to read it.
+    _services.metadata.getxattr(set.ino, set.name, meta::Caller{}, within, _strand, [this, asked, &set, change, added](Outcome<meta::Reply<data::Bytes>> got) {
+      if (!got.ok()) return fail(asked, got.fault);
+      if (got.value.error == Error::no_data) return refuse(asked, Error::quota);
+      if (!got.value.ok()) return refuse(asked, got.value.error);
+      const auto more = left(asked);
+      if (!more) return;
+      const uint64_t freed = std::min<uint64_t>(added, set.name.size() + got.value.value.size());
+      take({added - freed, 0}, *more, change, [this, asked] { refuse(asked, Error::quota); });
+    });
+  });
+}
+
+void Session::statfs(const AskedPtr& asked, Deadline within) {
+  if (!bounded()) return _services.metadata.statfs(within, _strand, relay<meta::StatFs>(asked));
+  _services.usage.used(_capability.root, within, _strand, [this, asked](Outcome<meta::Used> got) {
+    if (!got.ok()) return fail(asked, got.fault);
+    meta::StatFs stat;
+    stat.inodes = got.value.inodes;
+    stat.bytes = got.value.bytes;
+    stat.quota = _capability.quota;
+    succeed(asked, stat);
   });
 }
 
@@ -406,6 +523,7 @@ void Session::finish(Deadline deadline, Done done) {
 
 void Session::settle_ends() {
   if (_under_way > 0 || _clearing || _ends.empty()) return;
+  if (std::exchange(_counted, false)) _services.usage.close(_capability.root);
   _clearing = true;
   const Then next = std::move(_ends.front());
   _ends.pop_front();

@@ -90,7 +90,7 @@ class ClientNodes : public ::testing::Test {
       lock::RegisterLocks& locks = next.locks->locks;
       next.session = std::make_unique<client::Session>(
           tag, capability,
-          client::Session::Services{metadata, pieces, hash, node.pins, locks,
+          client::Session::Services{metadata, usage, pieces, hash, node.pins, locks,
                                     [&locks](auto deadline, auto executor, auto done) { locks.keep(deadline, executor, std::move(done)); },
                                     [&locks](auto executor, auto done) { locks.lease(executor, std::move(done)); },
                                     [&locks](const client::TakeOver& over, auto deadline, auto executor, auto done) {
@@ -133,6 +133,7 @@ class ClientNodes : public ::testing::Test {
   TimeFake time;
   WallFake wall;
   MetadataFake metadata{wall, {}};
+  UsageFake usage;
   PieceStoreFake pieces;
   HashFake hash;
   TasksFake tasks{io, time};
