@@ -86,7 +86,8 @@ Next, in order:
         d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
         e. in progress, nothing of it built: the ports' contracts are read, and what they ask is in the paper under "The
            three ports"; the two defects of 4d named there are mended, 777 of 777
-           (`COMPLETED.md`). Next: the paper's open points, headers, stubs and the red run of the three remote ports,
+           (`COMPLETED.md`). The paper's open points
+           are settled ("Settled from the code"). Next: headers, stubs and the red run of the three remote ports,
            with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.

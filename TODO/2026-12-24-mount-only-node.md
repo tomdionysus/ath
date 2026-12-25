@@ -279,10 +279,24 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
   `RemotePieces`'s, so what keeps the proofs is given to all three ports.
 - **`TestLock`** answers a `Blocking`, a process and a range, and `Locks::test` a `Table::Conflict`.
 
-Open, to be settled from the code before the headers: how long a proof is kept between the answer that gave it and the
-`hold` that follows, and for an inode looked up and never held; whether the object id a second `Put` answers can differ
-from the first, which the repeated write must then name; whether `end_session` sends `End` or leaves it to
-`RemoteSession::stop`.
+Settled from the code (`Mount::settle` and `known_ref`, `Filesystem`, `Session::start`, `data/ports.h`):
+
+- **How long a proof is kept.** The mount asks for its hold as soon as it has answered the kernel, and asks again when the
+  cluster is reachable if that failed. So a proof is pinned from when a hold is *asked*, for as long as holds are counted,
+  and otherwise kept among the most recently given or used, up to a bound (65536, a setting of the keeper's constructor).
+  A hold that failed unpins what it pinned. The price: a client that is given more inodes than the bound between one
+  answer and its hold is told `stale` for it. The bound is far above what is under way at once, and while the cluster is
+  unreachable no new proof comes to push one out.
+- **An inode with no proof kept** is answered `stale` by the client, as the store node would.
+- **A second `Put` may answer another object id** as far as a client can know: `PieceStore` promises the same id only for
+  bytes still held. The repeated `Write` or `Append` names the `PieceRef` the second `Put` answered, whole, since the node
+  compares all of it; and an `unstage` of the first id is sent for the one the node has now.
+- **`end_session` sends nothing** and answers success. The root made the `RemoteSession`, so the root stops it, after the
+  `Filesystem`; that stop sends `End`, which lets go of every hold and lock, and its fault is the one to log.
+- **The root.** The kernel calls its root inode 1, with any generation. A store node takes no inode without its generation,
+  and a client confined to a subtree has another inode there. So the keeper is given `Begin`'s answer, and all three ports
+  turn `root_ino` into that inode on the way out, a lock's place too, and that inode into `root_ino` in every attribute
+  that comes back, `.` and `..` included. A client of a subtree is never given the volume's own inode 1.
 
 **A late grant** (from `RemoteSession::settle`, `answer`, `move_calls` and `RegisterLocks::give_back`):
 
