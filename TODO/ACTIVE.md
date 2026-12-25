@@ -44,9 +44,10 @@ Next, in order:
         MemoryStore two nodes restarted could forget a lock or its fence. So the root serves locks across nodes only
         with Dagda's DurableStore (Dagda 0.9.0); until then a mount's locks stay local to it.
         The pinned Dannan and Dagda sources are on mars in `/home/tom/ath/ref`.
-     Open: a removed file's register is not yet collected; it needs the node's acceptor store to list its names
-     (`AcceptorStore::records`), before 0.1.0, and with it an ended lease's tombstone that some
-     replica missed. LLMS.yaml says locks are local today: change it when they are not.
+     Collection of the registers, before 0.1.0: DESIGNED, draft 1, `TODO/2026-12-25-register-collection.md`, from
+     reading only. A table with no owner goes once every node's own head covers its fence, whether or not the file
+     lives. Two things first: Dannan's conditional forget (asked 2026-12-25), and Dagda's word on whether `held_by_all()`
+     can count a node whose own head is short of the clock. No code until both answer. LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
      settings, and refuses it until the locks' registers are served (Dagda's DurableStore). Name registers are
