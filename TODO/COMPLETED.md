@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the client's side of the connection (mount-only step 5c, third part, decision 99)
+
+`adapters::StreamConnection` is `client::Connection` over Dannan's connector: the hello and its answer inside `connect`'s
+deadline, then requests and answers by number. `adapters/client_tls` is the TLS of both ends: TLS 1.3, the suite's groups
+and signatures, each store node known by its certificate's thumbprint, and no policy made without one. Nothing calls them
+yet. Eighteen tests over real TLS in memory. Over stubs 17 failed, five of those by a crash of the test itself where no
+connection was made; two of the five (`AnAnswerIsForEveryRequestOfItsNumberAndNoOther`, `WhatIsNoAnswerEndsTheConnection`)
+were seen red only by that crash. `AClientWithNoCertificateIsHandedUpWithNone` passed over the stub: a guard. Then 18
+green; the suite once, 917 of 917, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). After it only two of the
+tests' comparisons changed, and the twelve of that file ran again. `check` passes. `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: messages over a stream (mount-only step 5c, second part, decision 99)
 
 `adapters::MessageStream` carries `client/frames` over a `listen::Stream`, at either end, and reads nothing more while what

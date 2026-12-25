@@ -14,11 +14,13 @@
 add_library(ath STATIC
   adapters/agreed_lock_registers.cpp
   adapters/agreed_prefix_claim.cpp
+  adapters/client_tls.cpp
   adapters/engine_capabilities.cpp
   adapters/head_fence.cpp
   adapters/message_stream.cpp
   adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
+  adapters/stream_connection.cpp
   client/capabilities.cpp
   client/capability.cpp
   client/frames.cpp

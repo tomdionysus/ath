@@ -75,7 +75,8 @@ Next, in order:
         LDC's candidates, found by pattern and to be confirmed: `adapters/head_fence`, `lock/register_locks`,
         `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
         `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
-        One more since, not in that list: `client/remote_session`, whose bookings all go through its `later`.
+        More since, not in that list: `client/remote_session` (all through its `later`), `client/remote_locks`,
+        `client/open_sessions` and `adapters/stream_connection`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
         (`COMPLETED.md`). **Step 4, the client's side, is built**, over fakes, under "Step 4" in the paper. Built in
@@ -114,15 +115,11 @@ Next, in order:
            (5c) IN PROGRESS: the connection over Dannan's listener and connector, designed (decision 99; the paper's "The
              connection"). Order: `client/frames` with `client/hello`; `adapters/message_stream`;
              `adapters/stream_connection`; `adapters/client_door`. A commit each, tests red first.
-             Built: `client/frames`, `client/hello`, `adapters/message_stream` (`TODO/COMPLETED.md`). NEXT:
-             `adapters/stream_connection`, then `adapters/client_door`. For the door: the stream's idle bound is to be
+             Built: `client/frames`, `client/hello`, `adapters/message_stream`, `adapters/client_tls`,
+             `adapters/stream_connection` (`TODO/COMPLETED.md`; it books its deadline by `Schedule`: for the Dannan
+             0.16.0 repin). NEXT: `adapters/client_door`, on `tls_for_clients`. For the door: the stream's idle bound is to be
              set, since a client that goes while nothing is read from it is not seen to go otherwise; a hello's `Hold`
              with the window added to it keeps the next message unread until the client is admitted.
-             `stream_connection`: everything on one strand; each `connect` makes a new link object (its `MessageStream`,
-             its unanswered requests by number, its `lost`), so a late word of the former one finds nobody. An answer
-             goes to every unanswered request of its number. The hello and its answer are inside `connect`'s deadline.
-             Tests: `ConnectorConfig::dial` to a listener's `inject`, so the real `connect` runs, over real TLS with
-             ML-DSA certificates made in the test (Dannan's `listen_tls_policy_test.cpp` shows how).
            (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with

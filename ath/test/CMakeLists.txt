@@ -8,9 +8,11 @@
 add_executable(ath_tests
   adapters_agreed_lock_registers_test.cpp
   adapters_agreed_prefix_claim_test.cpp
+  adapters_client_tls_test.cpp
   adapters_message_stream_test.cpp
   adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
+  adapters_stream_connection_test.cpp
   client_capabilities_test.cpp
   client_capability_test.cpp
   client_filesystem_test.cpp
