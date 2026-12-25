@@ -37,7 +37,9 @@ the two cannot differ so. Until then this rule is not safe to build on.
 **The gap in Dannan.** Step 2 is not safe with the public call: `Registers::forget` commits a tombstone over whatever the name holds,
 so a lock granted between 1 and 2 would be deleted, and granted again to another. `Agreement::forget_on` has the rule that is
 needed (`only_absent`: declined where the name holds a value) but it is private, for transactions' records. Asked of Dannan:
-the same through `Registers`. Without it Ath may do step 1 alone, which leaves a tombstone for each name.
+the same through `Registers`. Without it Ath does step 1 alone, which leaves a tombstone for each name.
+Dannan confirms the reading (2026-12-25): no other way in today, and no reason to keep it private. It recommends 0.16.0 and is
+asking its maintainer; until it ships, clear and do not forget.
 Leases are not touched by this: an id is drawn once and never begun again after its end.
 
 ## What sets it off
