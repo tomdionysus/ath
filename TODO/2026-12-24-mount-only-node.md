@@ -563,7 +563,7 @@ capability. Two capabilities on one root may carry different ones.
 `st_blocks` and `statfs` give them, and its extended attributes, names and values, since M.27 sets those no other bound.
 Directories count as files. The usage is so a function of the head alone, and any two nodes with one head have one figure.
 
-**Where it is counted: in each store node's memory, never in the tree.** `merged::Usage` walks a subtree once, when the
+**Where it is counted: in each store node's memory, never in the tree.** `merged::SubtreeUsage` walks a subtree once, when the
 first session with a quota on it opens, and then follows each move of the head by the difference of the two trees, as Dagda's
 `ReferenceCensus` does. The two others looked at:
 
@@ -577,7 +577,7 @@ first session with a quota on it opens, and then follows each move of the head b
 directory that crossed the edge has its subtree walked, in the tree that has it inside. A file with several names keeps a
 count of those inside: its record names only its first. That map is memory in proportion to such files, and only in
 subtrees with a quota. A difference that cannot be read, or that does not fit the count, is a new walk. All of it runs on
-the work executor, one at a time; moves of the head that come meanwhile are followed as one.
+an executor for blocking work, one at a time for each root; moves of the head that come meanwhile are followed as one.
 
 **Refusing.** In `Session`, before the engine is asked, with `EDQUOT` (`Error::quota`):
 
@@ -586,8 +586,8 @@ the work executor, one at a time; moves of the head that come meanwhile are foll
   the whole length; only where that does not fit are the extents under a write read, or the attribute's old value, and what
   they free taken off, so writing over what is there works at the quota and past it.
 - Never what frees or adds nothing: unlink, punch, truncate, rename, a link.
-- A `Put` is refused only when the usage is at the quota or past it: its piece may be for a write over old data, so
-  that alone is not refused where an overwrite may follow. What is staged is bounded by the session's window, not here.
+- Never a `Put`: it does not name the file, and its piece may be for a write over old data, which works at the quota. What
+  is staged is bounded by the session's window, not here.
 
 What has been let through and is not yet in the count is held beside it, for all the sessions of that root on the node, and
 let go once the count is at a head that has the change, or the change has failed. One that timed out may yet land, so it is
@@ -623,21 +623,43 @@ itself: the change may already be in the count, and then no move of the head wou
 the tree it is at and costs nothing. Until it ends, a change may be counted twice, in the count and in the hold: that
 refuses early by a moment at the edge of the quota, never late.
 
-The shape of (b), from reading `client/session`, `client/open_sessions` and `merged/engine` (nothing written yet):
+The shape of (b):
 
-- `client::Usage`, a port in `client/`, since a session knows no engine; `merged::UsageCounts` is the real one, over
-  `merged::Heads`, the tree, a work executor, a `Schedule` and a logger, all of which outlive it. A fake serves 5d-3's tests.
-- `open(root)` and `close(root)` count the sessions of a root: the first starts its count, the last drops it. Roots are
-  told apart by inode and generation.
+- `meta::Usage` (`meta/usage.h`), a port beside `meta::Quota`: a session knows no engine, and `merged/` implements
+  `meta/`'s ports and names nothing of `client/`. `merged::UsageCounts` is the real one, over `merged::Heads`, the tree, a
+  work executor, a `Schedule` and a logger, all of which outlive it. 5d-3's tests use a fake.
+- `open(root)` and `close(root)` count the sessions of a root: the first starts its count, the last drops it and ends its
+  walk. Roots are told apart by inode and generation.
 - `take(root, quota, growth)` answers at once, under a mutex, as each session has a strand of its own: a hold, or refused
-  when what is counted, what is held and the growth pass the quota given. It is not refused while the root is first counted.
-- `settle(hold, failed)`: the rule above. `used(root, deadline, executor, done)` waits for the first count.
-- One run at a time for all roots, on the work executor. `head_moved`, `open` and `settle` ask for one; those that come
-  during a run are one more run after it. A run reads the head once for each root, by `Heads::read`; the holds it may let
-  go are those settled before that read. A root closed during its run has its count dropped at the end.
+  when what is counted, what is held and the growth pass the quota given. Only what grows is asked of the quota. Nothing is
+  refused while the root is first counted.
+- `settle(root, hold, failed)`: the rule above. `used(root, deadline, executor, done)` waits for the first count.
+- One run at a time for each root, not one for all of them as first planned: the first walk of a large root would have
+  kept every other root's settled holds for as long as it took, and refused there what fits. A first walk keeps a thread
+  that long, so the root of the program gives the counts an executor apart from the engine's.
+- What asks during a run is one more run after it. The holds a run may let go are those settled before it read the head.
 - The mutex is never held over a read: the `SubtreeUsage` is the run's alone, and what it finds is copied out.
-- A run that throws books another after a wait that doubles, 100 ms to 10 s as `OpenSessions` has, with one WARN until one
-  succeeds. `stop` makes `pause` throw, answers once no run is under way, and fails those that wait for `used`.
+- A run that throws books another after a wait that doubles, 100 ms to 10 s, with one WARN until one succeeds. Nothing else
+  starts one meanwhile, or each write to a volume with a tree that cannot be read would begin a walk. `stop` ends the
+  walks through `pause`, answers once no run is under way, and fails those that wait for `used`.
+
+The shape of 5d-3, from reading `client/session.cpp` (nothing written yet):
+
+- `Services` gains `meta::Usage& usage`. A session whose capability has a quota opens its root when `Begin` first
+  succeeds, and closes it once, in the end, when nothing is under way.
+- In `Run`, for `Make`, `Write`, `Append` and `Setxattr`, `take` comes first and the hold is settled where the engine's
+  answer is relayed: failed when the answer is an `Error` or a fault other than `timed_out` and `cancelled`.
+- Refused, a `Write` asks the extents under it, and a `Setxattr` the old value, and takes again with what they free off the
+  growth. `Append` and `Make` have nothing to take off. Still refused is `Error::quota`.
+- An append asked again after `timed_out` must not be refused: the first may have landed and filled the quota, and the
+  engine would answer with what it committed. So the session keeps, for each file, the sequence of the append it let
+  through whose answer timed out, and lets that sequence through again without asking. It goes with the next append to the
+  file, its answer, or the end.
+- `statfs` under a quota: `used` to the deadline, in place of the volume's `inodes` and `bytes`, and the quota itself in a
+  new field of the answer, `meta::StatFs::quota` (0 for none, as the engine leaves it; carried by `client/message.cpp`,
+  whose form is unreleased). `Mount::statfs` takes the quota's bytes, where there are any, for the capacity it is given,
+  and where the quota bounds files, its files for the count of those left. A bound below what is used gives none free.
+  What a client with no quota shows as the capacity is step 6's: it has no store of its own to ask.
 
 How (a) follows, so that it need not be worked out again:
 
@@ -660,5 +682,5 @@ How (a) follows, so that it need not be worked out again:
 | Piece | What it is | Forced tests |
 | --- | --- | --- |
 | 5d-1 | The quota in the record, its proof and `client::Capability`; 0 is no bound | A record altered in either field refused; a merge keeps it; both forms round trip; a truncated one refused |
-| 5d-2 | `merged::Usage` | After each kind of change, and after a merge, the followed count is the walked one: make, write, punch, unlink, a second name inside and outside, the first name removed while others stand, a directory moved in, out and within, attributes; an unreadable difference walks again |
-| 5d-3 | `Session` refuses, and `statfs` gives the quota | Each refusal above and each thing never refused; an overwrite at the quota; two sessions of one root share what is not yet counted; a timed-out write is held until the count has followed; writes go on while it first counts |
+| 5d-2 | `merged::SubtreeUsage` and `merged::UsageCounts` | After each kind of change, and after a merge, the followed count is the walked one: make, write, punch, unlink, a second name inside and outside, the first name removed while others stand, a directory moved in, out and within, attributes; an unreadable difference walks again |
+| 5d-3 | `Session` refuses, and `statfs` gives the quota | Each refusal above and each thing never refused; an append that timed out, landed and filled the quota, asked again; an overwrite at the quota; two sessions of one root share what is not yet counted; a timed-out write is held until the count has followed; writes go on while it first counts |

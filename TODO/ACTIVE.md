@@ -76,6 +76,7 @@ Next, in order:
         `merged/engine`, `test/fakes/lock_fakes.h`, and the tests `lock_locks`, `merged_convergence`, `merged_engine`,
         `merged_nodes` and `node_space`. Where Ath holds a booking past its owner's end, it is cancelled at stop.
         More since, not in that list: `client/remote_session` (all through its `later`), `client/remote_locks`,
+        `merged/usage_counts` (its `retry` and `used`),
         `client/open_sessions`, `adapters/stream_connection` and `adapters/client_door`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
@@ -118,10 +119,11 @@ Next, in order:
              `Client::serve` or `turn_away` for each client let in; one it forgets is told unavailable at the deadline.
              The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
            (5d) quota: DESIGNED (decision 100; the paper's "Quota"). 5d-1, the quota in the capability's record:
-             BUILT. 5d-2a, `merged::SubtreeUsage`, the count by itself: BUILT, suite 948 of 948, `check` passes. NEXT:
-             5d-2b, its runner, the port `client::Usage` and `merged::UsageCounts`
-             (designed in the paper, no code yet); 5d-3, `Session`'s refusals and `statfs`. Nothing refuses for a quota
-             before 5d-3. The root is to tell the runner that the head has moved and to stop it before the space.
+             BUILT. 5d-2a, `merged::SubtreeUsage`, the count by itself: BUILT, suite 948 of 948, `check` passes. 5d-2b,
+             its runner, `merged::UsageCounts` behind the port `meta::Usage`: BUILT, suite 967 of 967, `check` passes.
+             NEXT: 5d-3, `Session`'s refusals and `statfs` (its shape is in the paper). Nothing refuses for a quota
+             before 5d-3. The root is to give the counts an executor apart from the engine's, tell them that the head has
+             moved, and stop them after the sessions and before the space.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where

@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a store node's counts for its quotas (mount-only step 5d-2b, decision 100)
+
+`merged::UsageCounts`, behind the port `meta::Usage`, keeps the count of each directory a client with a quota has open: one
+run at a time for each, after each move of the head, with what was let through held until a run that read the head after
+its answer has ended. It refuses growth past a quota, tries a failed run again after a wait that doubles, and stops its
+walks at a close or a stop. A volume not founded here yet is a failed run, not an empty volume. Nothing uses it yet.
+Nineteen tests, all red over a stub, then green with 5d-2a's eighteen; the suite once, 967 of 967, on neptune (private
+prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a. Without a test of its
+own: that the state is kept past a stop's answer, a race between threads.
+
 ## 2026-12-25: what lies under a directory (mount-only step 5d-2a, decision 100)
 
 `merged::SubtreeUsage` counts a directory's files and bytes from the tree of a head: walked once, then brought to any later

@@ -43,6 +43,7 @@ add_executable(ath_tests
   merged_nodes_test.cpp
   merged_ranges_test.cpp
   merged_format_test.cpp
+  merged_usage_counts_test.cpp
   merged_usage_test.cpp
   meta_fakes_test.cpp
   meta_namespace_test.cpp

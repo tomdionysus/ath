@@ -52,6 +52,7 @@ add_library(ath STATIC
   merged/ranges.cpp
   merged/space_heads.cpp
   merged/usage.cpp
+  merged/usage_counts.cpp
   meta/namespace.cpp
   meta/rules.cpp
   mount/errno.cpp

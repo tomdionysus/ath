@@ -24,16 +24,12 @@
 
 #include "ath/merged/format.h"
 #include "ath/meta/ports.h"
+#include "ath/meta/usage.h"
 #include "dannan/status/log.h"
 
 namespace ath::merged {
 
-struct Used {
-  uint64_t bytes = 0;
-  uint64_t inodes = 0;
-
-  bool operator==(const Used&) const = default;
-};
+using meta::Used;
 
 // Single owner. Its memory is that of the files with more than one name that have any under the
 // directory, and, while it follows, of the difference. Waits as the store given does.
