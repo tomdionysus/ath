@@ -16,6 +16,7 @@ add_library(ath STATIC
   adapters/agreed_prefix_claim.cpp
   adapters/engine_capabilities.cpp
   adapters/head_fence.cpp
+  adapters/message_stream.cpp
   adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
   client/capabilities.cpp

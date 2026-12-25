@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: messages over a stream (mount-only step 5c, second part, decision 99)
+
+`adapters::MessageStream` carries `client/frames` over a `listen::Stream`, at either end, and reads nothing more while what
+it holds for the peer is at its window: messages whose `Hold` lives, what was added to them, and what is not yet written.
+Nothing uses it yet. Eight tests with both ends in memory, no TLS: all red over a stub, then green; the suite once, 899 of
+899, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). After it only the tests' teardown changed (it waited 5 s
+a test for a thread that was not there), and the eight ran again. `check` passes. `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: the client's connection as bytes (mount-only step 5c, first part, decision 99)
 
 `client/frames` (two lanes, short messages ahead of a long one's parts) and `client/hello` (the hello and its answer), plain
