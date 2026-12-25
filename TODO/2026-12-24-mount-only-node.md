@@ -354,6 +354,37 @@ For writing the four classes (read from `message.h`, `Session`, `RemoteSession` 
 - **An unlock or a forget is asked again until it is made.** `RemoteSession` drops a request still queued at its deadline,
   and `lock::Locks` promises that the lock is given up all the same.
 
+**`RemoteLocks` as it is to be written** (decision 94; read from the code, nothing built yet):
+
+- **Constructor** `RemoteLocks(RemoteVolume&, const TimeSource&, Schedule, Executor strand)`. All state is on the strand; tasks
+  hold it weakly, as `RemoteSession`'s do. The schedule answers a caller still queued at its deadline and spaces retries.
+- **One line per place and holder:** the queue (its first is under way), what the holder was told it has (`held`), its pid. It
+  pins the place's inode when made and unpins when nothing is held or asked. With no proof to pin, a take is answered
+  `refused` and an unlock or a forget success, as nothing can be held.
+- **Queued:** the three takes, `unlock`, `forget`. **Not queued, asked at once:** `test`, `record`, `confirm`, `stands`, as in
+  `RegisterLocks`. Tickets of `lock()` are its own, since the session's exists only once the request is asked.
+- **Faults.** A fault goes through as it came, but a `try_lock` out of time is `conflict` (M.16). The error `again` is
+  `unavailable`, and `conflict` for a `try_lock`; any other error is `refused`. None becomes `failed`: `Filesystem` reads
+  that from `stands` as a lost lock, and would fail the descriptor until it is closed.
+- **Give back** at once, as the line's first request, when a take in doubt is over with a late grant or with nothing known, or
+  a grant comes after the caller was answered. If the holder had nothing at the place it is `ForgetHolder`, not `Unlock`: a
+  late grant the session recorded and then lost at a move leaves the holder marked lost, `Unlock` is answered success and
+  leaves the mark, and `Filesystem`, told of no lock, would never forget it, so every later take would fail.
+  Otherwise `Unlock` for each run not had, and `TakeLock` with `Waits::no` where a read was asked over a write had. Bytes had
+  in the mode asked need nothing.
+- **Asked until made:** unlock, forget and each part of a give-back, with 30 s a time and a wait between that doubles from
+  100 ms to 10 s. One in doubt is asked again only once it is over. The weaker `TakeLock` answered `conflict` ran out of time
+  (`try_lock` answers so without a majority), so it is asked again; `failed` means the holder's locks are lost, and ends it.
+  `cancelled` (stopped) and a refusal end it too: the lock then goes with the lease.
+- **Price, to be weighed later:** `stands` is a round trip for each operation on a file with locks.
+
+Its tests, red first: a lock taken, tested by another and given up; a `try_lock` out of time is a conflict; one holder's requests
+go in order, one at a time; a queued caller is answered at its deadline and its take is never sent; a wait is interrupted,
+queued and under way; a late grant is given back with nothing held before, with part of the range held, and with a write
+turned to a read; nothing is given back after a late refusal; one granted, lost at a move and forgotten leaves the
+holder able to lock again; an unlock past its deadline is made once a store node is there, before the holder's next take;
+the proof outlives the file's release while a lock is held; an error is never told as `failed`; `stands` tells a lost one.
+
 Checked in `RegisterLocks::move_over`: a takeover finds less than was recorded only after the holder's own unlock, as
 nobody is granted those bytes while the old lease stands; and one that finds nothing answers `failed`. So `restore_lease`
 is right. What a move does with a request whose caller was already told `timed_out`:

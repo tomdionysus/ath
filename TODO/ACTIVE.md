@@ -99,7 +99,9 @@ Next, in order:
            `test/fakes/client_nodes.h`, the two-store-node fixture.
            (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
            (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
-           Next: `RemoteLocks`, red first in the same way, with the `fsync` tests (decision 86):
+           (7) `RemoteLocks`: designed, no code yet. The paper, "`RemoteLocks` as it is to be written", has the design and
+           the list of tests (decision 94).
+           Next: its header, stub and tests, red first in the same way, with the `fsync` tests (decision 86):
            the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
@@ -964,3 +966,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     step 4). The store node staged it as it answered the put, and refuses a change naming one it has not. Failing it for
     bytes gone past the bound would stop a flush for ever when a piece is longer than the bound. The bound is given by the
     root. A flush that failed after its put does not unstage, so its bytes stay counted until the bound drops them.
+94. `RemoteLocks` gives a late grant back with `ForgetHolder` when the holder had nothing at the place, and never tells an error
+    as `failed` (2026-12-25, Ath's own, within step 4). An unlock of a holder lost at a move leaves it marked lost, and a
+    holder that was told of no lock is never forgotten by `Filesystem`, so it could not lock again; and `failed` from
+    `stands` means a lost lock. An unlock, a forget and a give-back are asked until made, the wait doubling to 10 s.
