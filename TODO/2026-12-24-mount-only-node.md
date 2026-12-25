@@ -623,6 +623,22 @@ itself: the change may already be in the count, and then no move of the head wou
 the tree it is at and costs nothing. Until it ends, a change may be counted twice, in the count and in the hold: that
 refuses early by a moment at the edge of the quota, never late.
 
+The shape of (b), from reading `client/session`, `client/open_sessions` and `merged/engine` (nothing written yet):
+
+- `client::Usage`, a port in `client/`, since a session knows no engine; `merged::UsageCounts` is the real one, over
+  `merged::Heads`, the tree, a work executor, a `Schedule` and a logger, all of which outlive it. A fake serves 5d-3's tests.
+- `open(root)` and `close(root)` count the sessions of a root: the first starts its count, the last drops it. Roots are
+  told apart by inode and generation.
+- `take(root, quota, growth)` answers at once, under a mutex, as each session has a strand of its own: a hold, or refused
+  when what is counted, what is held and the growth pass the quota given. It is not refused while the root is first counted.
+- `settle(hold, failed)`: the rule above. `used(root, deadline, executor, done)` waits for the first count.
+- One run at a time for all roots, on the work executor. `head_moved`, `open` and `settle` ask for one; those that come
+  during a run are one more run after it. A run reads the head once for each root, by `Heads::read`; the holds it may let
+  go are those settled before that read. A root closed during its run has its count dropped at the end.
+- The mutex is never held over a read: the `SubtreeUsage` is the run's alone, and what it finds is copied out.
+- A run that throws books another after a wait that doubles, 100 ms to 10 s as `OpenSessions` has, with one WARN until one
+  succeeds. `stop` makes `pause` throw, answers once no run is under way, and fails those that wait for `used`.
+
 How (a) follows, so that it need not be worked out again:
 
 - The root directory itself is counted, with its attributes, or a client could set those without bound on it. So the whole

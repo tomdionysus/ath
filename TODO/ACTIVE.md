@@ -119,7 +119,8 @@ Next, in order:
              The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
            (5d) quota: DESIGNED (decision 100; the paper's "Quota"). 5d-1, the quota in the capability's record:
              BUILT. 5d-2a, `merged::SubtreeUsage`, the count by itself: BUILT, suite 948 of 948, `check` passes. NEXT:
-             5d-2b, its runner (when a hold is let go is in the paper); 5d-3, `Session`'s refusals and `statfs`. Nothing refuses for a quota
+             5d-2b, its runner, the port `client::Usage` and `merged::UsageCounts`
+             (designed in the paper, no code yet); 5d-3, `Session`'s refusals and `statfs`. Nothing refuses for a quota
              before 5d-3. The root is to tell the runner that the head has moved and to stop it before the space.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
