@@ -21,6 +21,7 @@ add_library(ath STATIC
   client/handles.cpp
   client/message.cpp
   client/remote_metadata.cpp
+  client/remote_pieces.cpp
   client/remote_session.cpp
   client/remote_volume.cpp
   client/requests.cpp

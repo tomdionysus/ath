@@ -14,6 +14,7 @@ add_executable(ath_tests
   client_handles_test.cpp
   client_message_test.cpp
   client_remote_metadata_test.cpp
+  client_remote_pieces_test.cpp
   client_remote_session_test.cpp
   client_remote_volume_test.cpp
   client_requests_test.cpp

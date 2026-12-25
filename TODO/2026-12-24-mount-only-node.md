@@ -269,8 +269,8 @@ The class is `RemoteSession`, as `client::Link` is the message that makes a hard
 
 - **The session's number.** `hold`, `release`, `end_session`, `append`, `stage` and `unstage` are given a `SessionId`. No
   message has one: the store node uses its own for the connection's session, so the ports drop it.
-- **`stage` sends nothing.** The node stages a piece as it answers its `Put`, so `stage` is answered from what
-  `RemotePieces` put. `unstage` sends `Unstage`, and the bytes kept are let go.
+- **`stage` sends nothing** and succeeds: the node stages a piece as it answers its `Put` (decision 93). `unstage` sends
+  `Unstage`, of the id the node the session is on gave it, and lets the bytes kept go once unstaged as often as put.
 - **`put` answers an object id**, and the `Put`'s answer is a whole `PieceRef`, the node's own hash with it. A name that is
   not the hash of the bytes sent is a failure.
 - **A `Write` or an `Append` answered `not_found`** was refused before the engine was asked: its piece is not staged there.

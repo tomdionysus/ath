@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: `RemotePieces` (mount-only step 4e, decision 93)
+
+`data::PieceStore` and `fs::StagePins` as a client has them (`ath/client/remote_pieces.h`). A put is believed only when the
+store node names the piece as its bytes hash, and a read only at the length asked for. The bytes are kept until unstaged as
+often as put, within a bound in bytes, the longest kept going first, so that `RemoteMetadata` can have a piece put to the
+next store node after a move; `unstage` then names it as that node does. Eleven tests: eight seen red over a stub, and
+three that only need forwarding passed over it. Then 11 of 11, and the suite once, 829 of 829, on neptune (private
+prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## 2026-12-25: `RemoteMetadata` (mount-only step 4e, decision 92)
 
 `meta::Metadata` as a client has it (`ath/client/remote_metadata.h`): each operation asked of the store node through

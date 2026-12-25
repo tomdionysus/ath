@@ -98,9 +98,8 @@ Next, in order:
            (4) `RemoteVolume`: done, 806 of 806 (`COMPLETED.md`). The tests of the other three derive from
            `test/fakes/client_nodes.h`, the two-store-node fixture.
            (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
-           Next: `RemotePieces`, with its header, a stub and its tests, red first (neptune, the private prefix); it serves
-           `RemoteMetadata::PutAgain`.
-           Then `RemoteLocks`, with the `fsync` tests (decision 86):
+           (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
+           Next: `RemoteLocks`, red first in the same way, with the `fsync` tests (decision 86):
            the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
@@ -961,3 +960,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     sent is owed: asked again when a store node next answers anything (2026-12-25, Ath's own, within step 4). No timer,
     so nothing outlives its owner and nothing is asked while no store node is there. The price: an idle client may keep a
     removed file's bytes until its next request.
+93. `RemotePieces::stage` succeeds without looking whether the piece's bytes are still kept (2026-12-25, Ath's own, within
+    step 4). The store node staged it as it answered the put, and refuses a change naming one it has not. Failing it for
+    bytes gone past the bound would stop a flush for ever when a piece is longer than the bound. The bound is given by the
+    root. A flush that failed after its put does not unstage, so its bytes stay counted until the bound drops them.
