@@ -156,10 +156,17 @@ class ClientRemoteSessionTest : public ::testing::Test {
     }
     return out;
   }
-  Answers send(Operation operation, std::optional<std::chrono::milliseconds> within = 5000ms, RemoteSession::Ticket* ticket = nullptr) {
+  // `overs` gets what each request answered in doubt came to.
+  using Overs = std::vector<std::optional<Response>>;
+  Answers send(Operation operation, std::optional<std::chrono::milliseconds> within = 5000ms, RemoteSession::Ticket* ticket = nullptr, Overs* overs = nullptr) {
     auto out = std::make_shared<std::vector<Answer>>();
     std::vector<Proof> proofs = proofs_of(operation);
-    const auto given = remote->ask(std::move(operation), std::move(proofs), within, io.get_executor(), [out](Answer got) { out->push_back(std::move(got)); });
+    const auto given = remote->ask(
+        std::move(operation), std::move(proofs), within, io.get_executor(), [out](Answer got) { out->push_back(std::move(got)); },
+        [overs, out](std::optional<Response> late) {
+          EXPECT_EQ(out->size(), 1u) << "over before it was answered";
+          if (overs != nullptr) overs->push_back(std::move(late));
+        });
     if (ticket != nullptr) *ticket = given;
     tasks.drain();
     return out;
@@ -424,6 +431,166 @@ TEST_F(ClientRemoteSessionTest, AnAppendAskedAgainOfTheSameNodeOrNeverMadeIsSent
   EXPECT_EQ(again.fault, Fault::none);
   EXPECT_EQ(again.error, Error::none);
   EXPECT_EQ(connection.sent_of<Append>().size(), 3u);
+}
+
+// A request that a store node was sent, and that the session answered itself, is in doubt until its late
+// answer, or until none can come.
+TEST_F(ClientRemoteSessionTest, AnAnswerInDoubtIsFollowedByTheLateOne) {
+  start();
+  metadata.hold_answers(true);
+  Overs overs;
+  const Answers made = send(make_of("x"), 100ms, nullptr, &overs);
+  tasks.pass(100ms);
+  EXPECT_EQ(only(made).response.fault, Fault::timed_out);
+  EXPECT_TRUE(only(made).in_doubt);
+  EXPECT_TRUE(overs.empty());
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  tasks.drain();
+  ASSERT_EQ(overs.size(), 1u);
+  ASSERT_TRUE(overs[0]);
+  EXPECT_EQ(overs[0]->fault, Fault::none);
+  EXPECT_TRUE(std::holds_alternative<meta::Attr>(overs[0]->result));
+}
+
+TEST_F(ClientRemoteSessionTest, OnlyWhatAStoreNodeWasSentIsInDoubt) {
+  start();
+  Overs overs;
+  EXPECT_FALSE(only(send(make_of("x"), 5s, nullptr, &overs)).in_doubt);
+  // The store node's own refusal leaves no doubt either.
+  const Answers refused = send(make_of("x"), 5s, nullptr, &overs);
+  EXPECT_EQ(only(refused).response.error, Error::exists);
+  EXPECT_FALSE(only(refused).in_doubt);
+  cut();
+  const Answers waiting = send(make_of("y"), 100ms, nullptr, &overs);
+  RemoteSession::Ticket ticket = 0;
+  const Answers taken_back = send(make_of("z"), 60s, &ticket, &overs);
+  remote->interrupt(ticket);
+  tasks.pass(100ms);
+  EXPECT_EQ(only(waiting).response.fault, Fault::timed_out);
+  EXPECT_FALSE(only(waiting).in_doubt);
+  EXPECT_EQ(only(taken_back).response.fault, Fault::cancelled);
+  EXPECT_FALSE(only(taken_back).in_doubt);
+  move();
+  EXPECT_TRUE(overs.empty());
+}
+
+TEST_F(ClientRemoteSessionTest, WhatIsNotSentToTheNextNodeIsOverAtTheMove) {
+  start();
+  connection.lose_answers = true;
+  Overs made_overs, locked_overs;
+  const Answers made = send(make_of("x"), 60s, nullptr, &made_overs);
+  const Answers locked = send(lock_of(1), 2s, nullptr, &locked_overs);
+  tasks.pass(2s);
+  EXPECT_EQ(only(locked).response.fault, Fault::timed_out);
+  EXPECT_TRUE(only(locked).in_doubt);
+  connection.lose_answers = false;
+  cut();
+  // The store node it was sent to may be back with the session, and answer yet.
+  EXPECT_TRUE(made->empty());
+  EXPECT_TRUE(locked_overs.empty());
+  move();
+  EXPECT_EQ(only(made).response.fault, Fault::timed_out);
+  EXPECT_TRUE(only(made).in_doubt);
+  ASSERT_EQ(made_overs.size(), 1u);
+  EXPECT_FALSE(made_overs[0]);
+  ASSERT_EQ(locked_overs.size(), 1u);
+  EXPECT_FALSE(locked_overs[0]);
+}
+
+TEST_F(ClientRemoteSessionTest, AWaitInterruptedWithNoStoreNodeIsInDoubtUntilOneIsFound) {
+  start();
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  Overs overs;
+  RemoteSession::Ticket ticket = 0;
+  const Answers waited = send(lock_of(2, Waits::for_ever), std::nullopt, &ticket, &overs);
+  ASSERT_TRUE(waited->empty());
+  cut();
+  remote->interrupt(ticket);
+  tasks.drain();
+  EXPECT_EQ(only(waited).response.fault, Fault::cancelled);
+  EXPECT_TRUE(only(waited).in_doubt);
+  EXPECT_TRUE(overs.empty());
+  // The node that has the session ends the wait. Which request it answered it does not say, so but for a
+  // lock granted the answer is not passed on.
+  connection.nodes[0].up = true;
+  tasks.pass(1s);
+  ASSERT_EQ(connection.server(), 0u);
+  ASSERT_EQ(overs.size(), 1u);
+  EXPECT_FALSE(overs[0]);
+}
+
+TEST_F(ClientRemoteSessionTest, ALockGrantedBeforeItsWaitWasGivenUpIsPassedOn) {
+  start();
+  connection.lose_answers = true;
+  Overs overs;
+  const Answers locked = send(lock_of(1), 2s, nullptr, &overs);
+  tasks.pass(2s);
+  ASSERT_EQ(only(locked).response.fault, Fault::timed_out);
+  connection.lose_answers = false;
+  connection.drop();
+  tasks.drain();
+  ASSERT_EQ(connection.server(), 0u);
+  ASSERT_EQ(overs.size(), 1u);
+  ASSERT_TRUE(overs[0]);
+  EXPECT_TRUE(std::holds_alternative<ProvenLease>(overs[0]->result));
+}
+
+TEST_F(ClientRemoteSessionTest, ARequestThatEndsInTheQueueAfterItWasSentBeforeIsInDoubtAndOver) {
+  start();
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  connection.loses_answer = [](const Request& request) {
+    return std::holds_alternative<TakeLock>(request.operation) || std::holds_alternative<TakeOver>(request.operation);
+  };
+  Overs overs;
+  const Answers again = send(lock_of(1), 5s, nullptr, &overs);
+  cut();
+  move();
+  ASSERT_EQ(connection.sent_of<TakeOver>().size(), 1u);
+  ASSERT_TRUE(again->empty());
+  tasks.pass(5s);
+  EXPECT_EQ(connection.sent_of<TakeLock>().size(), 2u);
+  EXPECT_EQ(only(again).response.fault, Fault::timed_out);
+  EXPECT_TRUE(only(again).in_doubt);
+  ASSERT_EQ(overs.size(), 1u);
+  EXPECT_FALSE(overs[0]);
+}
+
+TEST_F(ClientRemoteSessionTest, AReleaseInDoubtIsOverOnceTheNextNodeHasMadeIt) {
+  start();
+  ASSERT_EQ(ask(Hold{file}).error, Error::none);
+  connection.lose_requests = true;
+  Overs overs;
+  const Answers released = send(Release{file}, 2s, nullptr, &overs);
+  tasks.pass(2s);
+  EXPECT_TRUE(only(released).in_doubt);
+  connection.lose_requests = false;
+  cut();
+  EXPECT_TRUE(overs.empty());
+  move();
+  EXPECT_EQ(connection.sent_of<Release>().size(), 2u);
+  ASSERT_EQ(overs.size(), 1u);
+  ASSERT_TRUE(overs[0]);
+  EXPECT_EQ(overs[0]->error, Error::none);
+}
+
+TEST_F(ClientRemoteSessionTest, AtStopNothingIsLeftInDoubt) {
+  start();
+  connection.lose_answers = true;
+  Overs overs;
+  const Answers made = send(make_of("x"), 60s, nullptr, &overs);
+  const Answers timed_out = send(make_of("y"), 100ms, nullptr, &overs);
+  tasks.pass(100ms);
+  EXPECT_TRUE(only(timed_out).in_doubt);
+  bool stopped = false;
+  remote->stop(1s, io.get_executor(), [&](auto) { stopped = true; });
+  tasks.pass(1s);
+  ASSERT_TRUE(stopped);
+  EXPECT_EQ(only(made).response.fault, Fault::cancelled);
+  EXPECT_TRUE(only(made).in_doubt);
+  ASSERT_EQ(overs.size(), 2u);
+  EXPECT_FALSE(overs[0]);
+  EXPECT_FALSE(overs[1]);
 }
 
 TEST_F(ClientRemoteSessionTest, AChangeNeverSentIsOnlySent) {

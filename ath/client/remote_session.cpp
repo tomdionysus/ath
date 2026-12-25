@@ -117,9 +117,10 @@ void RemoteSession::start(Deadline deadline, Executor executor, Done<Response> d
   });
 }
 
-RemoteSession::Ticket RemoteSession::ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor,
-                                         Done<Answer> done) {
+RemoteSession::Ticket RemoteSession::ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor, Done<Answer> done,
+                                         Over over) {
   const auto call = std::make_shared<Call>();
+  call->over = std::move(over);
   const Ticket ticket = ++_tickets;
   call->ticket = ticket;
   call->request.operation = std::move(operation);
@@ -155,8 +156,9 @@ void RemoteSession::stop(Deadline deadline, Executor executor, Done<Outcome<Noth
     const bool has_node = _state == State::serving || _state == State::restoring;
     _state = State::stopping;
     if (_started) std::exchange(_started, nullptr)(fault_of(Fault::cancelled));
-    _waits.clear();
-    _others.clear();
+    for (auto* queue : {&_others, &_waits}) {
+      for (const CallPtr& call : std::exchange(*queue, {})) end_doubt(call, std::nullopt);
+    }
     const auto calls = _calls;
     for (const auto& [ticket, call] : calls) fail(call, Fault::cancelled);
     for (auto& each : _own) each.reset();
@@ -174,7 +176,7 @@ void RemoteSession::ended(Outcome<Nothing> got) {
   if (!_stopped) return;
   ++_connections;
   _state = State::stopped;
-  _under_way.clear();
+  for (const auto& [slot, call] : std::exchange(_under_way, {})) end_doubt(call, std::nullopt);
   std::exchange(_stopped, nullptr)(std::move(got));
 }
 
@@ -320,7 +322,9 @@ void RemoteSession::move_calls() {
       } else if (std::holds_alternative<Release>(call->request.operation)) {
         // Its hold goes along, and is still to be let go.
         others.push_back(call);
+        continue;
       }
+      end_doubt(call, std::nullopt);
       continue;
     }
     if (call->interrupted) {
@@ -514,6 +518,7 @@ void RemoteSession::pump() {
 }
 
 void RemoteSession::send(const CallPtr& call) {
+  call->sent = true;
   call->request.number = ++_number;
   if (_free.empty()) {
     call->request.slot = _next_slot++;
@@ -556,7 +561,14 @@ void RemoteSession::settle(const CallPtr& call, const Response& response) {
   if (succeeded(response)) record(*call, response);
   // One answered already was told that it may have been laid, and may be asked again.
   if (const auto* append = std::get_if<Append>(&call->request.operation); append != nullptr && !call->answered) decide(*append, response);
-  answer(call, response);
+  if (!call->answered) {
+    answer(call, response);
+  } else if (!call->voided || std::holds_alternative<ProvenLease>(response.result)) {
+    end_doubt(call, response);
+  } else {
+    // It may be the answer of the InterruptLock it was sent again as.
+    end_doubt(call, std::nullopt);
+  }
   pump();
 }
 
@@ -640,12 +652,24 @@ void RemoteSession::answer(const CallPtr& call, Response response) {
   if (call->answered) return;
   call->answered = true;
   _calls.erase(call->ticket);
-  Answer out{std::move(response), std::nullopt};
+  if (!call->in_doubt) call->over = nullptr;
+  Answer out{std::move(response), std::nullopt, call->in_doubt};
   if (const auto* write = std::get_if<Write>(&call->request.operation)) out.first_sent = write->first_sent;
   dannan::contract::answer_now<Answer>(call->executor, std::exchange(call->done, nullptr), std::move(out));
 }
 
-void RemoteSession::fail(const CallPtr& call, Fault fault) { answer(call, fault_of(fault)); }
+void RemoteSession::fail(const CallPtr& call, Fault fault) {
+  if (call->answered) return;
+  call->in_doubt = call->sent;
+  answer(call, fault_of(fault));
+  // Not under way: no answer to it can come.
+  if (call->request.number == 0) end_doubt(call, std::nullopt);
+}
+
+void RemoteSession::end_doubt(const CallPtr& call, std::optional<Response> late) {
+  if (!call->answered || !call->over) return;
+  dannan::contract::answer_now<std::optional<Response>>(call->executor, std::exchange(call->over, nullptr), std::move(late));
+}
 
 void RemoteSession::unqueue(const CallPtr& call) { std::erase(waits(*call) ? _waits : _others, call); }
 

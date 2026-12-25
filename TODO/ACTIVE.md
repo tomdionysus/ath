@@ -91,7 +91,9 @@ Next, in order:
            (1) `Filesystem` drops bytes refused with `io`: done, 780 of 780 (`COMPLETED.md`).
            (2) `RemoteSession` answers `io` to an append left undecided in an earlier session: done, 784 of 784
            (`COMPLETED.md`).
-           Next, in `ath/client/`: `in_doubt` in `RemoteSession`, headers and stubs of `RemoteVolume`, `RemoteMetadata`,
+           (3) `in_doubt` and "over" in `RemoteSession`: done, 792 of 792 (`COMPLETED.md`). The late answer of a request sent
+           again as an `InterruptLock` is passed on only when it is a lock granted, as it does not say which it answers.
+           Next, in `ath/client/`: headers and stubs of `RemoteVolume`, `RemoteMetadata`,
            `RemotePieces` and `RemoteLocks`, then their red run (neptune, the private
            prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`

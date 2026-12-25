@@ -89,7 +89,13 @@ class RemoteSession {
     // For a Write sent again to another store node: the clock the client had seen when it was first
     // sent, which a repeat of it is to carry.
     std::optional<HeadClock> first_sent;
+    // This session answered, timed_out or cancelled, a request that a store node may have carried out or
+    // may carry out yet.
+    bool in_doubt = false;
   };
+  // What became of a request answered in doubt, told once when nothing can come of it any more: its store
+  // node's late answer, or none when no answer to it can come.
+  using Over = Done<std::optional<Response>>;
 
   // `strand` runs one task at a time. `token` is drawn at random for this session.
   RemoteSession(Connection& connection, SessionToken token, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw,
@@ -104,8 +110,9 @@ class RemoteSession {
 
   // Asks `operation`, with the proofs of the inodes it names, and answers once: by `deadline`, or with
   // none, which only a lock waited for for ever has, whenever it is granted or interrupted. Requests
-  // asked while no store node serves the session wait for one.
-  Ticket ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor, Done<Answer> done);
+  // asked while no store node serves the session wait for one. After an answer in doubt, and only then,
+  // `over` is called, on the same executor.
+  Ticket ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor, Done<Answer> done, Over over = nullptr);
 
   // Ends the wait for ever of the lock asked under `ticket`, which is answered cancelled unless it was
   // granted first; or takes back any request not sent yet. Nothing for one that was answered.
@@ -136,6 +143,11 @@ class RemoteSession {
     std::optional<TimePoint> due;
     Executor executor;
     Done<Answer> done;
+    // Kept after an answer in doubt until it is told, and let go at any other.
+    Over over;
+    // Sent at least once, to this store node or an earlier one.
+    bool sent = false;
+    bool in_doubt = false;
     // Its caller has its answer, or never wanted one. Under way, it keeps its slot until the store node
     // answers it.
     bool answered = false;
@@ -240,7 +252,10 @@ class RemoteSession {
   // Forgets the append once its caller is told by `response` whether it was laid.
   void decide(const Append& append, const Response& response);
   void answer(const CallPtr& call, Response response);
+  // Answers with this session's own fault, in doubt if the request was ever sent.
   void fail(const CallPtr& call, Fault fault);
+  // Tells one that was answered in doubt what it came to.
+  void end_doubt(const CallPtr& call, std::optional<Response> late);
   void unqueue(const CallPtr& call);
   void end_wait(uint64_t number);
   void see(const HeadClock& clock);

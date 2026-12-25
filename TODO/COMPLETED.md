@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: answers in doubt (mount-only step 4e)
+
+`client::RemoteSession` says when it answered `timed_out` or `cancelled` for a request it had sent (`Answer::in_doubt`),
+and tells once, through the second function given to `ask`, what the request came to: the store node's late answer, or
+none once none can come. `RemoteLocks` needs it to give back a lock granted late, and `RemoteMetadata` a hold. Eight forced
+tests: seven seen red before the code; `OnlyWhatAStoreNodeWasSentIsInDoubt` is a guard and passed before it. The fixture 42
+of 42, then the suite once, 792 of 792, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## 2026-12-25: an append left undecided is not sent to another store node (mount-only step 4e, decision 91)
 
 `client::RemoteSession` keeps the last append of each file whose caller was not told what became of it, with the session
