@@ -10,6 +10,7 @@ add_executable(ath_tests
   adapters_agreed_prefix_claim_test.cpp
   adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
+  client_capabilities_test.cpp
   client_capability_test.cpp
   client_filesystem_test.cpp
   client_handles_test.cpp

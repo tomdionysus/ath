@@ -2,6 +2,14 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a client's capability checked (mount-only step 5b, second part, decision 97)
+
+`client::Capabilities` issues, revokes and admits over the port `CapabilityStore`, which `adapters::EngineCapabilities` keeps
+in the merged engine. Nothing calls it from a connection yet. Ten tests: eight seen red over a stub that trusted everything;
+the store's fault passed over the stub, which had nothing to get wrong there; the one over the real engine crashed on a
+mistake in the test, since mended, so it was never seen red for its own rule. Then 10 of 10, and the suite once, 875 of 875,
+on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` is run when 5b is whole.
+
 ## 2026-12-25: a capability issued, read and revoked by the engine (mount-only step 5b, first part)
 
 `issue_capability`, `revoke_capability` and `capability` on `Edit` and `Engine` (M.41). Nothing checks a capability for a

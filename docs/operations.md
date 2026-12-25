@@ -385,8 +385,9 @@ with these. "Its store node" is the one it is connected to.
   reach until its capability ends, even when it is moved out from under the capability's root.** To end that sooner,
   end the capability.
 - **M.34** The store node holds a client to its capability's users and groups. Within them it believes the client about
-  who is asking, and the client's kernel checks mode bits and ACLs (C.4). **A capability that allows any user is
-  therefore equal to root under its root directory**, and issuing one needs a setting of its own.
+  who is asking, and the client's kernel checks mode bits and ACLs (C.4). **A capability that allows any user, or
+  user 0, is therefore equal to root under its root directory**, and a store node issues one only where it is set to.
+  Every store node serves one that was issued, whatever its own setting.
 - **M.35** A client writes into a file only pieces it has put in this session, and reads a piece only as part of a file it
   may read. Knowing a piece's name gives no access to it.
 - **M.36** A change sent twice to one store node is made once. When the answer to a change is lost with its store node:
@@ -422,5 +423,8 @@ with these. "Its store node" is the one it is connected to.
   one id in anything else, the merge takes the same one on every node.
   - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
     of that generation. A capability is not changed once issued: other terms are another capability. Revoking is for good.
+  - **A client is admitted** only with the certificate the capability was issued to, while it is neither revoked nor
+    ended and its proof is right. The proof is over the volume's name too, so one volume's capability is no use on another.
+    A client refused is told only that it may not connect; the store node's log says why.
   - **A revocation holds on a store node once that node has the change.** A node cut off by a split does not have it
     until it is rejoined, so there only the capability's end bounds it.

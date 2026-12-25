@@ -108,15 +108,15 @@ Next, in order:
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
         Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
            (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861). Next: 5b.
-           (5b) IN PROGRESS, the first of three parts built, each red first:
+           (5b) IN PROGRESS, the first two of three parts built, each red first:
              - The engine, BUILT: `Edit` and `Engine` have `issue_capability(id, entry)`, `revoke_capability(id)` and
                `capability(id)`. Issuing sets `issued` to the change's stamp and `revoked` to false; `exists` for an id
                there, `invalid` by `capability_fault`, `stale` or `not_directory` for a root that is not that directory.
                Revoking gives `no_entry` for none, and changes nothing for one revoked already.
-             - The check, NEXT: `client/capabilities.h`, over a port of those three, the `Mac` and its key, the volume, the wall
+             - The check, BUILT: `client/capabilities.h`, over a port of those three, the `Mac` and its key, the volume, the wall
                clock, randomness for ids and `any_user`. It issues, revokes, and gives a session its `Capability` for an
                id and the connection's thumbprint, or one refusal whose reason only the log tells.
-             - The watch: the open sessions with their capabilities, read again when the head moves; it ends those that
+             - The watch, NEXT: the open sessions with their capabilities, read again when the head moves; it ends those that
                no longer stand. Nothing owns the open sessions today.
              Left open by it: who removes capabilities that have ended, which nothing else would collect.
            (5c) the connection over Dannan's listener and
@@ -998,3 +998,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     either side took. The client's certificate is self-signed and bound by thumbprint, with no client CA. A revocation
     does not reach a node cut off by a split, so every capability must end. Quota waits for its own design and is
     refused until then, never ignored.
+97. **User 0 is any user, and `clients.any_user` is of issuing alone (Ath, 2026-12-25).** A store node does not check
+    mode bits (M.34), so a capability that names user 0 is root under its directory just as one that allows any user is:
+    issuing either needs the setting. Every node that serves clients honours what was issued, whatever its own setting,
+    so that a client may move between nodes; ending one is what revoking is for.
