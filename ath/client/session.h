@@ -1,0 +1,171 @@
+//
+// Ath - The Distributed Filesystem
+//
+// Copyright (C) 2026 Tom Cully <mail@tomcully.com>
+// Licensed under the GNU GPLv3 - see <https://www.gnu.org/licenses/gpl-3.0.html>
+//
+
+#pragma once
+
+// One client's session on a store node (design 4.2, decision 84): it is given each request the client
+// sends, already read, and answers it from this node's engine, pieces and locks.
+//
+// The client is not trusted. Each request is refused unless the capability allows it, every inode it
+// names was given to it under that capability (stale otherwise, before the engine is asked), and every
+// directory it names still lies in the capability's subtree. A file is not looked for there: it may
+// have several names, and a client that reached it keeps it until the capability ends. A piece is laid
+// in a file only when this session put it here, and read only as the bytes a file has.
+//
+// Nothing is served until Begin has succeeded, once this node's head covers all the client had seen,
+// nor after the end. Two answers tell the client what to do next: not_found for a Write or an Append is
+// a piece not staged here, to be put again; conflict for a Get is a file that no longer has the piece
+// there, whose extents are to be asked for again.
+//
+// Thread safety: every member may be called from any thread; the state is the strand's alone. Each
+// request waits until its own deadline at most, and never longer than within_most, but a lock waited for
+// for ever, which waits until it is interrupted. Answers are sent on the strand. The owner destroys this only after end() has answered
+// and the strand's executor has stopped running.
+
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "ath/client/capability.h"
+#include "ath/client/handles.h"
+#include "ath/client/message.h"
+#include "ath/client/requests.h"
+#include "ath/data/ports.h"
+#include "ath/fs/ports.h"
+#include "ath/lock/locks.h"
+#include "ath/lock/ports.h"
+#include "ath/meta/ports.h"
+#include "dannan/contract/completion.h"
+#include "dannan/contract/time_source.h"
+
+namespace ath::client {
+
+// The longest a request may keep this node at it, whatever the client asks: the end waits for it. One
+// that takes longer is answered timed_out, and may be asked again.
+inline constexpr std::chrono::minutes within_most{5};
+// How long finding the directories of a lock waited for for ever may take.
+inline constexpr std::chrono::seconds confirm_within{30};
+
+class Session {
+ public:
+  using Deadline = dannan::contract::Deadline;
+  using Executor = dannan::contract::Executor;
+  using Done = dannan::contract::Done<dannan::contract::Outcome<>>;
+
+  // What a session is served from. Each outlives the session.
+  struct Services {
+    meta::Metadata& metadata;
+    data::PieceStore& pieces;
+    const data::Hash& hash;
+    fs::StagePins& pins;
+    // This session's own, whose owner stops them once the session has ended.
+    lock::Locks& locks;
+    // Keeps the lease of those locks (lock::RegisterLocks::keep).
+    std::function<void(Deadline, Executor, Done)> keep;
+    lock::Fence& fence;
+    // The clock of this node's head: all that is committed here. Waits on nothing.
+    std::function<HeadClock()> head;
+    const Handles& handles;
+    const dannan::contract::WallClock& wall;
+    const dannan::contract::TimeSource& time;
+  };
+
+  // `strand` runs one task at a time. `id` is this session's alone, in the engine and the pins.
+  Session(meta::SessionId id, Capability capability, Services services, Executor strand);
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  // Answers `request` by `send`, once, or by the `send` it was last sent again with. A request whose
+  // slot has gone on to a later one is not answered.
+  void ask(Request request, Requests::Send send);
+
+  // The client has gone, or is to: refuses what is asked from now on, ends the waits for ever, and once
+  // all that is under way has been answered lets go of the session's pieces and holds. A fault when
+  // some could not be; asked again, it goes on with those.
+  void end(Deadline deadline, Executor executor, Done done);
+
+ private:
+  struct Asked;
+  using AskedPtr = std::shared_ptr<Asked>;
+  using Then = std::function<void()>;
+  // Runs one operation; each kind is named, so that a new one does not compile until it is served.
+  struct Run;
+  // A piece the pins hold for the session, or may. They may take calls under way together in either
+  // order, so a piece is usable only once a stage has succeeded that no unstage was under way with, and
+  // is forgotten only once an unstage has that no stage was.
+  struct Staged {
+    data::PieceRef piece;
+    bool usable = false;
+    size_t staging = 0;
+    size_t unstaging = 0;
+    // How many of each were ever asked.
+    uint64_t stages = 0;
+    uint64_t unstages = 0;
+  };
+  // A lock waited for for ever: its ticket once the locks were asked, and whether it is to end.
+  struct Wait {
+    std::optional<lock::Locks::Ticket> ticket;
+    bool interrupted = false;
+  };
+
+  void start(const AskedPtr& asked);
+  // Runs `then` once each of `inodes` that is a directory is found to lie in the subtree.
+  void confirm(const AskedPtr& asked, std::vector<meta::InodeRef> inodes, Then then);
+  // `named` when the client named `at`, and not met on the way up from another.
+  void climb(const AskedPtr& asked, const meta::InodeRef& at, bool named, Then then);
+  bool is_root(const meta::InodeRef& ino) const;
+
+  // The time `asked` has left, or none when it has been answered here, being late or the session over.
+  std::optional<Deadline> left(const AskedPtr& asked);
+  void fail(const AskedPtr& asked, Fault fault);
+  void refuse(const AskedPtr& asked, meta::Error error);
+  void succeed(const AskedPtr& asked, Result result);
+  void answer(const AskedPtr& asked, Response response);
+
+  // Each answers `asked` with what a port answers.
+  template <typename T>
+  meta::Answer<T> relay(const AskedPtr& asked);
+  Done relay_done(const AskedPtr& asked);
+
+  void begin(const AskedPtr& asked, Deadline within);
+  void list(const AskedPtr& asked, const Readdir& readdir, Deadline within);
+  void read_piece(const AskedPtr& asked, const Get& get, Deadline within);
+  void put_piece(const AskedPtr& asked, Put& put, Deadline within);
+  void stage(const AskedPtr& asked, data::PieceRef piece, Deadline within);
+  void unstage(const data::Bytes& object, Deadline within, Done done);
+  bool staged(const data::PieceRef& piece) const;
+  void take_lock(const AskedPtr& asked, const TakeLock& take, Deadline within);
+  void interrupt(uint64_t request);
+
+  void finish(Deadline deadline, Done done);
+  void clear(dannan::contract::TimePoint due, Done done);
+  void settle_ends();
+
+  const meta::SessionId _id;
+  const Capability _capability;
+  const Services _services;
+  const Executor _strand;
+
+  Requests _requests;
+  bool _begun = false;
+  bool _ended = false;
+  // The requests under way, but for End's.
+  size_t _under_way = 0;
+  std::map<data::Bytes, Staged, data::BytesLess> _staged;
+  // By the request's number.
+  std::map<uint64_t, Wait> _waits;
+  // What ends the session once nothing is under way, one at a time.
+  std::deque<Then> _ends;
+  bool _clearing = false;
+};
+
+}  // namespace ath::client

@@ -250,12 +250,12 @@ class TasksFake {
 
 // One mount's real locks over the fakes above. `tag` tells its leases from another mount's.
 struct MountLocks {
-  MountLocks(LockCluster& in, TasksFake& tasks, const TimeFake& time, lock::Executor strand, uint8_t tag)
+  MountLocks(LockCluster& in, TasksFake& tasks, const TimeFake& time, lock::Executor strand, uint8_t tag, lock::Renewal renewal = lock::Renewal::by_timer)
       : cluster(in),
         mount(tag),
         registers(in),
         locks(
-            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{}, lock::Renewal::by_timer,
+            registers, fence, time, tasks.schedule(), [this] { return lease_id(++drawn); }, std::move(strand), lock::Timing{}, renewal,
             dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "lock")) {}
 
   lock::LeaseId lease_id(uint8_t number) const {

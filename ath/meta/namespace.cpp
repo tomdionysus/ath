@@ -193,7 +193,8 @@ Reply<DirPage> Namespace::readdir(Ino dir_ino, uint64_t after, size_t max) const
   DirPage page;
   if (after < dot_cookie) page.entries.push_back(DirEntry{".", attr_of(dir), dot_cookie});
   if (after < dotdot_cookie && page.entries.size() < max) {
-    page.entries.push_back(DirEntry{"..", attr_of(*find(dir.parent)), dotdot_cookie});
+    // A removed directory lies nowhere, and the one it was in may be gone: it is its own parent.
+    page.entries.push_back(DirEntry{"..", attr_of(dir.links == 0 ? dir : *find(dir.parent)), dotdot_cookie});
   }
   auto it = dir.by_cookie.upper_bound(std::max(after, dotdot_cookie));
   for (; it != dir.by_cookie.end() && page.entries.size() < max; ++it) {

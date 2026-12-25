@@ -2,6 +2,29 @@
 
 The record, newest first, with the gate counts.
 
+## The store node's service for a client's session (mount-only machine, step 3's last part, 2026-12-24)
+
+`client::Session` answers one client's requests over the ports of the engine, the pieces, the pins and the locks, its
+state on one strand. In order, for each request: its slot and number (`Requests`), the capability (`refusal`), the proof
+of each inode named (`Handles`, else `ESTALE`), and each directory's chain of parents up to the capability's root; only
+then is a port asked. The rules found on the way:
+
+- `..` of the client's root is that root, attributes and all, so no answer proves an inode above it.
+- `Write` and `Append` lay only a piece this session put. The pins may take a stage and an unstage under way together in
+  either order, so a piece is usable only after a stage no unstage overlapped, and forgotten only after an unstage no
+  stage overlapped.
+- A request is kept at for 5 minutes at most, whatever the client asks, since the session's end waits for all under way.
+  Only a lock waited for for ever has no bound, and the end interrupts it.
+- A lock lost with its lease is told at the client's next `Renew`; `LockStands` waits while the lease is in doubt.
+
+Found and mended: `meta::Namespace::readdir` followed the freed parent of a removed directory still held (a null
+dereference). Its `..` is now itself, as in the merged engine (`AboveAHeldRemovedDirectoryIsItself`).
+
+Red first on neptune: 29 tests of the session on a stub that refused everything, and the namespace's on the old code. The
+stub never answered `Begin`, so most of the 29 failed there and not at their own rule. On the real code 62 of the 63 named
+tests passed; the other expected `LockStands` to answer at once, which was the test's mistake, and it now renews first.
+With Dannan 0.15.0 and Dagda 31dd64440: 709 of 709, once; `check` clean.
+
 ## A repeated write leaves newer bytes (mount-only machine, step 3's fifth part, decision 88, 2026-12-24)
 
 `meta::Metadata::write` takes `first_sent`, the head clock its writer had seen when it first sent a write whose answer

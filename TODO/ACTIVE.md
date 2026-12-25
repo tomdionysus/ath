@@ -69,7 +69,7 @@ Next, in order:
         placement with transfer (Dannan 0.17.0).
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 2, accepted by the coordinator (decision 84), for
         after 0.1.0. Over fakes, red first: step 2, the protocol as values, is done (`ath/client/message.h`;
-        `COMPLETED.md`). Step 3, the store node's service, is in hand, in three parts:
+        `COMPLETED.md`). Step 3, the store node's service, is done:
         - Done: a client's lease is renewed only when it asks (`ath/lock/register_locks`; `COMPLETED.md`).
         - Done: the request numbers, `client::Requests` (decision 85), 644 of 644 (`TODO/COMPLETED.md`).
           Left for step 4: a client whose every slot waits for a lock could not send the unlock, so its side
@@ -77,50 +77,16 @@ Next, in order:
         - Done: the capability as a value and what a request alone shows it to break, `client::Capability` and
           `client::refusal`, 650 of 650 (`TODO/COMPLETED.md`). Left to the service: whether an inode lies in the
           subtree. Left to step 5: the client's certificate, the quota, issuing and revoking.
-        - Next, in this order: the session's service below, and step 1 with the `fsync` tests (decision 86), which may go at any time.
-          The proofs of decision 87 are done (`client::Handles`; `COMPLETED.md`). Left of it for the service: `ESTALE`
-          for a request not `proven`, before the engine is asked; a directory confirmed by its chain of parents at
-          each use; `..` of the client's root answered as that root, so that no answer proves an inode above it;
-          `Begin` answered with the root's `Attr`. For the composition root: the key from `derive_key` under a label
-          that names the volume, and a node with no cluster key serves no clients and says so at start.
-          The repeated write is done (decision 88; `COMPLETED.md`): `Metadata::write` takes `first_sent`. Left of it for
-          the service: pass `client::Write::first_sent` on, and give `Response.seen` from the store node's head clock,
-          which `meta::Metadata` does not give yet, so the service needs a function or port for it.
-        - The service's ports, chosen by reading: `Metadata`, `PieceStore`, `Hash`, `StagePins`, `lock::Locks`, a
-          function for `RegisterLocks::keep` (only that class has it), `lock::Fence::reach` for `Begin`'s clock, and a
-          function giving the head's clock for `Response.seen`. Its owner, not `End`, stops the locks.
-        - The service, in hand: designed 2026-12-24, no code yet, red first over the existing fakes (`MetadataFake`,
-          `PieceStoreFake`, `HashFake`, `StagePinsFake`, `FenceFake`, and a `RegisterLocks` made `when_asked`, which
-          `MountLocks` in `lock_fakes.h` needs a parameter for). `ath/client/session.{h,cpp}` and
-          `ath/test/client_session_test.cpp`. One `client::Session` per session, its state on one strand:
-          - `ask(Request, Requests::Send)` from any thread; `end(deadline, executor, done)` for its owner, which `End`
-            uses too. It takes its `SessionId`, `Capability`, the ports chosen above, `WallClock` and `TimeSource`.
-          - Order for each request: `Requests::admit`; refused (a fault) before `Begin` has succeeded or after the end;
-            `client::refusal`; `ESTALE` unless `Handles::proven`; the directories confirmed; then the port. `busy` is
-            refused, `past` is not answered. `Response.seen` is read after the answer is known.
-          - A directory is confirmed by `readdir(ino, after 1, max 1)`, whose one entry is `..`: `not_directory` means a
-            file, which passes; go up until the capability's root; reaching the volume's root (its own parent, with
-            links) is `ESTALE`. A removed directory still held is its own parent with `nlink` 0 in the merged engine,
-            and passes: it is empty and has no place. `meta::Namespace` keeps the old parent there and could follow one
-            that is gone: make it answer as the merged engine does, with its own test. No walk when the capability's
-            root is the volume's. Not confirmed, as they only give up or ask after what the session has: `Release`,
-            `Unlock`, `ForgetHolder`, `RecordFlush`, `ConfirmChange`, `LockStands`.
-          - `..` appears only in `Readdir` (an engine's `lookup` refuses it): in the client root's page that entry's
-            attributes are replaced by the root's own.
-          - `Put`: hash, `put`, `stage`, then answer the `PieceRef` and remember it. `Write` and `Append` need that
-            whole `PieceRef`, else `not_found`, which tells a client that moved to put the piece again.
-          - `Get`: `extents(file, at, 1)` must have an extent of that object holding all the bytes asked, at that place in
-            the piece; else `conflict`, and the client asks for the extents again.
-          - `TakeLock`: `no` is `try_lock`, `until_deadline` is `lock_by`, `for_ever` is `lock`, whose ticket is kept by
-            the request's number for `InterruptLock`, which may come before the ticket exists.
-          - The end: later requests are refused, waits for ever are interrupted, and once nothing is under way every
-            staged piece is let go and `end_session` asked. The locks are the owner's to stop.
-          - Left to the root: when a client that is gone has its session ended.
-          Tests: step 3's in the client paper, and one for each rule here.
+        - Done: the proofs of decision 87 (`client::Handles`), the repeated write (decision 88) and the session's service,
+          `client::Session`, 709 of 709 (`TODO/COMPLETED.md`). Step 3 is done.
+          Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node
+          with no cluster key serves no clients and says so at start; matching a `SessionToken` to its session; ending
+          the session of a client that has gone; stopping the session's locks after its end.
+        - Next: step 1, the client's rules in `docs/operations.md`, with the `fsync` tests (decision 86).
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
-        Then 4 (the client's ports). Step 1 and the `fsync` tests are released (decision 86).
+        Then 4 (the client's ports).
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources

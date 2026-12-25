@@ -21,6 +21,7 @@ add_library(ath STATIC
   client/handles.cpp
   client/message.cpp
   client/requests.cpp
+  client/session.cpp
   data/extent_map.cpp
   fs/filesystem.cpp
   fs/write_buffer.cpp

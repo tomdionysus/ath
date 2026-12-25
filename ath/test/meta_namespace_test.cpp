@@ -264,6 +264,19 @@ TEST_F(NamespaceTest, AHeldRemovedDirectoryTakesNoNewNames) {  // K.9, K.10
   EXPECT_FALSE(space.has(d));
 }
 
+// As the merged engine has it: it lies nowhere, and the directory it was in may be gone.
+TEST_F(NamespaceTest, AboveAHeldRemovedDirectoryIsItself) {  // K.9
+  const Ino above = make(root_ino, "above", dir());
+  const Ino d = make(above, "d", dir());
+  ASSERT_TRUE(space.hold(d, 1).ok());
+  ASSERT_TRUE(space.rmdir(above, "d", alice).ok());
+  const auto page = space.readdir(d, 1, 1);
+  ASSERT_TRUE(page.ok());
+  ASSERT_EQ(page.value.entries.size(), 1u);
+  EXPECT_EQ(page.value.entries[0].attr.ino, d);
+  EXPECT_EQ(page.value.entries[0].attr.nlink, 0u);
+}
+
 TEST_F(NamespaceTest, RenameOfTwoNamesOfOneInodeChangesNothing) {  // R.2
   const Ino f = make(root_ino, "f", file());
   ASSERT_TRUE(space.link(f, root_ino, "g", alice).ok());
