@@ -10,10 +10,10 @@ touches scheduling, admission, priority, retry or recovery says which law it ser
 
 ## The principle behind the laws
 
-Ath is built for the people and programs that keep their files in it. Whoever is reading or writing a file is never
-kept waiting on Ath's own housekeeping: flushing, compaction, repair, collection and rebalancing give way to them. A
-file whose write was acknowledged is never lost to a node going down, and what Ath says about a file (its size, its
-contents, whether it is safe) is true.
+Ath is built for the people and programs that keep their files in it. The work of whoever is reading or writing a file
+comes before Ath's own housekeeping (flushing, compaction, repair, collection and rebalancing), which is nonetheless
+never left undone, and one client is never kept waiting on another. A file whose write was acknowledged is never lost
+to a node going down, and what Ath says about a file (its size, its contents, whether it is safe) is true.
 
 It is built to an elite standard of engineering practice. It recovers by itself from a node lost, a client cut off
 or a split healed, without an operator's hand. It proves what it claims: every operation against its table of
@@ -69,7 +69,11 @@ format is versioned from 1; a mismatch is refused.
 - **A loader** is durable work that must finish but need not finish first: publishing written data, replication to
   the full replication set, flushing write-back, repair after a node loss.
 - **Speculative** work is everything nobody is waiting for: read-ahead, compaction of directory shards and extent
-  maps, collection of unreferenced pieces, rebalancing, scrubbing. It may not be starved without bound.
+  maps, collection of unreferenced pieces and of registers no one holds, the walk of the lock registers a node keeps,
+  counting usage against quotas, rebalancing, scrubbing. Read-ahead may be dropped. The rest is background work, and
+  it must happen: none of it is switched off or starved because the node is busy (law 2). A piece nothing names, a
+  lock register whose owner is gone, a count behind the head, a shard not compacted and a copy not scrubbed are all
+  owed progress (law 4).
 
 Work has exactly one class, read from Dannan's work classes; no part of Ath keeps its own notion of which work is
 which. A request's class is the class of answering it; the work it starts has its own.
@@ -80,13 +84,17 @@ which. A request's class is the class of answering it; the work it starts has it
    cancellation and shutdown never queue behind or run inline with file data or bulk transfer. Control has
    independently reserved admission and execution capacity which lower classes never occupy.
 2. **Thou Shalt Not Make The Client Wait. And no client may be allowed to make another client wait.** A request
-   from a client has overwhelming priority. No replication, repair or compaction throughput is acceptable if it puts
-   delay, stalls or latency spikes on a client's request. One client may not consume a shared resource (a store
-   node's queue, a directory, a delegation, the network) to the point where another cannot start.
+   from a client has priority over everything but control, to a point. Maintenance and background work must happen: a
+   share of the node's CPU, bandwidth, memory and time is always reserved for it, an idle node gives it all of them,
+   and its share rises as its backlog grows, up to a bound, whatever the clients are doing. The loader has a reserved
+   share of its own. Within what is left the client comes first, and loader and background work may cost a client no
+   more than their shares. The shares are options with documented defaults, not part of the law; none of them may be
+   zero. The second clause is not a footnote: one client may not consume a shared resource (a store node's queue, a
+   directory, a delegation, the network) to the point where another cannot start.
 3. **Thou Shalt Not Make The Loader Wait, Unless It Would Make A Client Wait.** In the absence of client contention,
    replication and repair use every disk, core and link available. They may be paced for hard capacity, memory,
    fairness or a genuine downstream limit, never by an artificial quiet period. They yield to clients rather than
-   negotiating with them.
+   negotiating with them, down to their reserved share and no further.
 4. **Thou Shalt Not Shoot Thyself In The Foot.** No operation may leave a node, a filesystem or the cluster in a
    state it cannot recover from on its own: needing physical access, manual state surgery, losing an acknowledged
    write or committed metadata, being unable to stop or restart cleanly, a mount hung for good, or degrading without
@@ -103,7 +111,10 @@ control > foreground >> loader > speculative
 
 Capacity is work-conserving where safe, but a lower class may have only a bounded amount of non-pre-emptible work
 outstanding when a higher class arrives: a replication write to a disk is bounded in length so a client's read
-behind it waits no longer than that bound.
+behind it waits no longer than that bound. The loader's share and the background share must each prove continued
+progress under sustained foreground work, for every kind of work in the class: replication, repair, compaction,
+collection, the walk of the lock registers, usage counts, rebalancing and scrubbing alike. A gate that waits for the
+node to be quiet breaks this.
 
 ## Self-healing disciplines
 
@@ -131,7 +142,7 @@ behind it waits no longer than that bound.
 4. A client is never trusted. Every limit is enforced on a store node.
 5. Nothing a holder has outlives its session, and no one waits on a dead holder longer than its session's time.
 6. A piece named by committed metadata is never collected.
-7. No request waits without a deadline, and background work never makes a request wait.
+7. No request waits without a deadline, and loader and background work cost a request no more than their shares.
 8. Ath names no cryptographic algorithm but one: a piece is named by the plain SHA-256 of its bytes, computed
    through Dannan's crypto port, so Macha's data and its ids carry over unchanged.
 
@@ -151,8 +162,10 @@ poor benchmark.
 ## Review gates
 
 - Can control, cancellation, session renewal or shutdown queue behind file data or transfer? (Law 1.)
-- Can a client's request wait for replication, repair, compaction or another client? (Law 2.)
-- Is replication or repair held back by anything other than clients or a hard limit? (Law 3.)
+- Can loader or background work cost a client's request more than its share, or one client make another wait? (Law 2.)
+- Can any loader or background work be switched off, given a zero share or starved because the node is busy?
+  Does an idle node give background work everything, and does its share rise with its backlog? (Laws 2 and 4.)
+- Is replication or repair held back by anything other than clients, down to its share, or a hard limit? (Law 3.)
 - If this goes wrong where nobody can reach it, does it come back on its own? Can an acknowledged write be lost? Can
   a mount hang for good? (Law 4.)
 - Is any retry, queue, buffer, cache or reservation unbounded, or bounded below one unit of its own work?

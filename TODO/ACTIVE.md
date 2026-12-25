@@ -27,12 +27,12 @@ forced test, seen red before its code and green after; the gate is `check` and `
 POSIX ACLs are enforced (decision 102), on `feature/dagda-0.9`: suite 1047 of 1047 and `check` (`TODO/COMPLETED.md`).
 The stored atime (T.5, decision 103) is done, `TODO/COMPLETED.md`.
 
-Next there, waiting on nobody: relatime as a mount option, off by default: an operation of `meta::Metadata` that the engine decides (T.6's
-rule; no change when it does not hold), asked for by `fs::Filesystem` after a read, a listing or a readlink is answered,
-at most one at a time for an inode, never for an `O_NOATIME` open, its failure harmless; it moves neither the ctime nor
-`attr_stamp`. It is in the client protocol too. The merge's later-atime rule gets its forced test there, since only a
-read changes an atime without a stamp. Then rmdir of a mount point (K.10's EBUSY, the mount's). Each:
-`docs/operations.md` first, then the tests, red before the code.
+Next there, waiting on nobody: relatime as a mount option, off by default. It is a new operation of `meta::Metadata`
+that the engine decides (T.6's rule; no change when it does not hold). `fs::Filesystem` asks for it after a read, a
+listing or a readlink is answered: at most one at a time for an inode, never for an `O_NOATIME` open, its failure
+harmless. It moves neither the ctime nor `attr_stamp`, and is in the client protocol too. The merge's later-atime rule
+gets its forced test there, since only a read changes an atime without a stamp. Then rmdir of a mount point (K.10's
+EBUSY, the mount's). Each: `docs/operations.md` first, then the tests, red before the code.
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -97,6 +97,10 @@ Next, in order:
         `lock_locks`, `merged_convergence`, `merged_engine`, `merged_nodes`, `merged_usage_counts`, `node_space`,
         `client_capabilities`, `client_open_sessions`, `client_session`. No override of `Time` was found. At the repin,
         read each holder for a booking that can outlive it, and cancel it at stop: not yet looked at.
+     Law 2's shares (decision 104): Ath's own background work (`lock::Collector`, `lock::Walk`, `merged::UsageCounts`)
+        and its loader work (write-back) have no reserved share, no share that rises with the backlog and no option for
+        either. To do: check each for a wait on a quiet node, then design the shares with Dannan's work classes, as
+        documented options that refuse zero. `idle_for` in 3c-2 may only speed work up, never be what lets it run.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
         Steps 1 to 4 are done (`TODO/COMPLETED.md`; decisions 90 to 95).
            Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
@@ -1031,3 +1035,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     a file nobody set a time on shows atime equal to mtime. A merge takes atime with the attributes (M.24), and the later
     where the attributes are the same change, so it never makes a conflict. The form stays version 1: no release and no
     installed node has written a volume.
+104. **Law 2 is reworded: background work must happen, with a reserved share (Tom, "Carry it as written", relayed by
+    LDC, 2026-12-25; the text is Dagda's eed9af232).** `docs/principles-and-laws.md` has it with Ath's own work named,
+    and invariant 7 follows it. The code does not meet it yet: see "Law 2's shares" in the ordered work.
