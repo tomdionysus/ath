@@ -93,6 +93,8 @@ Next, in order:
            (`COMPLETED.md`).
            (3) `in_doubt` and "over" in `RemoteSession`: done, 792 of 792 (`COMPLETED.md`). The late answer of a request sent
            again as an `InterruptLock` is passed on only when it is a lock granted, as it does not say which it answers.
+           The ports, `Session`, `RemoteSession` and `RegisterLocks` were read for the four classes; what that settled is in the
+           client paper, "For writing the four classes". No file of theirs exists yet, and no cores are claimed.
            Next, in `ath/client/`: headers and stubs of `RemoteVolume`, `RemoteMetadata`,
            `RemotePieces` and `RemoteLocks`, then their red run (neptune, the private
            prefix), with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
