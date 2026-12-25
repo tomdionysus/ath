@@ -24,6 +24,7 @@ void same(const data::Bytes& again, std::span<const uint8_t> input) {
 
 void read_and_check(std::span<const uint8_t> input) {
   if (const auto place = lock::place_named(input)) same(lock::table_name(*place), input);
+  if (const auto lease = lock::lease_named(input)) same(lock::lease_name(*lease), input);
   if (const auto count = lock::decode_lease(input)) same(lock::encode_lease(*count), input);
   if (const auto floor = lock::decode_floor(input)) same(lock::encode_floor(*floor), input);
 }

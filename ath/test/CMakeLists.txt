@@ -36,6 +36,7 @@ add_executable(ath_tests
   ioc_check_test.cpp
   lock_collector_test.cpp
   lock_locks_test.cpp
+  lock_walk_test.cpp
   lock_table_test.cpp
   merged_convergence_test.cpp
   merged_edit_test.cpp

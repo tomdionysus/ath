@@ -32,6 +32,8 @@ data::Bytes table_name(const Place& place);
 data::Bytes lease_name(const LeaseId& lease);
 // The place whose table `name` names; none for a lease's name, or for anything table_name did not make.
 std::optional<Place> place_named(std::span<const uint8_t> name);
+// The same of lease_name.
+std::optional<LeaseId> lease_named(std::span<const uint8_t> name);
 
 data::Bytes encode_lease(uint64_t count);
 std::optional<uint64_t> decode_lease(std::span<const uint8_t> bytes);

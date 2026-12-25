@@ -42,6 +42,7 @@ add_library(ath STATIC
   lock/collector.cpp
   lock/register_form.cpp
   lock/register_locks.cpp
+  lock/walk.cpp
   lock/table.cpp
   merged/claim_form.cpp
   merged/edit.cpp

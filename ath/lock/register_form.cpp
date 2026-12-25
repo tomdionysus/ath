@@ -64,6 +64,13 @@ std::optional<Place> place_named(std::span<const uint8_t> name) {
   }
 }
 
+std::optional<LeaseId> lease_named(std::span<const uint8_t> name) {
+  LeaseId lease{};
+  if (name.size() != 1 + lease.size() || name[0] != lease_tag) return std::nullopt;
+  std::copy(name.begin() + 1, name.end(), lease.begin());
+  return lease;
+}
+
 data::Bytes encode_lease(uint64_t count) {
   Writer out;
   out.u8(lease_version);

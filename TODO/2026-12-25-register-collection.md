@@ -69,6 +69,8 @@ owners) is found by one walk of the node's own acceptor store at start and after
 `DurableStore::page` a slot's names that hold a value, in bounded pages. It does not give names that hold only a tombstone;
 `load` with `every` does, a whole slot at once.
 A dead mount's owner is dropped as a waiter drops it: its lease timed on this node's clock, then ended.
+The walk does this a page at a time, and times a lease once however many tables name it; a lease register kept with no locks
+is timed and ended the same way. Each page's places are handed to the collector, whose answer the next page waits for.
 Two nodes collecting one name do no harm, since each step is conditional; so no node has the task for itself.
 
 ## Forced tests, to be seen red first

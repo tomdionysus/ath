@@ -231,6 +231,60 @@ TEST_F(CollectorTest, AStopAnswersOnceNoCallIsUnderWayAndNothingFollows) {
   EXPECT_EQ(cluster.tables(), 1U);
 }
 
+TEST_F(CollectorTest, PlacesHandedInAreLookedAtNowAndAnsweredOnceSettled) {
+  const Table held = taken(given_up(1, 5));
+  cluster.put(place_of(1), given_up(1, 5));
+  cluster.put(place_of(2), held);
+  std::optional<Fault> answer;
+  size_t left = 0;
+  collector.collect({place_of(1), place_of(2)}, io.get_executor(), [&](Outcome<> outcome) {
+    answer = outcome.fault;
+    left = cluster.tables();
+  });
+  tasks.drain();
+  EXPECT_EQ(answer, Fault::none);
+  EXPECT_EQ(left, 1U);
+  EXPECT_EQ(cluster.table(place_of(2)), held);
+}
+
+TEST_F(CollectorTest, PlacesHandedInDuringABatchFollowIt) {
+  cluster.put(place_of(1), given_up(1, 5));
+  cluster.put(place_of(2), given_up(1, 6));
+  ASSERT_NO_FATAL_FAILURE(run_to_the_raise());
+  std::optional<Fault> answer;
+  collector.collect({place_of(2)}, io.get_executor(), [&](Outcome<> outcome) { answer = outcome.fault; });
+  tasks.drain();
+  EXPECT_EQ(answer, Fault::none);
+  EXPECT_EQ(cluster.tables(), 0U);
+  EXPECT_EQ(registers.floor_raises, 2);
+}
+
+TEST_F(CollectorTest, PlacesHandedInAndNotSettledAreTheCallersToAskForAgain) {
+  cluster.put(place_of(1), given_up(1, 5));
+  registers.no_floor = true;
+  std::optional<Fault> answer;
+  collector.collect({place_of(1)}, io.get_executor(), [&](Outcome<> outcome) { answer = outcome.fault; });
+  tasks.drain();
+  EXPECT_EQ(answer, Fault::unavailable);
+  tasks.pass(10 * looked_at);
+  EXPECT_EQ(registers.reads, 1);
+}
+
+TEST_F(CollectorTest, AStopAnswersPlacesHandedInAndNotBegun) {
+  cluster.put(place_of(1), given_up(1, 5));
+  cluster.put(place_of(2), given_up(1, 6));
+  ASSERT_NO_FATAL_FAILURE(run_to_the_raise());
+  std::optional<Fault> before;
+  std::optional<Fault> after;
+  collector.collect({place_of(2)}, io.get_executor(), [&](Outcome<> outcome) { before = outcome.fault; });
+  collector.stop(io.get_executor(), [](Outcome<>) {});
+  collector.collect({place_of(2)}, io.get_executor(), [&](Outcome<> outcome) { after = outcome.fault; });
+  tasks.drain();
+  EXPECT_EQ(before, Fault::cancelled);
+  EXPECT_EQ(after, Fault::cancelled);
+  EXPECT_EQ(cluster.table(place_of(2)), given_up(1, 6));
+}
+
 TEST_F(CollectorTest, TheNextHolderOfACollectedPlaceWaitsForWhatTheLastOneWrote) {
   test::MountLocks first(cluster, tasks, time, io.get_executor(), 1);
   test::MountLocks second(cluster, tasks, time, io.get_executor(), 2);

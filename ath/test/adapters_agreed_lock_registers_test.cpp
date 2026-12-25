@@ -378,5 +378,18 @@ TEST(LockRegisterNames, EachPlaceReadsBackFromItsOwnNameAndNothingElseDoes) {
   EXPECT_FALSE(lock::place_named(empty));
 }
 
+TEST(LockRegisterNames, ALeaseReadsBackFromItsOwnNameAndNothingElseDoes) {
+  EXPECT_EQ(lock::lease_named(lock::lease_name(lease)), lease);
+  data::Bytes longer = lock::lease_name(lease);
+  longer.push_back(0);
+  EXPECT_FALSE(lock::lease_named(longer));
+  data::Bytes shorter = lock::lease_name(lease);
+  shorter.pop_back();
+  EXPECT_FALSE(lock::lease_named(shorter));
+  EXPECT_FALSE(lock::lease_named({}));
+  EXPECT_FALSE(lock::lease_named(lock::floor_name()));
+  EXPECT_FALSE(lock::lease_named(lock::table_name(file)));
+}
+
 }  // namespace
 }  // namespace ath::adapters

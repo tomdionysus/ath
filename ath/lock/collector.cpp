@@ -52,6 +52,18 @@ void Collector::released(Place place) {
   });
 }
 
+void Collector::collect(std::vector<Place> places, Executor executor, Done<Outcome<>> done) {
+  const auto batch = std::make_shared<Batch>();
+  batch->places = std::move(places);
+  batch->answer = [executor = std::move(executor), done = std::move(done)](Outcome<> outcome) { answer_now<Outcome<>>(executor, done, std::move(outcome)); };
+  on_strand([this, batch] {
+    if (_stopped) return batch->answer(Outcome<>::failure(Fault::cancelled, "the collector has stopped"));
+    if (batch->places.empty()) return batch->answer(Outcome<>::success());
+    _asked.push_back(batch);
+    if (!_busy) next_batch();
+  });
+}
+
 void Collector::stop(Executor executor, Done<Outcome<>> done) {
   on_strand([this, executor = std::move(executor), done = std::move(done)]() mutable {
     if (_stopped) return answer_now<Outcome<>>(executor, std::move(done), Outcome<>::failure(Fault::cancelled, "the collector has stopped"));
@@ -59,6 +71,7 @@ void Collector::stop(Executor executor, Done<Outcome<>> done) {
     _young.clear();
     _old.clear();
     _due.clear();
+    for (const BatchPtr& batch : std::exchange(_asked, {})) batch->answer(Outcome<>::failure(Fault::cancelled, "the collector has stopped"));
     _on_stopped = [executor = std::move(executor), done = std::move(done)] { answer_now<Outcome<>>(executor, done, Outcome<>::success()); };
     check_stopped();
   });
@@ -103,6 +116,11 @@ void Collector::hurry() {
 
 void Collector::next_batch() {
   _busy = true;
+  if (!_asked.empty()) {
+    const BatchPtr asked = _asked.front();
+    _asked.pop_front();
+    return look(asked);
+  }
   const auto batch = std::make_shared<Batch>();
   while (!_due.empty() && batch->places.size() < _settings.batch) batch->places.push_back(std::move(_due.extract(_due.begin()).value()));
   look(batch);
@@ -158,20 +176,25 @@ void Collector::put_back(const BatchPtr& batch, const Place& place, Fault fault)
   // What does not read back now will not later: only a newer version can remove it.
   if (fault == Fault::invalid) return;
   batch->unanswered = true;
-  if (!_stopped) remember(place);
+  if (!_stopped && !batch->answer) remember(place);
 }
 
 void Collector::finish(const BatchPtr& batch) {
-  if (batch->unanswered) {
+  if (batch->answer) {
+    if (_stopped) {
+      batch->answer(Outcome<>::failure(Fault::cancelled, "the collector has stopped"));
+    } else {
+      batch->answer(batch->unanswered ? Outcome<>::failure(Fault::unavailable, "no majority answered for a lock table") : Outcome<>::success());
+    }
+  } else if (batch->unanswered) {
     if (_wait == _settings.quiet) _log.warn("lock tables nobody holds a lock in cannot be removed, and will be tried again: no majority answered");
     _wait = std::min(_wait * 2, _settings.longest);
     _young.merge(_due);
     _due.clear();
-  } else if (!_due.empty()) {
-    return next_batch();
-  } else {
+  } else if (_due.empty()) {
     _wait = _settings.quiet;
   }
+  if (!_asked.empty() || !_due.empty()) return next_batch();
   _busy = false;
   check_stopped();
   hurry();

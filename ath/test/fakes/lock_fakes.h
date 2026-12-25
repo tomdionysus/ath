@@ -25,11 +25,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "ath/lock/ports.h"
+#include "ath/lock/register_form.h"
 #include "ath/lock/register_locks.h"
 #include "ath/test/fakes/fs_fakes.h"
 #include "dannan/contract/time_source.h"
@@ -80,6 +82,14 @@ class LockCluster {
     }
   }
   size_t leases() const { return _leases.size(); }
+  // Every register that holds something, by name.
+  std::set<data::Bytes> names() const {
+    std::set<data::Bytes> names;
+    for (const auto& [place, table] : _tables) names.insert(lock::table_name(place));
+    for (const auto& [lease, count] : _leases) names.insert(lock::lease_name(lease));
+    if (!_floor.empty()) names.insert(lock::floor_name());
+    return names;
+  }
 
   uint64_t watch(lock::Executor executor, std::function<void(const lock::Place&)> changed) {
     _watchers.emplace(++_token, Watcher{std::move(executor), std::move(changed)});
@@ -182,6 +192,43 @@ class RegistersFake final : public lock::Registers {
   }
 
   LockCluster& _cluster;
+};
+
+// The store of a node that keeps every register of the cluster.
+class KeptNamesFake final : public lock::KeptNames {
+ public:
+  // `cluster` outlives this.
+  explicit KeptNamesFake(const LockCluster& cluster) : _cluster(cluster) {}
+
+  void page(data::Bytes after, size_t most, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<Page>> done) override {
+    ++pages;
+    using Answer = lock::Outcome<Page>;
+    if (failed) {
+      return dannan::contract::answer_now<Answer>(executor, std::move(done), Answer::failure(dannan::contract::Fault::failed, "the store could not be read"));
+    }
+    Page page;
+    size_t given = 0;
+    data::Bytes last;
+    for (const data::Bytes& name : _cluster.names()) {
+      if (!after.empty() && name <= after) continue;
+      if (given == most) {
+        page.next = last;
+        break;
+      }
+      if (const auto place = lock::place_named(name)) page.places.push_back(*place);
+      if (const auto lease = lock::lease_named(name)) page.leases.push_back(*lease);
+      last = name;
+      ++given;
+    }
+    dannan::contract::answer_now<Answer>(executor, std::move(done), Answer::success(std::move(page)));
+  }
+
+  // While set, the store answers nothing.
+  bool failed = false;
+  int pages = 0;
+
+ private:
+  const LockCluster& _cluster;
 };
 
 class FenceFake final : public lock::Fence {

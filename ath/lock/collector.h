@@ -18,8 +18,8 @@
 // taken meanwhile stays.
 //
 // What a majority did not answer is tried again, after a wait that doubles. The places remembered are
-// bounded, and one past the bound is not remembered: its table is left, which costs a register and
-// nothing else.
+// bounded, and one past the bound is not remembered: its table is left for a Walk (lock/walk.h) to find,
+// which hands its places in and waits for the answer.
 //
 // Thread safety: every member may be called from any thread. All state lives on the strand given; no lock
 // is held. Answers are posted to the caller's executor. The owner destroys a Collector only after stop()
@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <set>
@@ -62,6 +63,10 @@ class Collector {
 
   // Nothing is held at `place` any more by whoever says so; others may hold locks there.
   void released(Place place);
+  // Looks at `places` now, together, and removes their tables as above. Answers once each has been removed
+  // or found to stay; a fault when a majority did not answer for one of them, and then they are the
+  // caller's to ask for again. Not bounded here: the caller waits for the answer before it asks again.
+  void collect(std::vector<Place> places, Executor executor, Done<Outcome<>> done);
   // Answers once no call is under way. The places still remembered keep their tables.
   void stop(Executor executor, Done<Outcome<>> done);
 
@@ -73,6 +78,8 @@ class Collector {
     // Answers still to come of the step under way.
     size_t open = 0;
     bool unanswered = false;
+    // Set for places handed in: what is not settled is told here, and not remembered.
+    std::function<void(Outcome<> outcome)> answer;
   };
   using BatchPtr = std::shared_ptr<Batch>;
 
@@ -107,6 +114,8 @@ class Collector {
   std::set<Place> _young;
   std::set<Place> _old;
   std::set<Place> _due;
+  // Handed in, and not yet begun.
+  std::deque<BatchPtr> _asked;
   std::chrono::milliseconds _wait;
   bool _armed = false;
   bool _busy = false;

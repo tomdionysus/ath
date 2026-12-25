@@ -17,16 +17,9 @@ In progress: 4b (item 4 below), on `feature/athd-node` (local, not pushed until 
 8 (a) to (e) done (decisions 50 to 52), the merge paths forced and M.3 mended (decisions 54, 55), the unit after time
 sync (56), pins at Dannan 0.14.2 and Dagda 0.8.5 (57a): `release` 322 of 322 (`TODO/COMPLETED.md`).
 
-Next, blocked on nobody: the capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`),
-in the order under "Capability work" below, each red first and `docs/operations.md` changed first. Done: the
-truncate cap, the libath read loop, M.5, the limits in the volume record (M.26), and M.18's 24-bit prefixes with a
-further prefix claimed when one fills (decision 64), xattrs as entries (decision 65), hard links (decision 66), the
-range merge and the append merge (`TODO/COMPLETED.md`). Dagda's H9 (an empty delta commits
-the whole record) is stated on `Mutation::delta()` and pinned by `HeadsCommit.AnEmptySuppliedDeltaCommitsTheWholeRecord`,
-Dagda develop commit 13627cb9, not yet tagged (Dagda 0.8.6 is tagged but lacks it); the pin moves only to a tag that
-carries it.
-
-The range merge and the append merge are done (decisions 63, 68 to 72): `release` 438 of 438 (`TODO/COMPLETED.md`).
+The capability work for 0.1.0 (decisions 60 to 63, `TODO/2026-12-13-posix-audit.md`) is done up to the locks below
+(`TODO/COMPLETED.md`). `feature/dagda-0.9` (local, not pushed) carries what needs Dagda 0.9.0, built and tested in the
+private prefix on neptune; `release` cannot run there, nor the branch be merged, until Dagda tags 0.9.0.
 
 Tests (Tom, 2026-12-24): no code mutants, and no brute-force development or testing of any kind. A rule is proved by a
 forced test, seen red before its code and green after; the gate is `check` and `release`, the suite once.
@@ -59,7 +52,12 @@ Next, in order:
      2026-12-25, 994 of 994). b1, raising the floor and an empty table
      leaving no register, is DONE too (996 of 996). b2, `lock::Collector`, is DONE (1009 of
      1009); the root is to make one, give its `released` to each `RegisterLocks`, and stop it after them. NEXT:
-     b3. The walk of the node's own acceptor store at start and after a member is retired.
+     b3. The walk of the node's own acceptor store at start and after a member is retired. In two pieces.
+         b3a, `lock::Walk` over the port `lock::KeptNames`, is DONE (1025 of 1025).
+         b3b, NEXT: `KeptNames`' real adapter over `DurableStore::records` (the slots, sorted) and `page` (`values`
+         false, so no disk is read); the cursor is a slot and a name; a name that is no table's or lease's is skipped.
+         Tests over a real DurableStore, on the simulated disk Dagda's `agree_durable_store_test.cpp` uses.
+         The root then begins a walk at start and after a member is retired, and stops it before the collector.
      Clear and do not forget until Dannan's call ships.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
@@ -94,50 +92,23 @@ Next, in order:
         `merged/usage_counts` (its `retry` and `used`),
         `client/open_sessions`, `adapters/stream_connection` and `adapters/client_door`.
      Mount-only machine: `TODO/2026-12-24-mount-only-node.md`, draft 5, accepted (decisions 84 to 89), for after 0.1.0.
-        Steps 1 to 3 are done: the rules M.30 to M.40, the protocol as values and the store node's service, 709 of 709
-        (`COMPLETED.md`). **Step 4, the client's side, is built**, over fakes, under "Step 4" in the paper. Built in
-        this order, each red first:
-        a. the messages and the proof: done, 717 of 717 (`COMPLETED.md`);
-        b. the takeover and the session's use of it: done, 743 of 743 (`COMPLETED.md`);
-        c. a read names its file and place, and is planned again on `conflict`: done, 747 of 747 (`COMPLETED.md`);
-        d. `Connection`, its fake and `RemoteSession` (decision 90): done, 774 of 774 (`COMPLETED.md`);
-        e. done: the ports' contracts are read, and what they ask is in the paper under "The
-           three ports"; the two defects of 4d named there are mended, 777 of 777
-           (`COMPLETED.md`). The paper's open points
-           are settled ("Settled from the code"), the append repeated after a move among them (decision 91). Under way:
-           (1) `Filesystem` drops bytes refused with `io`: done, 780 of 780 (`COMPLETED.md`).
-           (2) `RemoteSession` answers `io` to an append left undecided in an earlier session: done, 784 of 784
-           (`COMPLETED.md`).
-           (3) `in_doubt` and "over" in `RemoteSession`: done, 792 of 792 (`COMPLETED.md`). The late answer of a request sent
-           again as an `InterruptLock` is passed on only when it is a lock granted, as it does not say which it answers.
-           The ports, `Session`, `RemoteSession` and `RegisterLocks` were read for the four classes; what that settled is in the
-           client paper, "For writing the four classes". They are written one at a time, each red over a stub first.
-           (4) `RemoteVolume`: done, 806 of 806 (`COMPLETED.md`). The tests of the other three derive from
-           `test/fakes/client_nodes.h`, the two-store-node fixture.
-           (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
-           (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
-           (7) `RemoteLocks`: done, 847 of 847 (`COMPLETED.md`, decision 94).
-           (8) The two `fsync` tests and the clock of a write that timed out: done, 854 of 854 (`COMPLETED.md`, decision 95).
+        Steps 1 to 4 are done (`TODO/COMPLETED.md`; decisions 90 to 95).
            Left, for later: the merged engine's `seen()` answers none, so on a store node's own mount a write that timed
            out is sent again as new, and may lie over what another node wrote meanwhile. Not simply the clock of the head
            it last read (found by reading, 2026-12-25): a change to a file kept past its last name has no dot, so a lost
            write there would meet itself, get `EIO` and be dropped, where today its repeat succeeds. First such changes
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
-        Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
-           (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861).
-           (5b) BUILT, 884 of 884 (`TODO/COMPLETED.md`; decisions 97, 98). The root is to wire `client/open_sessions.h`:
+        Step 5, capabilities and quota, is built (decisions 96 to 100, `TODO/COMPLETED.md`). What its pieces leave to
+           the root:
+           (5b) The root is to wire `client/open_sessions.h`:
              open an entry for each session it admits, close it when the client goes, say when the head has moved, and
              stop it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
-           (5c) BUILT, 929 of 929 (`TODO/COMPLETED.md`; decision 99; the paper's "The connection"): `client/frames`,
+           (5c) The connection (the paper's "The connection"): `client/frames`,
              `client/hello`, `adapters/message_stream`, `adapters/client_tls`, `adapters/stream_connection`,
              `adapters/client_door`. The root is to give `ClientDoor` the listener's streams and its volumes, and to call
              `Client::serve` or `turn_away` for each client let in; one it forgets is told unavailable at the deadline.
              The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
-           (5d) quota: DESIGNED (decision 100; the paper's "Quota"). 5d-1, the quota in the capability's record:
-             BUILT. 5d-2a, `merged::SubtreeUsage`, the count by itself: BUILT, suite 948 of 948, `check` passes. 5d-2b,
-             its runner, `merged::UsageCounts` behind the port `meta::Usage`: BUILT (4e31f40), suite 967 of 967,
-             `check` passes. 5d-3, `Session`'s refusals and
-             `statfs` (M.42): BUILT, suite 983 of 983, `check` passes. So steps 1 to 5 are built; step 6 waits.
+           (5d) Quota (`merged::UsageCounts`, behind the port `meta::Usage`).
              The root is to give the counts an executor apart from the engine's, tell them that the head has
              moved, and stop them after the sessions and before the space.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.

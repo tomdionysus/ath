@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a node walks the lock registers it keeps (part b3a, decision 101)
+
+`lock::Walk` over the new port `lock::KeptNames`: a page at a time, it ends the leases of mounts that stopped renewing
+them, drops their locks, and hands the places left with no owner to `Collector::collect`, whose answer the next page waits
+for. `lease_named` reads a lease back from its register's name, and the lock register fuzz target reads it too
+(compiled into the tests; no fuzzing run). 16 new tests: all red over stubs, then the 130 of those files green; the suite once, 1025 of 1025, on
+neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a.
+`KeptNames` has only its fake so far.
+
 ## 2026-12-25: a lock table nobody holds a lock in goes (part b2, decision 101)
 
 `lock::Collector`, one for each store node, is told by `RegisterLocks` of each place it holds nothing at any more. Once a

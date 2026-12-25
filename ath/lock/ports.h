@@ -8,19 +8,22 @@
 #pragma once
 
 // What a mount's locks reach outside themselves (docs/operations.md M.16; decision 73): the cluster's
-// lock and lease registers, and the fence, this node's head against the others'. Each has a real
+// lock and lease registers, the names of those this node keeps, and the fence, this node's head against
+// the others'. Each has a real
 // adapter over Dannan's agreement or Dagda's heads, and a fake in ath/test/fakes/lock_fakes.h.
 //
 // Every operation is asynchronous and thread-safe: it takes a deadline and answers `done` once, posted
 // to `executor`, never inline and never after the deadline by more than the posting.
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "ath/lock/table.h"
 #include "ath/meta/ports.h"
@@ -95,6 +98,23 @@ class Registers {
   // unwatch takes; after unwatch nothing more is posted, though one already posted still runs.
   virtual uint64_t watch(Executor executor, std::function<void(const Place& place)> changed) = 0;
   virtual void unwatch(uint64_t token) = 0;
+};
+
+// The names of the lock registers this node's own store keeps, among those of the whole cluster. What the
+// store holds may be behind a majority: a name is somewhere to look, and says nothing of what it holds.
+class KeptNames {
+ public:
+  struct Page {
+    std::vector<Place> places;
+    std::vector<LeaseId> leases;
+    // What to ask for the next page with; none after the last.
+    std::optional<data::Bytes> next;
+  };
+  virtual ~KeptNames() = default;
+
+  // At most `most` names of registers that hold something, those after `after`, or the first ones when it
+  // is empty. A page may be empty and not the last. A fault when the store could not be read.
+  virtual void page(data::Bytes after, size_t most, Deadline deadline, Executor executor, Done<Outcome<Page>> done) = 0;
 };
 
 // This node's head, against the cluster's.
