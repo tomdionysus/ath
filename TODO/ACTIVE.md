@@ -97,8 +97,11 @@ Next, in order:
            client paper, "For writing the four classes". They are written one at a time, each red over a stub first.
            (4) `RemoteVolume`: done, 806 of 806 (`COMPLETED.md`). The tests of the other three derive from
            `test/fakes/client_nodes.h`, the two-store-node fixture.
-           Next: `RemoteMetadata`, with its header, a stub and its tests, red first (neptune, the private prefix).
-           Then `RemoteMetadata`, `RemotePieces` and `RemoteLocks`, with the `fsync` tests (decision 86): the store node answers a write only once its engine has committed it,
+           (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
+           Next: `RemotePieces`, with its header, a stub and its tests, red first (neptune, the private prefix); it serves
+           `RemoteMetadata::PutAgain`.
+           Then `RemoteLocks`, with the `fsync` tests (decision 86):
+           the store node answers a write only once its engine has committed it,
            and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
            or `cancelled` is given back.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
@@ -954,3 +957,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     and tells every descriptor of the file once: kept, it would be refused at every flush for ever.
     A write refused with `io` is dropped too: sent again as new, it would lie over the append M.36 protects. Rejected: moving
     the client's own session number across store nodes, which a store node could not trust.
+92. A hold granted after its caller was told it was not is released by `RemoteMetadata`, and a release of it that could not be
+    sent is owed: asked again when a store node next answers anything (2026-12-25, Ath's own, within step 4). No timer,
+    so nothing outlives its owner and nothing is asked while no store node is there. The price: an idle client may keep a
+    removed file's bytes until its next request.

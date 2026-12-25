@@ -2,6 +2,16 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: `RemoteMetadata` (mount-only step 4e, decision 92)
+
+`meta::Metadata` as a client has it (`ath/client/remote_metadata.h`): each operation asked of the store node through
+`RemoteVolume`. A write or an append whose piece the store node lacks has it put again, through a function the root gives,
+and is asked once more, a write with the clock it was first sent under. A hold granted after its caller was told otherwise
+is released, and the release asked again when a store node next answers if it was not sent. A release in doubt is answered
+as done. Ending the session sends nothing. Twelve tests: seven seen red over a stub that only forwarded; the other five
+(four of the forwarding, and `AReleaseNeverSentIsToldAsNotDone`, a guard) passed over it. Then 12 of 12, and the suite
+once, 818 of 818, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440).
+
 ## 2026-12-25: `RemoteVolume` (mount-only step 4e)
 
 What a client's ports share (`ath/client/remote_volume.h`, decisions 87 and 89): it sends each operation with the proofs of

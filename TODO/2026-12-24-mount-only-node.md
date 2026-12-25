@@ -325,7 +325,10 @@ For writing the four classes (read from `message.h`, `Session`, `RemoteSession` 
   `Release`. So `RemoteLocks` pins the inode of a place, with `RemoteVolume`'s `pin` and `unpin`, for as long as it has a
   holder's record there; the proofs stay in one keeper.
 - **`Hold` pins** when it is asked, and unpins if it is known not to have been made. One granted after its caller was told it
-  was in doubt stays pinned, and `RemoteMetadata` releases it.
+  was in doubt stays pinned, and `RemoteMetadata` releases it. A release of its own that was not sent is asked again when a store
+  node next answers (decision 92).
+- **`RemoteMetadata`** is given a function that puts a piece again, which `RemotePieces` serves; it asks a change that was
+  answered `not_found` once more, and passes on a second `not_found`.
 - **`Release` unpins** when its answer comes or when it is over, never when it is asked: it may be sent again.
 - **Answers.** `Tested` has no owner: `Table::Conflict` is given an empty `Owner`, its process and its range. `ProvenLease` is
   success. A lock request may be answered with an `Error` (`stale`, `again`, or the capability's refusal), which
