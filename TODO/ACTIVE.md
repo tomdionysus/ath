@@ -44,14 +44,24 @@ Next, in order:
         MemoryStore two nodes restarted could forget a lock or its fence. So the root serves locks across nodes only
         with Dagda's DurableStore (Dagda 0.9.0); until then a mount's locks stay local to it.
         The pinned Dannan and Dagda sources are on mars in `/home/tom/ath/ref`.
-     FAULT, found 2026-12-25 by reading, told to Dagda and LDC: a node with several heads can read an older one
-     after a lock was granted (`Space::own_head`'s tie by hash), so M.16 does not hold there, nor do plain reads only
-     go forward. Dagda's to mend; Ath makes no stopgap. No lock is served across nodes before it.
+     FAULT, found 2026-12-25 by reading, confirmed by Dagda from its code, no forced case run yet: a node with
+     several heads can go back to an older one after a lock was granted, so M.16 does not hold there, nor do plain
+     reads only go forward. Two paths: `own_head`'s tie by hash, and a commit accepted beside a head that came from its
+     parent. Dagda mends both and puts 0.9.0 to LDC; it will tell the ruling and the commit. Its promise will be for
+     as long as the process runs, except a head set aside, a recovery or a restored copy. To do here once the
+     contract is written: what becomes of the locks held on a node when one of those three happens. Ath makes no
+     stopgap, and serves no lock across nodes before the mend.
      Collection of the registers, before 0.1.0: DESIGNED, draft 2, `TODO/2026-12-25-register-collection.md`, from
      reading only. A removed table's fence is first joined into a kept floor clock, which a request that finds no
      table waits for. `held_by_all()` was dropped: Dagda says it does not promise what is needed. Dannan's
      conditional forget is proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not
-     forgotten. Next: the stored form and the red tests, against the fakes.
+     forgotten. IN PROGRESS, uncommitted in the tree, not
+     built: part a, reading the floor. Done: `Table::has_floor`/`set_floor` (not yet in encode and decode),
+     `Registers::read_floor`, the fakes, seven tests in `lock_locks_test.cpp`. Left: a takeover's test, the form's and
+     the adapter's tests, a stub of `AgreedLockRegisters::read_floor`, RED; then the form's byte, a floor name
+     and form in `register_form`, `run_take` and `hold_over` waiting for fence and floor together, `Mine` keeping
+     whether its holder's head reached the floor, and gives and records marking the table only then; GREEN, the
+     suite, `check`. Then part b: the collector, `raise_floor` and removing a table.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
@@ -1025,3 +1035,8 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
     quota's root would have to be kept exact by the merge. In memory it is walked once and then followed by the trees'
     difference, and costs nothing where there is no quota. The price: while a store node first counts, and between store
     nodes whose heads have not met, writes may pass the quota, and then get `EDQUOT` until under it, as M.17 has it.
+101. A removed lock table's fence is kept in a floor clock, and a table says whether its fence has the floor
+    (2026-12-25; Dagda's suggestion). `held_by_all()` was dropped: it counts any of a holder's heads, and waits for a
+    member that is away. The floor is read after the holder has written itself in, never before, since a lock taken,
+    given up and collected in between would be missed. The mark goes into the table's form version 1, not a
+    version 2: no release and no installed node has ever written a table.
