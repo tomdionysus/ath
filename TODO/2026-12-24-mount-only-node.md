@@ -605,12 +605,44 @@ them in.
 **Known gaps, to be said in the docs.** A piece of which one byte is still used counts as one byte, as in `st_blocks`,
 though the store keeps it whole. A file unlinked while open, and a conflict's alternative kept aside, are not counted.
 
-**To settle before the count is written.** How long Dagda keeps the nodes of a head that is no longer current: a long first
-walk must end on the tree it began on, or go on from where it was on the next one. To be read in its collector and history,
-and asked of its session if it does not say.
+**How long the tree it began on can be read** (Dagda at 31dd64440, `ledger/collector` and `heads/exchange`, read only). A
+node frees a tree node only once it has itself seen nothing name it for the whole of `garbage_grace`, 30 days unless the
+host sets it. The history's own limit, 256 records or 64 MiB, drops records and not tree nodes. So a first walk ends on the
+tree it began on, however far the head has moved, and one difference then brings it to the head. The root must not set the
+grace shorter than such a walk; one that does gets the walk again, never a wrong count.
+
+**5d-2 is two parts.** (a) `merged::SubtreeUsage` in `merged/usage.{h,cpp}`: plain code, single owner, given the tree, the
+root as an `InodeRef` and a logger; `bring_to(root, store, pause)` says whether it did nothing, followed or walked, and
+changes the count only at its end. (b) The runner over it: one count for each root, shared by its capabilities, on the
+work executor, with what is let through and not yet counted.
+
+How (b) lets go of growth it holds, with no need to know which head has a change: the session settles a hold when its change
+is answered. One that failed is let go at once. One that landed, or timed out, is let go at the end of the first run that
+read the head after the settling, since this node's head has a change before the engine answers it. Settling asks for a run
+itself: the change may already be in the count, and then no move of the head would come to end the hold. Such a run finds
+the tree it is at and costs nothing. Until it ends, a change may be counted twice, in the count and in the hold: that
+refuses early by a moment at the edge of the quota, never late.
+
+How (a) follows, so that it need not be worked out again:
+
+- The root directory itself is counted, with its attributes, or a client could set those without bound on it. So the whole
+  volume's usage is `Edit::statfs`'s and the attributes. A root whose generation differs, or that is gone, holds nothing.
+- The unit is the name. A file's first name is its record's `parent`; each further one is its `h` entry's. The difference
+  of the `f` and `h` entries gives the names gained and lost; `n` entries are read only when walking.
+- A directory in both trees whose record differs, and which is inside in one alone, crossed the edge. Its names are walked
+  in the tree that has it inside, down through directories that crossed too; one that did not cross is not entered, since
+  any below it that did has a changed record of its own. A name whose `f` or `h` entry is in the difference is passed over.
+- Names inside before: for a file with no further names, whether its parent is inside; else the map's figure. Names after
+  is that and the change. A file with no further names after must agree with its parent's place, and no count may go below
+  0: where one does not fit, walk again.
+- Inside in both, the bytes change by the record's stored bytes and the `a` entries in the difference; gained or lost, by
+  the whole of both in that tree. Attributes left by an unlinked file are of no name, so are nothing.
+- "Inside" climbs `parent`, remembered for each directory, each marked outside before its parent is read so that a cycle ends.
+- `stored_bytes` is in `merged/format.h`. Only `DecodeError` means walk again; what `pause` throws
+  goes through.
 
 | Piece | What it is | Forced tests |
 | --- | --- | --- |
-| 5d-1 | The quota in the record, its proof and `client::Capability`; refused at issue only when 0 | A record altered in either field refused; a merge keeps it; both forms round trip; a truncated one refused |
+| 5d-1 | The quota in the record, its proof and `client::Capability`; 0 is no bound | A record altered in either field refused; a merge keeps it; both forms round trip; a truncated one refused |
 | 5d-2 | `merged::Usage` | After each kind of change, and after a merge, the followed count is the walked one: make, write, punch, unlink, a second name inside and outside, the first name removed while others stand, a directory moved in, out and within, attributes; an unreadable difference walks again |
 | 5d-3 | `Session` refuses, and `statfs` gives the quota | Each refusal above and each thing never refused; an overwrite at the quota; two sessions of one root share what is not yet counted; a timed-out write is held until the count has followed; writes go on while it first counts |

@@ -117,10 +117,10 @@ Next, in order:
              `adapters/client_door`. The root is to give `ClientDoor` the listener's streams and its volumes, and to call
              `Client::serve` or `turn_away` for each client let in; one it forgets is told unavailable at the deadline.
              The two that wait book by `Schedule`: for the Dannan 0.16.0 repin.
-           (5d) quota: DESIGNED (decision 100; the paper's "Quota"), no code yet. NEXT, in order: 5d-1, the quota in the
-             capability's record, its proof and `client::Capability`; then read in Dagda how long a superseded head's nodes
-             are kept, which bounds the first walk; 5d-2, `merged::Usage`; 5d-3, `Session`'s refusals and `statfs`. The
-             root is to tell `Usage` that the head has moved and to stop it before the space.
+           (5d) quota: DESIGNED (decision 100; the paper's "Quota"). 5d-1, the quota in the capability's record:
+             BUILT. 5d-2a, `merged::SubtreeUsage`, the count by itself: BUILT, suite 948 of 948, `check` passes. NEXT:
+             5d-2b, its runner (when a hold is let go is in the paper); 5d-3, `Session`'s refusals and `statfs`. Nothing refuses for a quota
+             before 5d-3. The root is to tell the runner that the head has moved and to stop it before the space.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with
         no cluster key serves no clients and says so at start; matching a `SessionToken` to its session, where

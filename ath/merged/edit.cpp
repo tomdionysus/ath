@@ -32,17 +32,6 @@ constexpr uint64_t dotdot_cookie = 2;
 constexpr uint64_t cookie_offset = 2;
 bool has_prefix(const std::string& key, const std::string& prefix) { return key.compare(0, prefix.size(), prefix) == 0; }
 
-// The bytes the ranges hold in pieces: a punched range stores none.
-uint64_t stored_bytes(const Ranges& ranges) {
-  uint64_t stored = 0;
-  for (const auto& range : ranges.ranges()) {
-    if (range.piece) stored += range.length;
-  }
-  return stored;
-}
-
-uint64_t stored_bytes(const FileRecord& record) { return record.keyed ? record.stored : stored_bytes(record.extents); }
-
 Ranges ranges_of(const Bounds& bounds, const std::vector<Range>& ranges) {
   auto out = Ranges::of(bounds, ranges);
   if (!out) throw dannan::net::DecodeError("merged edit: a file's ranges that do not fit together");

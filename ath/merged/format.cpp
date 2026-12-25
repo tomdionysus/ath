@@ -921,6 +921,16 @@ std::optional<Ino> link_of_key(std::string_view key) {
 
 std::string links_prefix() { return std::string(1, key_link); }
 
+uint64_t stored_bytes(const Ranges& ranges) {
+  uint64_t stored = 0;
+  for (const auto& range : ranges.ranges()) {
+    if (range.piece) stored += range.length;
+  }
+  return stored;
+}
+
+uint64_t stored_bytes(const FileRecord& record) { return record.keyed ? record.stored : stored_bytes(record.extents); }
+
 std::optional<std::string> link_fault(const LinkEntry& link) {
   if (link.ino == 0) return "a further name of inode 0";
   if (link.parent == 0 || link.parent == link.ino) return "a further name without a parent";

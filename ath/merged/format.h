@@ -200,6 +200,10 @@ struct FileRecord {
 
   bool operator==(const FileRecord&) const = default;
 };
+// The bytes held in pieces (st_blocks): a punched range holds none. A record's must have been read with
+// its extents, or be keyed.
+uint64_t stored_bytes(const Ranges& ranges);
+uint64_t stored_bytes(const FileRecord& record);
 
 // The name entry's value: the file a (parent, name) names, and the further name's number when it is
 // one, 0 when it is the file's first name.

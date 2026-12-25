@@ -2,6 +2,23 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: what lies under a directory (mount-only step 5d-2a, decision 100)
+
+`merged::SubtreeUsage` counts a directory's files and bytes from the tree of a head: walked once, then brought to any later
+tree by the difference of the two, with nothing stored. `stored_bytes` moved from `edit.cpp` to `format.h` for it. Nothing
+uses it yet. Eighteen tests, each figure checked against the one worked out by hand and against a new walk: all red over a
+stub, then green; the suite once, 948 of 948, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check`
+passes. `release` waits for Dagda's tag, as in 5a. Without a test of its own: the walk taken where a difference does not fit the count,
+which no tree the engine makes brings about.
+
+## 2026-12-25: the quota in a client's capability (mount-only step 5d-1, decision 100)
+
+`meta::Quota`, bytes and files with 0 for no bound, is a term of `client::Capability` and of the volume's entry for it
+(M.41): stored, proved, and carried by `adapters::EngineCapabilities`. The stored form stays at version 1, being
+unreleased. Nothing refuses for it yet. One new test and four changed ones: five red before the code, then the 140 of
+those files green; the suite once, 930 of 930, on neptune (private prefix: Dannan 0.15.0, Dagda 31dd64440). `check`
+passes. `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: the store node's side of the connection (the end of mount-only step 5c, decision 99)
 
 `adapters::ClientDoor` takes each stream of the listener, reads its hello, has the capability admitted and hands the client
