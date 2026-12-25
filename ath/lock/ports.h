@@ -77,12 +77,15 @@ class Registers {
   virtual ~Registers() = default;
 
   // The lock table of `place`, whose generation is never 0 here. A place whose table was never written
-  // has an empty one.
+  // has an empty one, and a change to an empty one, Table(), removes the register: whoever makes it has
+  // raised the floor by the fence first.
   virtual void change(const Place& place, TableEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<Table>>> done) = 0;
   virtual void read(const Place& place, Deadline deadline, Executor executor, Done<Outcome<Table>> done) = 0;
 
   // The floor: a clock covering the fence of every table that was removed. Empty when none ever was.
   virtual void read_floor(Deadline deadline, Executor executor, Done<Outcome<dagda::heads::HeadClock>> done) = 0;
+  // Joins `by` into the floor, which is never lowered, and answers the floor as it then stands.
+  virtual void raise_floor(dagda::heads::HeadClock by, Deadline deadline, Executor executor, Done<Outcome<dagda::heads::HeadClock>> done) = 0;
 
   virtual void change_lease(const LeaseId& lease, LeaseEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<LeaseCount>>> done) = 0;
   virtual void read_lease(const LeaseId& lease, Deadline deadline, Executor executor, Done<Outcome<LeaseCount>> done) = 0;

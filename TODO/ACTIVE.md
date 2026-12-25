@@ -56,9 +56,16 @@ Next, in order:
      table waits for. `held_by_all()` was dropped: Dagda says it does not promise what is needed. Dannan's
      conditional forget is proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not
      forgotten. Part a, reading the floor, is DONE (`TODO/COMPLETED.md`,
-     2026-12-25, 994 of 994). NEXT, part b, the collector: `raise_floor` and removing a table on `lock::Registers`, red
-     tests first (the paper lists them); then the places released, bounded, collected in a batch; then the walk of the
-     node's own acceptor store at start and after a member is retired. Clear and do not forget until Dannan's call ships.
+     2026-12-25, 994 of 994). b1, raising the floor and an empty table
+     leaving no register, is DONE too (996 of 996). IN PROGRESS, b2, uncommitted: `ath/lock/collector.*` and
+     `ath/test/lock_collector_test.cpp`, run by `build/collector.zsh red`, then `green`; the `.cpp` begins as a stub.
+     b2. A class of its own beside `RegisterLocks`, which only tells it of a place it gave the last lock of: a bounded
+         set of places, one batch at a time, begun once a place has been quiet for one to two waits, or early at three
+         quarters of the bound unless the last try failed (a file locked again and again keeps its table); read each table, raise the floor once by the join of the fences of
+         those with no owner, then change each to `Table()` only if it still has no owner and the floor covers its
+         fence. A fault puts the places back and doubles the wait; an `invalid` table is not tried again.
+     b3. The walk of the node's own acceptor store at start and after a member is retired.
+     Clear and do not forget until Dannan's call ships.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the

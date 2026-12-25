@@ -2,6 +2,15 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: the floor is raised, and an empty table has no register (part b1, decision 101)
+
+`Registers::raise_floor` joins a clock into the floor, which is never lowered, and answers the floor as it then stands; one
+that covers the clock already is not written. A change to an empty `Table()` leaves no register, so a table is removed by a
+conditional `change`. Nothing calls either yet: that is the collector, b2. Two new tests, both red over stubs. The first
+green run failed one of them, which was wrong: a node that wrote the floor before may write at once by the agreement's fast
+path, so cut off from a majority it answers `failed`, not `unavailable`; the test now forces both. Then 106 of 106 green, and
+the suite once, 996 of 996, on neptune (private prefix as below). `check` passes. `release` waits for Dagda's tag.
+
 ## 2026-12-25: a lock waits for the floor (collection of the lock registers, part a, decision 101)
 
 A lock table says whether its fence has the floor, the join of the fences of every table removed. A take or a move onto one

@@ -48,17 +48,25 @@ class LockCluster {
   }
   void put(const lock::Place& place, const lock::Table& table) {
     if (place.inode.generation == 0) throw std::logic_error("a lock register named without its generation");
-    _tables[place] = table.encode();
+    if (table == lock::Table()) {
+      _tables.erase(place);
+    } else {
+      _tables[place] = table.encode();
+    }
     for (const auto& [token, watcher] : _watchers) {
       boost::asio::post(watcher.executor, [changed = watcher.changed, place] { changed(place); });
     }
   }
   // Removes a table as its collector does: the floor covers its fence first.
   void remove(const lock::Place& place) {
-    const lock::Table gone = table(place);
-    for (const auto& [author, sequence] : gone.fence()) _floor[author] = std::max(_floor[author], sequence);
+    raise_floor(table(place).fence());
     _tables.erase(place);
   }
+  void raise_floor(const dagda::heads::HeadClock& by) {
+    for (const auto& [author, sequence] : by) _floor[author] = std::max(_floor[author], sequence);
+  }
+  // How many places have a register; one whose table is empty has none.
+  size_t tables() const { return _tables.size(); }
   const dagda::heads::HeadClock& floor() const { return _floor; }
   lock::LeaseCount lease(const lock::LeaseId& id) const {
     const auto found = _leases.find(id);
@@ -111,6 +119,12 @@ class RegistersFake final : public lock::Registers {
     answer(executor, std::move(done),
            cut_off || no_floor ? unreached<dagda::heads::HeadClock>() : lock::Outcome<dagda::heads::HeadClock>::success(_cluster.floor()));
   }
+  void raise_floor(dagda::heads::HeadClock by, lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<dagda::heads::HeadClock>> done) override {
+    ++floor_raises;
+    if (cut_off || no_floor) return answer(executor, std::move(done), unreached<dagda::heads::HeadClock>());
+    _cluster.raise_floor(by);
+    answer(executor, std::move(done), lock::Outcome<dagda::heads::HeadClock>::success(_cluster.floor()));
+  }
   void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline, lock::Executor executor,
                     lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override {
     ++lease_changes;
@@ -130,6 +144,7 @@ class RegistersFake final : public lock::Registers {
   // While set, the floor alone is not answered by a majority.
   bool no_floor = false;
   int floor_reads = 0;
+  int floor_raises = 0;
   // The next so many changes are made, and answered as in doubt.
   int lose_answers = 0;
 

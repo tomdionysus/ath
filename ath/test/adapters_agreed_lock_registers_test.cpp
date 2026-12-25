@@ -12,6 +12,8 @@
 //   - with no majority nothing is written, and the answer says so; a change that may have been made
 //     answers `failed`, and asking again settles it;
 //   - bytes that do not read back are refused, and never written over;
+//   - the floor is one clock for every node, joined and never lowered; a table with nothing in it has no
+//     register;
 //   - a lease that ended reads as none, and no node keeps anything of it;
 //   - a watcher hears of a place's table changed on another node, and of nothing else;
 //   - a file and each name in a directory have a table each, and a register's name reads back as its
@@ -223,6 +225,55 @@ TEST_F(AgreedLockRegistersTest, TheFloorIsReadOnEveryNodeAndIsEmptyBeforeItIsWri
   EXPECT_EQ(floor(0).fault, Fault::invalid);
   for (size_t other : {size_t{1}, size_t{2}}) cluster.block(0, other);
   EXPECT_EQ(floor(0).fault, Fault::unavailable);
+}
+
+TEST_F(AgreedLockRegistersTest, TheFloorIsRaisedByAnyNodeAndNeverLowered) {
+  using dagda::heads::HeadClock;
+  dagda::heads::NodeId one;
+  dagda::heads::NodeId two;
+  one.bytes.fill(1);
+  two.bytes.fill(2);
+  const auto raise = [this](size_t node, const HeadClock& by) {
+    return ask<HeadClock>([&](auto executor, auto done) { nodes.at(node)->locks.raise_floor(by, deadline, executor, done); });
+  };
+  // A node that never wrote the floor asks before it writes, so with no majority nothing is written.
+  for (size_t other : {size_t{1}, size_t{2}}) cluster.block(0, other);
+  EXPECT_EQ(raise(0, {{two, 50}}).fault, Fault::unavailable);
+  cluster.unblock_all();
+  const auto first = raise(0, {{one, 5}});
+  ASSERT_TRUE(first.ok()) << first.message;
+  EXPECT_EQ(first.value, (HeadClock{{one, 5}}));
+  const auto second = raise(1, {{one, 3}, {two, 9}});
+  ASSERT_TRUE(second.ok()) << second.message;
+  EXPECT_EQ(second.value, (HeadClock{{one, 5}, {two, 9}}));
+  // Covered already: answered as raised.
+  const auto third = raise(2, {{one, 4}});
+  ASSERT_TRUE(third.ok()) << third.message;
+  EXPECT_EQ(third.value, second.value);
+
+  for (size_t other : {size_t{1}, size_t{2}}) cluster.block(0, other);
+  // One that did may write at once (the agreement's fast path), so this one is in doubt until asked again.
+  EXPECT_EQ(raise(0, {{one, 7}}).fault, Fault::failed);
+  cluster.unblock_all();
+  const auto settled = raise(0, {{one, 7}});
+  ASSERT_TRUE(settled.ok()) << settled.message;
+  EXPECT_EQ(settled.value, (HeadClock{{one, 7}, {two, 9}}));
+
+  const data::Bytes strange{99, 1, 2};
+  put_raw(lock::floor_name(), strange);
+  EXPECT_EQ(raise(0, {{one, 7}}).fault, Fault::invalid);
+  EXPECT_EQ(raw(lock::floor_name()), strange);
+}
+
+TEST_F(AgreedLockRegistersTest, ATableWithNothingInItHasNoRegister) {
+  ASSERT_TRUE(change(0, lock_it).ok());
+  ASSERT_TRUE(raw(lock::table_name(file)));
+  const auto emptied = change(1, [](const Table&) { return Table(); });
+  ASSERT_TRUE(emptied.ok()) << emptied.message;
+  EXPECT_TRUE(emptied.value.changed);
+  EXPECT_EQ(emptied.value.value, Table());
+  EXPECT_FALSE(raw(lock::table_name(file)));
+  EXPECT_EQ(read(2).value, Table());
 }
 
 TEST_F(AgreedLockRegistersTest, BytesThatDoNotReadBackAreRefusedAndKept) {

@@ -7,6 +7,7 @@
 
 #include "ath/adapters/agreed_lock_registers.h"
 
+#include <algorithm>
 #include <boost/asio/post.hpp>
 #include <optional>
 #include <utility>
@@ -25,7 +26,7 @@ using lock::Stands;
 struct TableForm {
   using Value = lock::Table;
   static std::optional<Value> read(const std::optional<Bytes>& held) { return held ? lock::Table::decode(*held) : std::optional<Value>(std::in_place); }
-  static std::optional<Bytes> write(const Value& table) { return table.encode(); }
+  static std::optional<Bytes> write(const Value& table) { return table == Value() ? std::nullopt : std::optional<Bytes>(table.encode()); }
 };
 
 struct LeaseForm {
@@ -41,6 +42,7 @@ struct LeaseForm {
 struct FloorForm {
   using Value = dagda::heads::HeadClock;
   static std::optional<Value> read(const std::optional<Bytes>& held) { return held ? lock::decode_floor(*held) : std::optional<Value>(std::in_place); }
+  static std::optional<Bytes> write(const Value& floor) { return lock::encode_floor(floor); }
 };
 
 // The value a majority was read to hold, or made to.
@@ -99,6 +101,27 @@ void AgreedLockRegisters::read(const lock::Place& place, lock::Deadline deadline
 
 void AgreedLockRegisters::read_floor(lock::Deadline deadline, lock::Executor executor, lock::Done<Outcome<dagda::heads::HeadClock>> done) {
   _registers.read(lock::floor_name(), deadline, std::move(executor), reading<FloorForm>(std::move(done)));
+}
+
+void AgreedLockRegisters::raise_floor(dagda::heads::HeadClock by, lock::Deadline deadline, lock::Executor executor,
+                                      lock::Done<Outcome<dagda::heads::HeadClock>> done) {
+  using dagda::heads::HeadClock;
+  auto join = [by = std::move(by)](const HeadClock& now) -> std::optional<HeadClock> {
+    HeadClock next = now;
+    for (const auto& [author, sequence] : by) {
+      uint64_t& held = next[author];
+      held = std::max(held, sequence);
+    }
+    // Covered already: nothing to write.
+    if (next == now) return std::nullopt;
+    return next;
+  };
+  _registers.change(lock::floor_name(), changing<FloorForm>(std::move(join)), deadline, std::move(executor),
+                    [done = std::move(done)](const dannan::agree::Outcome& outcome) {
+                      auto answer = changed<FloorForm>(outcome);
+                      if (!answer.ok()) return done(Outcome<HeadClock>::from(answer));
+                      done(Outcome<HeadClock>::success(std::move(answer.value.value)));
+                    });
 }
 
 void AgreedLockRegisters::change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline deadline, lock::Executor executor,
