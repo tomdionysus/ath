@@ -354,7 +354,7 @@ For writing the four classes (read from `message.h`, `Session`, `RemoteSession` 
 - **An unlock or a forget is asked again until it is made.** `RemoteSession` drops a request still queued at its deadline,
   and `lock::Locks` promises that the lock is given up all the same.
 
-**`RemoteLocks` as it is to be written** (decision 94; read from the code, nothing built yet):
+**`RemoteLocks`** (decision 94; written, `ath/client/remote_locks.h`):
 
 - **Constructor** `RemoteLocks(RemoteVolume&, const TimeSource&, Schedule, Executor strand)`. All state is on the strand; tasks
   hold it weakly, as `RemoteSession`'s do. The schedule answers a caller still queued at its deadline and spaces retries.
@@ -370,8 +370,10 @@ For writing the four classes (read from `message.h`, `Session`, `RemoteSession` 
   a grant comes after the caller was answered. If the holder had nothing at the place it is `ForgetHolder`, not `Unlock`: a
   late grant the session recorded and then lost at a move leaves the holder marked lost, `Unlock` is answered success and
   leaves the mark, and `Filesystem`, told of no lock, would never forget it, so every later take would fail.
-  Otherwise `Unlock` for each run not had, and `TakeLock` with `Waits::no` where a read was asked over a write had. Bytes had
-  in the mode asked need nothing.
+  Otherwise `Unlock` for each run not had, and `TakeLock` with `Waits::no`, for reading, for each run had in the other mode
+  than was asked: the weaker of the two is always the read. Bytes had in the mode asked need nothing.
+- **A take answered `failed` when the holder was told of nothing** is followed by `ForgetHolder` too, in doubt or not: the
+  store node or the session has the holder as lost, and `Filesystem` knows of nothing to forget.
 - **Asked until made:** unlock, forget and each part of a give-back, with 30 s a time and a wait between that doubles from
   100 ms to 10 s. One in doubt is asked again only once it is over. The weaker `TakeLock` answered `conflict` ran out of time
   (`try_lock` answers so without a majority), so it is asked again; `failed` means the holder's locks are lost, and ends it.

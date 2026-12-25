@@ -99,12 +99,11 @@ Next, in order:
            `test/fakes/client_nodes.h`, the two-store-node fixture.
            (5) `RemoteMetadata`: done, 818 of 818 (`COMPLETED.md`, decision 92).
            (6) `RemotePieces`: done, 829 of 829 (`COMPLETED.md`, decision 93).
-           (7) `RemoteLocks`: designed, no code yet. The paper, "`RemoteLocks` as it is to be written", has the design and
-           the list of tests (decision 94).
-           Next: its header, stub and tests, red first in the same way, with the `fsync` tests (decision 86):
+           (7) `RemoteLocks`: done, 847 of 847 (`COMPLETED.md`, decision 94).
+           Next: the two `fsync` tests (decision 86), which need a `Filesystem` over the three ports:
            the store node answers a write only once its engine has committed it,
-           and the client's `fsync` answers only on that answer. A lock granted after its caller was told `timed_out`
-           or `cancelled` is given back.
+           and the client's `fsync` answers only on that answer. Then the clock of a write that timed out: `commit_range`
+           sends it again as new, with no `first_sent`.
         Step 5: capabilities issued, signed and revoked, the client's certificate, the quota, a setting of its own for
         any-uid ones, the real `Connection`. Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with

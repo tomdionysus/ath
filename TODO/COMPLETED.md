@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: `RemoteLocks` (mount-only step 4e, decision 94)
+
+`lock::Locks` as a client has it (`ath/client/remote_locks.h`). One holder's takes, unlocks and forgets at one place go to
+the store node one at a time; a caller still queued is answered at its deadline, and its take is never sent. A lock granted
+after its caller was told otherwise is given back before the holder's next request: the holder is forgotten if it had nothing
+there, and otherwise bytes it did not have are unlocked and bytes it had in the other mode become read locks. An unlock, a
+forget and a give-back are asked until made, the wait between doubling to 10 s, and the place's proof is kept meanwhile. No
+error is told as `failed`. Eighteen tests: fifteen seen red over a stub that only forwarded, and three that only need
+forwarding passed over it. Then 18 of 18, and the suite once, 847 of 847, on neptune (private prefix: Dannan 0.15.0, Dagda
+31dd64440).
+
 ## 2026-12-25: `RemotePieces` (mount-only step 4e, decision 93)
 
 `data::PieceStore` and `fs::StagePins` as a client has them (`ath/client/remote_pieces.h`). A put is believed only when the
