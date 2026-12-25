@@ -362,3 +362,47 @@ P.1 and P.5, and these additions.
   eighth above it. The count of files is an estimate: a file of one piece measures about 710 bytes in the volume's
   tree, which leaves out what the store adds to each tree node and the superseded nodes not yet collected, so it is
   doubled to allow for them. The placement is never changed for this reason.
+
+### A client
+
+A client mounts a volume and stores none of it. It connects to any one store node, under a capability, and may move to
+another. It is not a member of the cluster: it has no vote and counts in no majority. Its mount gives the rules above,
+with these. "Its store node" is the one it is connected to.
+
+- **M.30** A client's change is committed on its store node, and M.1 and M.2 hold as that node gives them. After a move
+  the client is served nothing until the new node's head has come as far as the client had seen, so its own changes never
+  disappear. Until then its requests wait by C.7.
+- **M.31** A client's `write` returns once its bytes are in the client's memory, within a bound; when that is full, a
+  write waits as M.5 says. A client that crashes loses what it had not flushed. Its `fsync` returns once its store node
+  has the file's data and changes as M.4 says, and waits for no other node to receive the change. **So a store node lost
+  for good, before another has received it, can lose a change that a client was told was saved**, though the client and
+  its programs are still running.
+- **M.32** A client reaches only what lies under its capability's root, which is its mount's root: `..` there is that
+  root. It may name an inode only with the proof its answers gave it, which any store node can check; without it the
+  request fails with `ESTALE`. A directory is also checked at each use to lie under the root, and one moved out gives
+  `ESTALE`, as does each directory below it.
+- **M.33** A file is not checked so, since it may have several names. **A file a client has once reached stays within its
+  reach until its capability ends, even when it is moved out from under the capability's root.** To end that sooner,
+  end the capability.
+- **M.34** The store node holds a client to its capability's users and groups. Within them it believes the client about
+  who is asking, and the client's kernel checks mode bits and ACLs (C.4). **A capability that allows any user is
+  therefore equal to root under its root directory**, and issuing one needs a setting of its own.
+- **M.35** A client writes into a file only pieces it has put in this session, and reads a piece only as part of a file it
+  may read. Knowing a piece's name gives no access to it.
+- **M.36** A change sent twice to one store node is made once. When the answer to a change is lost with its store node:
+  - A write at an offset is sent again to the next node, and lands only where nothing newer than what its writer had
+    seen at the first sending stands. Newer bytes, holes and sizes are left as they are, and the write succeeds.
+  - Where it meets an append its writer had not seen, it gives `EIO` and changes nothing: either choice of bytes there
+    would lose some that a program was told were written. It does the same where it meets a change made to a file
+    after the file's last name went (K.9).
+  - An append, and any change of names or attributes, is not sent again. It gives `EIO`, and the change may have been
+    made.
+- **M.37** A client holds its locks by M.16's lease, which its store node renews only when the client asks. A move keeps
+  them when the new node renews the lease within its period; otherwise they are lost, as M.16 says.
+- **M.38** **A file whose last name goes while a client has it open is lost to that client when the client moves to
+  another store node, or its store node restarts**: its descriptors then give `ESTALE`. K.9 holds only until then.
+- **M.39** A client that reaches no store node waits by C.7, and serves nothing it remembers as if it were current. One
+  connected to a store node on the smaller side of a split has what that node has: reads and changes go on, and locks
+  and M.15's cluster-wide checks do not.
+- **M.40** A store node that does not hold the cluster's key cannot make or check the proofs of M.32. It serves no
+  clients, and says so at its start.

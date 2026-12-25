@@ -82,11 +82,12 @@ Next, in order:
           Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node
           with no cluster key serves no clients and says so at start; matching a `SessionToken` to its session; ending
           the session of a client that has gone; stopping the session's locks after its end.
-        - Next: step 1, the client's rules in `docs/operations.md`, with the `fsync` tests (decision 86).
+        - Done: step 1, the client's rules in `docs/operations.md`, M.30 to M.40.
+        - Next: step 4. Its red run includes the `fsync` tests (decision 86): the store node answers a write only once its
+          engine has committed it, and the client's `fsync` answers only on that answer.
         Later: a repeat over an unseen append moves the append after the write, as a merge does (M.7b), instead of `EIO`:
         fewer errors on a retry, and both writers keep their bytes.
         Not settled, for step 4: how a second store node's `RegisterLocks` takes over a client's lease and what it holds.
-        Then 4 (the client's ports).
   F is done (2026-12-24; `COMPLETED.md`): `HeadFence` counts by `confirm_majority()` (decision 78). Left: test 4 of
      `TODO/2026-12-24-fence-majority-tests.md`, which needs the registers' root and goes with step 3.
      The private prefix is `/home/tom/ath/next/prefix` on all four nodes: Dannan 0.15.0 and Dagda 31dd64440, whose sources
