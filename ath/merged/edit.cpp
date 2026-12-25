@@ -663,8 +663,22 @@ Reply<> Edit::issue_capability(const CapabilityKey& id, CapabilityEntry entry) {
   entry.revoked = false;
   if (capability_fault(entry)) return refuse(Error::invalid);
   if (const Error e = directory(entry.root); e != Error::none) return refuse(e);
+  remove_ended_capabilities();
   put(capability_key(id), std::move(entry));
   return Reply<>::success();
+}
+
+void Edit::remove_ended_capabilities() {
+  if (!_root) return;
+  const uint64_t now_ms = static_cast<uint64_t>(std::max<int64_t>(_stamp.time, 0)) / 1'000'000;
+  size_t gone = 0;
+  _tree.for_each_with_prefix(*_root, _store, capabilities_prefix(), [&](const std::string& key, const Item& value) {
+    const auto* held = std::get_if<CapabilityEntry>(&value);
+    if (held == nullptr || gone == capabilities_removed_max || _changes.count(key) != 0) return;
+    if (held->expires_ms > now_ms || now_ms - held->expires_ms < capability_kept_ms) return;
+    erase(key);
+    ++gone;
+  });
 }
 
 Reply<> Edit::revoke_capability(const CapabilityKey& id) {

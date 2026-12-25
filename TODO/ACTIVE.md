@@ -107,27 +107,11 @@ Next, in order:
            write there would meet itself, get `EIO` and be dropped, where today its repeat succeeds. First such changes
            need a dot of this node's own that a clock can count, and a client's clock without it must still get `EIO`.
         Step 4 is built. Step 5, capabilities, is designed (decision 96; the paper's "Capabilities") in four pieces:
-           (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861). Next: 5b.
-           (5b) BUILT but for the removal below, each part red first (883 of 883):
-             - The engine, BUILT: `Edit` and `Engine` have `issue_capability(id, entry)`, `revoke_capability(id)` and
-               `capability(id)`. Issuing sets `issued` to the change's stamp and `revoked` to false; `exists` for an id
-               there, `invalid` by `capability_fault`, `stale` or `not_directory` for a root that is not that directory.
-               Revoking gives `no_entry` for none, and changes nothing for one revoked already.
-             - The check, BUILT: `client/capabilities.h`, over a port of those three, the `Mac` and its key, the volume, the wall
-               clock, randomness for ids and `any_user`. It issues, revokes, and gives a session its `Capability` for an
-               id and the connection's thumbprint, or one refusal whose reason only the log tells.
-             - The watch, BUILT: `client/open_sessions.h`, over `Capabilities`, a strand, the wall clock and a `Schedule`.
-               The root opens an entry for each session it admits, closes it when the client goes, says when the head has
-               moved, and stops it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
-             - The removal of ended ones, NEXT, designed (decision 98), no code yet: in `Edit::issue_capability`, after the
-               new entry is accepted, walk `capabilities_prefix()` in the tree and `erase` those whose `expires_ms` is a day
-               (`capability_kept_ms`) or more before the change's stamp (`_stamp.time` is ns, `expires_ms` ms), 16
-               (`capabilities_removed_max`) at most, both constants beside `capability_ids_max` in `merged/format.h`.
-               Tests, red first, in `test/merged_edit_test.cpp` after `ACapabilityIsRevokedForGood`, with an `Edit` built
-               at a late stamp (the fixture's stamps are near 1000 ns): one ended a day ago goes and one ended for less,
-               revoked or not, stays; of 20, 16 go with one issue and the rest with the next; an issue refused removes
-               none. M.41 gets a line. Then the suite once (883 before), `check`, commit; then 5c.
-           (5c) the connection over Dannan's listener and
+           (5a) the record, its codec and its merge: BUILT (M.41; 861 of 861).
+           (5b) BUILT, 884 of 884 (`TODO/COMPLETED.md`; decisions 97, 98). The root is to wire `client/open_sessions.h`:
+             open an entry for each session it admits, close it when the client goes, say when the head has moved, and
+             stop it before the sessions. It books its waits by `Schedule`: for the Dannan 0.16.0 repin.
+           (5c) NEXT: the connection over Dannan's listener and
            connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
         Step 6: the root and the settings, after athd's root and the 0.9.0 tag.
         Left to the composition root: the proofs' key from `derive_key` under a label that names the volume; a node with

@@ -2,6 +2,12 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: capabilities long ended are removed (the end of mount-only step 5b, decision 98)
+
+Issuing a capability removes up to 16 that ended a day ago or more (`Edit::issue_capability`, M.41). One test, red before
+the code (all 20 left), then green with the edit's tests, 41 of 41; the suite once, 884 of 884, on neptune (private prefix:
+Dannan 0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a.
+
 ## 2026-12-25: the sessions of a capability that has gone are ended (mount-only step 5b, third part)
 
 `client::OpenSessions` reads the capabilities of the open sessions again when the head moves and as each opens, and ends

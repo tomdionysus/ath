@@ -423,6 +423,7 @@ with these. "Its store node" is the one it is connected to.
   one id in anything else, the merge takes the same one on every node.
   - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
     of that generation. A capability is not changed once issued: other terms are another capability. Revoking is for good.
+    Issuing one also removes up to 16 of those that ended a day ago or more, by the issuing node's clock.
   - **A client is admitted** only with the certificate the capability was issued to, while it is neither revoked nor
     ended and its proof is right. The proof is over the volume's name too, so one volume's capability is no use on another.
     A client refused is told only that it may not connect; the store node's log says why.

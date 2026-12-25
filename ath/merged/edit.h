@@ -87,7 +87,8 @@ class Edit {
 
   // Writes a client's capability as this change's own, not revoked, whatever `entry` says of either:
   // exists for an id there is, invalid when it cannot be stored (capability_fault), and stale or
-  // not_directory for a root that is not that directory.
+  // not_directory for a root that is not that directory. Removes up to capabilities_removed_max of those
+  // that ended capability_kept_ms ago or more: only issuing adds to them, so they stay few (decision 98).
   meta::Reply<> issue_capability(const CapabilityKey& id, CapabilityEntry entry);
   // Revokes one for good: no_entry when there is none, and nothing changed when it was already.
   meta::Reply<> revoke_capability(const CapabilityKey& id);
@@ -179,6 +180,7 @@ class Edit {
 
   void put(const std::string& key, Item value);
   void erase(const std::string& key);
+  void remove_ended_capabilities();
   void put_record(const FileRecord& record);
   // Moves a directory's counts by the deltas given and sets its mtime and ctime.
   void touch_directory(meta::Ino dir, int64_t entries, int64_t subdirs);

@@ -295,6 +295,43 @@ TEST_F(MergedEditTest, ACapabilityIsRevokedForGood) {  // M.41
   EXPECT_EQ(run([&](Edit& e) { return e.issue_capability(id, entry); }).error, Error::exists);
 }
 
+TEST_F(MergedEditTest, IssuingACapabilityRemovesThoseEndedADayAgoAFewAtATime) {  // M.41, decision 98
+  const Attr dir = make(root_ino, "d", directory());
+  constexpr uint64_t now_ms = 1'800'000'000'000;
+  const auto ends = [&](uint64_t at_ms) {
+    auto entry = capability_for({dir.ino, dir.generation});
+    entry.expires_ms = at_ms;
+    return entry;
+  };
+  // Those that stay: one ended for a moment less than a day, that one's like revoked, and one not ended.
+  const CapabilityKey recent{1}, revoked{2}, standing{3};
+  ASSERT_TRUE(run([&](Edit& e) { return e.issue_capability(recent, ends(now_ms - capability_kept_ms + 1)); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.issue_capability(revoked, ends(now_ms - capability_kept_ms + 1)); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.revoke_capability(revoked); }).ok());
+  ASSERT_TRUE(run([&](Edit& e) { return e.issue_capability(standing, ends(now_ms + 1)); }).ok());
+  std::vector<CapabilityKey> old;
+  for (uint8_t i = 0; i < capabilities_removed_max + 4; ++i) {
+    old.push_back(CapabilityKey{9, i});
+    ASSERT_TRUE(run([&](Edit& e) { return e.issue_capability(old.back(), ends(now_ms - capability_kept_ms)); }).ok());
+  }
+  const auto left = [&] { return std::count_if(old.begin(), old.end(), [&](const CapabilityKey& id) { return has(capability_key(id)); }); };
+  const auto issue_at_now = [&](const CapabilityKey& id, uint64_t sequence) {
+    Edit change(tree, root, store, stamp(static_cast<int64_t>(now_ms) * 1'000'000, 1, sequence), 1, draws.draw());
+    const auto got = change.issue_capability(id, ends(now_ms + 5));
+    keep(change);
+    return got.error;
+  };
+
+  // One refused changes nothing.
+  EXPECT_EQ(issue_at_now(standing, 1000), Error::exists);
+  EXPECT_EQ(left(), 20);
+  EXPECT_EQ(issue_at_now(CapabilityKey{4}, 1001), Error::none);
+  EXPECT_EQ(left(), 4);
+  EXPECT_EQ(issue_at_now(CapabilityKey{5}, 1002), Error::none);
+  EXPECT_EQ(left(), 0);
+  for (const CapabilityKey& id : {recent, revoked, standing, CapabilityKey{4}, CapabilityKey{5}}) EXPECT_TRUE(has(capability_key(id))) << int{id[0]};
+}
+
 // What a file's metadata costs a node that holds the whole tree: the bytes of the tree's nodes, over
 // its files. In proportion to the files, whatever each one holds, so a volume's metadata can be
 // foretold from its count of files and pieces. The figures are kept as the test's properties.

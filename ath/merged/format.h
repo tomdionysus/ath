@@ -344,6 +344,9 @@ struct CapabilityEntry {
 };
 // The most users, and the most groups, one names.
 inline constexpr size_t capability_ids_max = 8192;
+// How long one is kept after it ends, since the nodes' clocks differ; and the most that one issue removes.
+inline constexpr uint64_t capability_kept_ms = 24 * 60 * 60 * 1000;
+inline constexpr size_t capabilities_removed_max = 16;
 // Why a capability cannot be stored, or nothing when it can.
 std::optional<std::string> capability_fault(const CapabilityEntry& entry);
 
