@@ -179,11 +179,26 @@ Table full() {
 }
 
 TEST(LockTableForm, ReadsBackAsWritten) {
-  for (const Table& table : {Table{}, full()}) {
+  Table floored = full();
+  floored.set_floor();
+  for (const Table& table : {Table{}, full(), floored}) {
     const auto back = Table::decode(table.encode());
     ASSERT_TRUE(back);
     EXPECT_EQ(*back, table);
+    EXPECT_EQ(back->has_floor(), table.has_floor());
   }
+}
+
+// Whether the fence has the floor is the byte after the version.
+TEST(LockTableForm, RefusesAFloorMarkThatIsNeitherYesNorNo) {
+  data::Bytes bytes = full().encode();
+  ASSERT_EQ(bytes.at(1), 0);
+  bytes.at(1) = 1;
+  const auto marked = Table::decode(bytes);
+  ASSERT_TRUE(marked);
+  EXPECT_TRUE(marked->has_floor());
+  bytes.at(1) = 2;
+  EXPECT_FALSE(Table::decode(bytes));
 }
 
 TEST(LockTableForm, RefusesACutOrAnExtendedForm) {
@@ -202,9 +217,9 @@ TEST(LockTableForm, RefusesAnotherVersion) {
 }
 
 // One owner's entry is the lease (16), the kind (1), the id (8), the process (4), a count (4), then its
-// ranges of 17 each: first (8), last (8), mode (1). Before it: the version (1), an empty clock's count
-// (4) and the owners' count (4).
-constexpr size_t owner_at = 9;
+// ranges of 17 each: first (8), last (8), mode (1). Before it: the version (1), the floor's mark (1), an
+// empty clock's count (4) and the owners' count (4).
+constexpr size_t owner_at = 10;
 constexpr size_t ranges_at = owner_at + 33;
 
 data::Bytes one_owner(Ranges ranges) {

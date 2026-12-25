@@ -55,13 +55,10 @@ Next, in order:
      reading only. A removed table's fence is first joined into a kept floor clock, which a request that finds no
      table waits for. `held_by_all()` was dropped: Dagda says it does not promise what is needed. Dannan's
      conditional forget is proposed for 0.16.0, its maintainer's yes awaited; until then a table is cleared and not
-     forgotten. IN PROGRESS, uncommitted in the tree, not
-     built: part a, reading the floor. Done: `Table::has_floor`/`set_floor` (not yet in encode and decode),
-     `Registers::read_floor`, the fakes, seven tests in `lock_locks_test.cpp`. Left: a takeover's test, the form's and
-     the adapter's tests, a stub of `AgreedLockRegisters::read_floor`, RED; then the form's byte, a floor name
-     and form in `register_form`, `run_take` and `hold_over` waiting for fence and floor together, `Mine` keeping
-     whether its holder's head reached the floor, and gives and records marking the table only then; GREEN, the
-     suite, `check`. Then part b: the collector, `raise_floor` and removing a table.
+     forgotten. Part a, reading the floor, is DONE (`TODO/COMPLETED.md`,
+     2026-12-25, 994 of 994). NEXT, part b, the collector: `raise_floor` and removing a table on `lock::Registers`, red
+     tests first (the paper lists them); then the places released, bounded, collected in a batch; then the walk of the
+     node's own acceptor store at start and after a member is retired. Clear and do not forget until Dannan's call ships.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
@@ -1038,5 +1035,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 101. A removed lock table's fence is kept in a floor clock, and a table says whether its fence has the floor
     (2026-12-25; Dagda's suggestion). `held_by_all()` was dropped: it counts any of a holder's heads, and waits for a
     member that is away. The floor is read after the holder has written itself in, never before, since a lock taken,
-    given up and collected in between would be missed. The mark goes into the table's form version 1, not a
+    given up and collected in between would be missed. A give sets the mark only if its holder's head reached the
+    floor and the holder is still in the table; an fsync's record never sets it, since its clock may be older than the
+    table. The mark goes into the table's form version 1, not a
     version 2: no release and no installed node has ever written a table.

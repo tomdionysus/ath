@@ -116,6 +116,7 @@ void Table::raise(const dagda::heads::HeadClock& clock) {
 data::Bytes Table::encode() const {
   Writer out;
   out.u8(form_version);
+  out.u8(_has_floor ? 1 : 0);
   dagda::heads::encode_clock(out, _fence);
   out.u32(static_cast<uint32_t>(_owners.size()));
   for (const auto& [owner, held] : _owners) {
@@ -137,7 +138,10 @@ std::optional<Table> Table::decode(std::span<const uint8_t> bytes) {
   try {
     Reader in(bytes);
     if (in.u8() != form_version) return std::nullopt;
+    const uint8_t floor = in.u8();
+    if (floor > 1) return std::nullopt;
     Table table;
+    table._has_floor = floor == 1;
     table._fence = dagda::heads::decode_clock(in);
     // A count is not trusted with memory: each entry it promises is read before the next is made.
     const uint32_t owners = in.u32();

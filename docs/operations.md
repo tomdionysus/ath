@@ -282,6 +282,9 @@ P.1 and P.5, and these additions.
   - Giving up a write lock, or turning it into a read lock, first commits what the file has buffered, waits until a
     majority of the nodes hold this node's head, and records with the lock how far that head goes. A request is
     granted only once its own node's head has come that far.
+  - The same holds after the lock's register has been removed: how far the heads of all removed locks went is kept in
+    one place, the floor. A request on a lock with no record of its own that covers the floor waits until its node's
+    head has come as far as that too, so it may wait for a write it did not need.
   - `fsync` of a file on which the mount holds a write lock does and records the same before it returns, so what it
     made durable is read by the next holder even if this one dies.
   - A mount holds its locks by a lease it renews while it has any. A lease not renewed for its period, and a margin,

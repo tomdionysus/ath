@@ -127,6 +127,9 @@ class RegisterLocks final : public Locks {
     uint32_t pid = 0;
     // The first is under way.
     std::deque<RequestPtr> queue;
+    // This node's head has come as far as the fence and the floor since the holder began to hold what it
+    // has. Means nothing while it holds nothing.
+    bool floored = false;
     // Held locks when the lease was found ended.
     bool lost = false;
   };
@@ -175,8 +178,13 @@ class RegisterLocks final : public Locks {
   // as held; then answers once the fence is reached.
   void run_over(const RequestPtr& request, Mine& mine);
   void move_over(const RequestPtr& request, bool ended);
-  void confirm_over(const RequestPtr& request, const Ranges& held, const dagda::heads::HeadClock& fence);
-  void hold_over(const RequestPtr& request, const dagda::heads::HeadClock& fence);
+  void confirm_over(const RequestPtr& request, const Table& table);
+  void hold_over(const RequestPtr& request, const Table& table);
+  // Waits until this node's head has come as far as the fence of `table`, and as the floor where the
+  // table's fence may not have it. `table` is as the holder's own change left it, or a later one: the
+  // floor is read only once the holder is in the table, since a lock taken, given up and removed before
+  // that raises it.
+  void reach(const RequestPtr& request, const Table& table, std::function<void(bool reached)> next);
   void run_give(const RequestPtr& request, Mine& mine);
   void run_record(const RequestPtr& request);
   void publish(const RequestPtr& request);

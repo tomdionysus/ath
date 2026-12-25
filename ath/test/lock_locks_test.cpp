@@ -11,6 +11,8 @@
 //   granted or interrupted, and an interrupted one holds nothing;
 // - a write lock given up publishes the head first and raises the fence; a read lock publishes nothing;
 //   a lock is granted only once this node's head covers the fence, and given back when it does not;
+// - so it is when the table was removed and its fence is in the floor alone: the floor is read once the
+//   holder is in the table, unless the table's fence has it, and only a holder that reached it says so;
 // - fsync under a write lock raises the fence, and under none does nothing;
 // - a name in a directory has a lock of its own, and a confirm raises its fence only while the cluster's
 //   table still has the lock, keeps the lock, and fails or times out otherwise (M.15, decision 76);
@@ -99,6 +101,17 @@ struct Mount {
   std::optional<Fault> unlock(uint64_t holder, uint64_t first = 0, uint64_t last = whole) {
     const auto got = std::make_shared<std::optional<Fault>>();
     locks.unlock(file, {Kind::record, holder}, first, last, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.drain();
+    return *got;
+  }
+  // As unlock, the table being removed before anybody hears that it changed.
+  std::optional<Fault> locks_given_up_and_removed(uint64_t holder) {
+    const auto got = std::make_shared<std::optional<Fault>>();
+    locks.unlock(file, {Kind::record, holder}, 0, whole, 5s, world.io.get_executor(), [got](Outcome<> outcome) { *got = outcome.fault; });
+    world.io.restart();
+    while (world.cluster.table(file).fence().empty() && world.io.poll_one() > 0) {
+    }
+    world.cluster.remove(file);
     world.drain();
     return *got;
   }
@@ -293,6 +306,112 @@ TEST_F(LocksTest, ATryWhoseHeadNeverCoversTheFenceGivesTheLockBack) {
   world.drain();
   EXPECT_EQ(first_answer, Fault::conflict);
   EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+TEST_F(LocksTest, ALockOnATableThatWasRemovedWaitsForWhatItsLastHolderWrote) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.cluster.remove(file);
+  b.locks.lock(b.want(1, Mode::read), world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  b.fence.advance(clock_of(1, 5));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ALockTakenGivenUpAndRemovedJustBeforeTheChangeIsWaitedFor) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.drain();
+  ASSERT_FALSE(first_answer);
+  ASSERT_EQ(b.registers.floor_reads, 0) << "a floor read before the change is made may be too old";
+  ASSERT_EQ(a.locks_given_up_and_removed(1), Fault::none);
+  world.pass(10s);
+  EXPECT_FALSE(first_answer);
+  b.fence.advance(clock_of(1, 5));
+  world.pass(10s);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, AnOwnerThatDiedBeforeItReachedTheFloorLeavesItToTheNext) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.cluster.remove(file);
+  // A mount that wrote itself in, and died.
+  Table left;
+  const LeaseId dead{9};
+  left.set({dead, Kind::record, 1}, 10, {{0, whole, Mode::write}});
+  world.cluster.put(file, left);
+  b.locks.lock(b.want(1, Mode::write), world.io.get_executor(), b.into(first_answer));
+  world.pass(10s);
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 1u);
+  b.fence.advance(clock_of(1, 5));
+  world.pass(10s);
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, AFenceRaisedByAHolderThatReachedTheFloorHasIt) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(a.registers.floor_reads, 1);
+  EXPECT_FALSE(world.cluster.table(file).has_floor());
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  EXPECT_TRUE(world.cluster.table(file).has_floor());
+  ASSERT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(b.registers.floor_reads, 0);
+}
+
+TEST_F(LocksTest, AnUnlockAskedAgainAfterTheTableWentDoesNotClaimTheFloor) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.registers.lose_answers = 1;
+  a.unlock(1);
+  ASSERT_EQ(a.registers.lose_answers, 0);
+  ASSERT_TRUE(world.cluster.table(file).owners().empty()) << "made, though its answer was lost";
+  // Before it is asked again, another has the lock, writes, and gives it up, and the table goes.
+  b.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  b.fence.advance(clock_of(2, 9));
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  world.cluster.remove(file);
+  const int made = a.registers.made;
+  world.pass(5s);
+  ASSERT_GT(a.registers.made, made) << "asked again";
+  a.locks.lock(a.want(2, Mode::write), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  a.fence.advance(clock_of(2, 9));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ATableOnlyEverReadLockedDoesNotHaveTheFloor) {
+  ASSERT_EQ(a.try_lock(1, Mode::read), Fault::none);
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  EXPECT_FALSE(world.cluster.table(file).has_floor());
+  ASSERT_EQ(b.try_lock(1, Mode::read), Fault::none);
+  EXPECT_EQ(b.registers.floor_reads, 1);
+}
+
+TEST_F(LocksTest, ATryThatCannotReadTheFloorGivesTheLockBack) {
+  a.registers.no_floor = true;
+  EXPECT_EQ(a.try_lock(1, Mode::write), Fault::conflict);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+  EXPECT_FALSE(world.cluster.table(file).has_floor());
+}
+
+TEST_F(LocksTest, AWaiterThatCannotReadTheFloorIsGrantedOnceItCan) {
+  a.registers.no_floor = true;
+  a.locks.lock(a.want(1, Mode::write), world.io.get_executor(), a.into(first_answer));
+  world.pass(2s);
+  EXPECT_FALSE(first_answer);
+  a.registers.no_floor = false;
+  world.pass(10s);
+  EXPECT_EQ(first_answer, Fault::none);
 }
 
 TEST_F(LocksTest, AnFsyncUnderAWriteLockRaisesTheFence) {
@@ -845,6 +964,24 @@ TEST_F(TakeOverTest, ALockTakenOverIsHeldOnAfterItsOldLeaseHasEnded) {
   EXPECT_EQ(next.unlock(1), Fault::none);
   world.drain();
   EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(TakeOverTest, ALockTakenOverWaitsForTheFloorAndDoesNotClaimItUnreached) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(a.unlock(1), Fault::none);
+  world.cluster.remove(file);
+  old.fence.advance(clock_of(1, 5));
+  ASSERT_EQ(old.try_lock(1, Mode::write, 0, 9), Fault::none);
+  const Got got = take_over(1);
+  EXPECT_FALSE(*got);
+  world.pass(6s);
+  EXPECT_EQ(fault(got), Fault::timed_out);
+  ASSERT_EQ(held(after, 1), low);
+  // Given up by a node whose head never came as far as the floor.
+  ASSERT_EQ(next.unlock(1), Fault::none);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+  EXPECT_FALSE(world.cluster.table(file).has_floor());
 }
 
 TEST_F(TakeOverTest, TheOldLeaseStandsForThePeriodAndTheMarginOnThisNodesClock) {

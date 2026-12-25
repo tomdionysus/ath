@@ -19,8 +19,11 @@ again. While a node holds several heads, `own_head` takes the one with the most 
 lower hash. So a node on head H1, which covers the fence, can take a concurrent H2 that does not, with as many of its own
 commits and a lower hash, and read H2 until the fold. A holder then reads old bytes under its lock, and its next commit
 extends H2, so an append lands by the old size. Without a lock, a file seen can vanish and come back.
-The likely mend is Dagda's: on a tie stay with the head already served, or one that covers it. A node's commits extend its own
-head, so no other head should carry more of them. To be proved in Dagda, not here.
+Dagda confirms it (2026-12-25), and a second way in: a commit made on H1 is accepted beside a peer's descendant of H1 that was
+already served, carries one more own commit, and wins. The mend needs both: on a tie stay with the head served or one that
+covers it, and take an own commit only while its parent is still a head. It is recommended for 0.9.0; LDC rules. The promise
+will be for as long as the process runs, except a head set aside, a recovery or a restored copy. Open for Ath: what a mount
+does with the locks it holds when one of those happens.
 
 ## When a table may go
 
@@ -41,8 +44,10 @@ table without it (a take, a move):
 2. only then reads the floor. Read before the write, it could miss a lock taken, given up and collected in between;
 3. waits until its own head covers the fence and the floor together.
 
-A give that raises the fence marks the table as having the floor: the holder's head had covered the floor when it was
-granted, and the clock it publishes covers that head. So no write is added, only the floor's read, on a table's first write
+A give that raises the fence marks the table as having the floor, if the holder's head had covered the floor (a move ended
+by its caller may hold a lock before that) and the holder is still in the table: a give asked again after a lost answer may
+find the table gone and begun anew, with a floor its clock does not cover. An fsync's record never marks: its clock may
+have been taken before the table went, and the mark only saves a read. So no write is added, only the floor's read, on a table's first write
 lock; a file only ever read-locked reads it each time. A first owner that dies leaves no mark, and the next one reads the
 floor for itself. The mark is a field of the stored form. This leans on a node's head not going back, as the fence does.
 The price: a lock on a collected name may wait for a write it did not need.

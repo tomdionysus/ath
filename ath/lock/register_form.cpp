@@ -7,6 +7,8 @@
 
 #include "ath/lock/register_form.h"
 
+#include <algorithm>
+
 #include "ath/meta/rules.h"
 #include "dannan/net/codec.h"
 
@@ -20,7 +22,9 @@ using dannan::net::Writer;
 constexpr uint8_t table_tag = 1;
 constexpr uint8_t lease_tag = 2;
 constexpr uint8_t entry_tag = 3;
+constexpr uint8_t floor_tag = 4;
 constexpr uint8_t lease_version = 1;
+constexpr uint8_t floor_version = 1;
 
 }  // namespace
 
@@ -74,6 +78,29 @@ std::optional<uint64_t> decode_lease(std::span<const uint8_t> bytes) {
     const uint64_t count = in.u64();
     in.finish();
     return count;
+  } catch (const DecodeError&) {
+    return std::nullopt;
+  }
+}
+
+data::Bytes floor_name() { return {floor_tag}; }
+
+data::Bytes encode_floor(const dagda::heads::HeadClock& floor) {
+  Writer out;
+  out.u8(floor_version);
+  dagda::heads::encode_clock(out, floor);
+  return out.take();
+}
+
+std::optional<dagda::heads::HeadClock> decode_floor(std::span<const uint8_t> bytes) {
+  try {
+    Reader in(bytes);
+    if (in.u8() != floor_version) return std::nullopt;
+    dagda::heads::HeadClock floor = dagda::heads::decode_clock(in);
+    in.finish();
+    // As a table's fence is: only what encode_floor makes is taken.
+    if (const data::Bytes again = encode_floor(floor); !std::equal(again.begin(), again.end(), bytes.begin(), bytes.end())) return std::nullopt;
+    return floor;
   } catch (const DecodeError&) {
     return std::nullopt;
   }

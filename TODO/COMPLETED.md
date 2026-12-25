@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## 2026-12-25: a lock waits for the floor (collection of the lock registers, part a, decision 101)
+
+A lock table says whether its fence has the floor, the join of the fences of every table removed. A take or a move onto one
+that has not reads the floor once the holder is in the table, and waits until this node's head covers both (M.16).
+`Registers::read_floor`, `Table::has_floor`, the floor's name and form in `register_form`, with its fuzz target. The table's
+form stays at version 1, being unreleased. Nothing removes a table or raises the floor yet: that is part b.
+Eleven new tests and four changed ones: fourteen red over stubs, the fifteenth (an unlock asked again after the table went) red
+before its guard; then 104 of 104 green in those files, and the suite once, 994 of 994, on neptune (private prefix: Dannan
+0.15.0, Dagda 31dd64440). `check` passes. `release` waits for Dagda's tag, as in 5a. Without a test of its own: that an
+fsync's record does not mark the table.
+
 ## 2026-12-25: a client's quota is held to (the end of mount-only step 5d, decision 100)
 
 `client::Session` refuses a make, a write, an append and the setting of an attribute with `EDQUOT` when they would pass the

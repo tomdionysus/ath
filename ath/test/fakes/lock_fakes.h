@@ -53,6 +53,13 @@ class LockCluster {
       boost::asio::post(watcher.executor, [changed = watcher.changed, place] { changed(place); });
     }
   }
+  // Removes a table as its collector does: the floor covers its fence first.
+  void remove(const lock::Place& place) {
+    const lock::Table gone = table(place);
+    for (const auto& [author, sequence] : gone.fence()) _floor[author] = std::max(_floor[author], sequence);
+    _tables.erase(place);
+  }
+  const dagda::heads::HeadClock& floor() const { return _floor; }
   lock::LeaseCount lease(const lock::LeaseId& id) const {
     const auto found = _leases.find(id);
     return found == _leases.end() ? lock::LeaseCount{} : lock::LeaseCount{found->second};
@@ -78,6 +85,7 @@ class LockCluster {
     lock::Executor executor;
     std::function<void(const lock::Place&)> changed;
   };
+  dagda::heads::HeadClock _floor;
   std::map<lock::Place, data::Bytes> _tables;
   std::map<lock::LeaseId, uint64_t> _leases;
   std::map<uint64_t, Watcher> _watchers;
@@ -98,6 +106,11 @@ class RegistersFake final : public lock::Registers {
     ++reads;
     answer(executor, std::move(done), cut_off ? unreached<lock::Table>() : lock::Outcome<lock::Table>::success(_cluster.table(place)));
   }
+  void read_floor(lock::Deadline, lock::Executor executor, lock::Done<lock::Outcome<dagda::heads::HeadClock>> done) override {
+    ++floor_reads;
+    answer(executor, std::move(done),
+           cut_off || no_floor ? unreached<dagda::heads::HeadClock>() : lock::Outcome<dagda::heads::HeadClock>::success(_cluster.floor()));
+  }
   void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline, lock::Executor executor,
                     lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override {
     ++lease_changes;
@@ -114,6 +127,9 @@ class RegistersFake final : public lock::Registers {
 
   // While set, this node reaches no majority: nothing is written or read.
   bool cut_off = false;
+  // While set, the floor alone is not answered by a majority.
+  bool no_floor = false;
+  int floor_reads = 0;
   // The next so many changes are made, and answered as in doubt.
   int lose_answers = 0;
 

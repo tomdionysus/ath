@@ -44,6 +44,14 @@ bool holds_write(const Ranges& ranges) {
   return std::any_of(ranges.begin(), ranges.end(), [](const Range& range) { return range.mode == Mode::write; });
 }
 
+// Raises the fence by the head of a holder giving up a write lock, which has the floor if that holder's
+// head had come as far. A give asked again, whose first asking was made after all, may find the table
+// removed or begun anew since: then the owner is not in it, and the clock may be behind the floor.
+void raise_by(Table& table, const Owner& owner, const HeadClock& clock, bool floored) {
+  if (floored && !table.held(owner).empty()) table.set_floor();
+  table.raise(clock);
+}
+
 }  // namespace
 
 struct RegisterLocks::Request {
@@ -489,12 +497,12 @@ void RegisterLocks::run_take(const RequestPtr& request, Mine& mine) {
   const bool settle = request->written;
   _registers.change(
       request->place,
-      [owner, pid = request->pid, range = request->range, target, raise = request->raise, ended = request->ended,
+      [owner, pid = request->pid, range = request->range, target, raise = request->raise, floored = mine.floored, ended = request->ended,
        settle](const Table& now) -> std::optional<Table> {
         Table next = now;
         for (const LeaseId& lease : ended) next.drop(lease);
         if (next.conflict(owner, range)) return settle ? std::optional<Table>(std::move(next)) : std::nullopt;
-        if (raise) next.raise(*raise);
+        if (raise) raise_by(next, owner, *raise, floored);
         next.set(owner, pid, target);
         return next;
       },
@@ -513,12 +521,28 @@ void RegisterLocks::run_take(const RequestPtr& request, Mine& mine) {
         const Mine& holding = _files[request->place].holders[request->holder];
         // Bytes this holder already had were nobody else's to write.
         if (holds_all(holding.held, request->range.first, request->range.last)) return taken(request);
-        _fence.reach(outcome.value.value.fence(), _timing.call, _strand, step<Outcome<>>(request, [this, request](Outcome<> reached) {
-                       if (reached.ok()) return taken(request);
-                       if (request->waits) return give_back(request, true);
-                       give_up(request, Fault::conflict, "what the last holder wrote has not come");
-                     }));
+        reach(request, outcome.value.value, [this, request](bool reached) {
+          if (reached) return taken(request);
+          if (request->waits) return give_back(request, true);
+          give_up(request, Fault::conflict, "what the last holder wrote has not come");
+        });
       }));
+}
+
+void RegisterLocks::reach(const RequestPtr& request, const Table& table, std::function<void(bool reached)> next) {
+  const auto wait = [this, request, next](const HeadClock& clock) {
+    _fence.reach(clock, _timing.call, _strand, step<Outcome<>>(request, [this, request, next](Outcome<> reached) {
+                   if (reached.ok()) _files[request->place].holders[request->holder].floored = true;
+                   next(reached.ok());
+                 }));
+  };
+  if (table.has_floor()) return wait(table.fence());
+  _registers.read_floor(_timing.call, _strand, step<Outcome<HeadClock>>(request, [table, wait, next](Outcome<HeadClock> floor) {
+                          if (!floor.ok()) return next(false);
+                          Table both = table;
+                          both.raise(floor.value);
+                          wait(both.fence());
+                        }));
 }
 
 void RegisterLocks::taken(const RequestPtr& request) {
@@ -643,42 +667,44 @@ void RegisterLocks::move_over(const RequestPtr& request, bool ended) {
         }
         if (ended || !outcome.value.changed) {
           request->written = false;
-          return hold_over(request, outcome.value.value.fence());
+          return hold_over(request, outcome.value.value);
         }
         request->written = true;
-        confirm_over(request, outcome.value.value.held(owner), outcome.value.value.fence());
+        confirm_over(request, outcome.value.value);
       }));
 }
 
-void RegisterLocks::confirm_over(const RequestPtr& request, const Ranges& held, const HeadClock& fence) {
-  _registers.read_lease(request->from, _timing.call, _strand, step<Outcome<LeaseCount>>(request, [this, request, held, fence](Outcome<LeaseCount> read) {
+void RegisterLocks::confirm_over(const RequestPtr& request, const Table& table) {
+  _registers.read_lease(request->from, _timing.call, _strand, step<Outcome<LeaseCount>>(request, [this, request, table](Outcome<LeaseCount> read) {
                           if (!read.ok()) return again(request);
                           // It may have ended before the change was made, and an end is never undone.
                           if (!read.value) return move_over(request, true);
                           // Lost with this node's own lease, meanwhile.
                           if (!_lease || _lease->id != request->under) return run(request);
                           Mine& mine = _files[request->place].holders[request->holder];
-                          mine.held = held;
+                          // Held from here on, though the head may never come as far.
+                          if (mine.held.empty()) mine.floored = false;
+                          mine.held = table.held(owner_of(request->holder));
                           mine.pid = request->pid;
                           request->written = false;
-                          hold_over(request, fence);
+                          hold_over(request, table);
                         }));
 }
 
-void RegisterLocks::hold_over(const RequestPtr& request, const HeadClock& fence) {
+void RegisterLocks::hold_over(const RequestPtr& request, const Table& table) {
   if (request->over) return leave(request);
   if (_files[request->place].holders[request->holder].held.empty()) {
     answer(request, Fault::failed, "the lock was lost with the lease it was under");
     return leave(request);
   }
-  _fence.reach(fence, _timing.call, _strand, step<Outcome<>>(request, [this, request](Outcome<> reached) {
-                 if (!reached.ok()) return again(request);
-                 const Mine& mine = _files[request->place].holders[request->holder];
-                 if (mine.lost || !good()) return run(request);
-                 *request->moved = {_lease->id, mine.held};
-                 answer(request, Fault::none, "");
-                 leave(request);
-               }));
+  reach(request, table, [this, request](bool reached) {
+    if (!reached) return again(request);
+    const Mine& mine = _files[request->place].holders[request->holder];
+    if (mine.lost || !good()) return run(request);
+    *request->moved = {_lease->id, mine.held};
+    answer(request, Fault::none, "");
+    leave(request);
+  });
 }
 
 void RegisterLocks::run_give(const RequestPtr& request, Mine& mine) {
@@ -695,9 +721,9 @@ void RegisterLocks::run_give(const RequestPtr& request, Mine& mine) {
   request->changing = true;
   _registers.change(
       request->place,
-      [owner = owner_of(request->holder), pid = mine.pid, target, raise = request->raise](const Table& now) -> std::optional<Table> {
+      [owner = owner_of(request->holder), pid = mine.pid, target, raise = request->raise, floored = mine.floored](const Table& now) -> std::optional<Table> {
         Table next = now;
-        if (raise) next.raise(*raise);
+        if (raise) raise_by(next, owner, *raise, floored);
         next.set(owner, pid, target);
         return next;
       },
@@ -727,6 +753,7 @@ void RegisterLocks::run_record(const RequestPtr& request) {
       [raise = *request->raise, confirms = request->confirms](const Table& now) -> std::optional<Table> {
         if (confirms && now.held(confirms->first) != confirms->second) return std::nullopt;
         Table next = now;
+        // Says nothing of the floor: the table may have been removed since this clock was taken.
         next.raise(raise);
         return next;
       },

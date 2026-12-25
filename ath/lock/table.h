@@ -101,6 +101,10 @@ class Table {
   // The fence: joined, never lowered.
   const dagda::heads::HeadClock& fence() const noexcept { return _fence; }
   void raise(const dagda::heads::HeadClock& clock);
+  // Whether the fence covers the floor, the fences of every table removed before this one was begun. A
+  // table never written does not say so, and whoever relies on its fence reads the floor too.
+  bool has_floor() const noexcept { return _has_floor; }
+  void set_floor() noexcept { _has_floor = true; }
 
   data::Bytes encode() const;
   // The table `bytes` hold, or none for anything encode did not make.
@@ -111,6 +115,7 @@ class Table {
  private:
   std::map<Owner, Held> _owners;
   dagda::heads::HeadClock _fence;
+  bool _has_floor = false;
 };
 
 }  // namespace ath::lock

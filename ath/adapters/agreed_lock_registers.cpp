@@ -38,6 +38,11 @@ struct LeaseForm {
   static std::optional<Bytes> write(const Value& count) { return count ? std::optional<Bytes>(lock::encode_lease(*count)) : std::nullopt; }
 };
 
+struct FloorForm {
+  using Value = dagda::heads::HeadClock;
+  static std::optional<Value> read(const std::optional<Bytes>& held) { return held ? lock::decode_floor(*held) : std::optional<Value>(std::in_place); }
+};
+
 // The value a majority was read to hold, or made to.
 template <typename Form>
 Outcome<typename Form::Value> value_of(const dannan::agree::Outcome& outcome) {
@@ -90,6 +95,10 @@ void AgreedLockRegisters::change(const lock::Place& place, TableEdit edit, lock:
 
 void AgreedLockRegisters::read(const lock::Place& place, lock::Deadline deadline, lock::Executor executor, lock::Done<Outcome<lock::Table>> done) {
   _registers.read(lock::table_name(place), deadline, std::move(executor), reading<TableForm>(std::move(done)));
+}
+
+void AgreedLockRegisters::read_floor(lock::Deadline deadline, lock::Executor executor, lock::Done<Outcome<dagda::heads::HeadClock>> done) {
+  _registers.read(lock::floor_name(), deadline, std::move(executor), reading<FloorForm>(std::move(done)));
 }
 
 void AgreedLockRegisters::change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline deadline, lock::Executor executor,

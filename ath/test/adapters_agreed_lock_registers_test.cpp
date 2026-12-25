@@ -199,6 +199,32 @@ TEST_F(AgreedLockRegistersTest, AChangeInDoubtSaysSoAndIsSettledByAskingAgain) {
   EXPECT_EQ(seen.value, *lock_it(Table()));
 }
 
+TEST_F(AgreedLockRegistersTest, TheFloorIsReadOnEveryNodeAndIsEmptyBeforeItIsWritten) {
+  using dagda::heads::HeadClock;
+  const auto floor = [this](size_t node) {
+    return ask<HeadClock>([&](auto executor, auto done) { nodes.at(node)->locks.read_floor(deadline, executor, done); });
+  };
+  const auto empty = floor(1);
+  ASSERT_TRUE(empty.ok()) << empty.message;
+  EXPECT_TRUE(empty.value.empty());
+
+  dagda::heads::NodeId author;
+  author.bytes.fill(3);
+  const HeadClock clock{{author, 12}};
+  put_raw(lock::floor_name(), lock::encode_floor(clock));
+  for (size_t n = 0; n < nodes.size(); ++n) {
+    const auto seen = floor(n);
+    ASSERT_TRUE(seen.ok()) << seen.message;
+    EXPECT_EQ(seen.value, clock) << "node " << n;
+  }
+  EXPECT_FALSE(lock::place_named(lock::floor_name()));
+
+  put_raw(lock::floor_name(), data::Bytes{99, 1, 2});
+  EXPECT_EQ(floor(0).fault, Fault::invalid);
+  for (size_t other : {size_t{1}, size_t{2}}) cluster.block(0, other);
+  EXPECT_EQ(floor(0).fault, Fault::unavailable);
+}
+
 TEST_F(AgreedLockRegistersTest, BytesThatDoNotReadBackAreRefusedAndKept) {
   const data::Bytes strange{99, 1, 2};
   put_raw(lock::table_name(file), strange);

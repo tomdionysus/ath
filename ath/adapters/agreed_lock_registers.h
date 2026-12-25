@@ -38,6 +38,7 @@ class AgreedLockRegisters final : public lock::Registers {
   void change(const lock::Place& place, TableEdit edit, lock::Deadline deadline, lock::Executor executor,
               lock::Done<lock::Outcome<lock::Stands<lock::Table>>> done) override;
   void read(const lock::Place& place, lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::Table>> done) override;
+  void read_floor(lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<dagda::heads::HeadClock>> done) override;
   void change_lease(const lock::LeaseId& lease, LeaseEdit edit, lock::Deadline deadline, lock::Executor executor,
                     lock::Done<lock::Outcome<lock::Stands<lock::LeaseCount>>> done) override;
   void read_lease(const lock::LeaseId& lease, lock::Deadline deadline, lock::Executor executor, lock::Done<lock::Outcome<lock::LeaseCount>> done) override;

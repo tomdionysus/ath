@@ -81,6 +81,9 @@ class Registers {
   virtual void change(const Place& place, TableEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<Table>>> done) = 0;
   virtual void read(const Place& place, Deadline deadline, Executor executor, Done<Outcome<Table>> done) = 0;
 
+  // The floor: a clock covering the fence of every table that was removed. Empty when none ever was.
+  virtual void read_floor(Deadline deadline, Executor executor, Done<Outcome<dagda::heads::HeadClock>> done) = 0;
+
   virtual void change_lease(const LeaseId& lease, LeaseEdit edit, Deadline deadline, Executor executor, Done<Outcome<Stands<LeaseCount>>> done) = 0;
   virtual void read_lease(const LeaseId& lease, Deadline deadline, Executor executor, Done<Outcome<LeaseCount>> done) = 0;
 
