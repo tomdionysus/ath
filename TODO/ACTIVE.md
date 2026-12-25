@@ -116,8 +116,17 @@ Next, in order:
              - The check, BUILT: `client/capabilities.h`, over a port of those three, the `Mac` and its key, the volume, the wall
                clock, randomness for ids and `any_user`. It issues, revokes, and gives a session its `Capability` for an
                id and the connection's thumbprint, or one refusal whose reason only the log tells.
-             - The watch, NEXT: the open sessions with their capabilities, read again when the head moves; it ends those that
-               no longer stand. Nothing owns the open sessions today.
+             - The watch, NEXT, designed: `client/open_sessions.h`, over `Capabilities`, a strand and a `Schedule`. The root
+               opens an entry for each session (capability id, thumbprint, what ends it), closes it when the client goes,
+               and says when the head has moved. Each look asks `admit` once for each distinct capability; looks asked for
+               during one become one more. A refusal ends that capability's sessions, each once; a fault ends nobody and
+               is looked at again, the wait doubling to 10 s. Opening looks at once, since a revocation may have come
+               between the admission and the opening. It also looks at the earliest end of any open capability: `Session`
+               checks the end only as a request arrives, so an endless lock wait would outlive it. Stopped before the
+               sessions are. Tests, red first: a revocation at a new head ends that client's sessions and no other's; an
+               endless lock wait of a real `Session` ends with it; one that came before the opening is found; the end of
+               the capability ends an endless wait with no head moving; a store at fault ends nobody and is asked again;
+               one closed is not ended; looks asked for together are one more; nothing is called after the stop.
              Left open by it: who removes capabilities that have ended, which nothing else would collect.
            (5c) the connection over Dannan's listener and
            connector. (5d) quota, which needs a design of its own: nothing counts a subtree's usage.
