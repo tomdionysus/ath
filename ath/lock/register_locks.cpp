@@ -493,6 +493,8 @@ void RegisterLocks::run_take(const RequestPtr& request, Mine& mine) {
 void RegisterLocks::taken(const RequestPtr& request) {
   // The change may have been made after the lease ran out: the lock stands only if the lease does.
   if (!good()) return await_lease(request);
+  // Another request may have begun a new lease since, under which the register has nothing of this one.
+  if (_lease->id != request->under) return run(request);
   grant(request);
 }
 

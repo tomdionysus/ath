@@ -753,5 +753,29 @@ TEST_F(ClientLeaseTest, StoppingAnswersAnAskingStillWaiting) {
   EXPECT_EQ(keep(), Fault::cancelled);
 }
 
+TEST_F(LocksTest, ALockWhoseLeaseEndedWhileItWaitedForTheFenceIsTakenAgain) {
+  ASSERT_EQ(b.try_lock(1, Mode::write, 0, 9), Fault::none);
+  b.fence.advance(clock_of(2, 5));
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  a.locks.lock(a.want(1, Mode::write, 0, 9), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_FALSE(first_answer);
+  LeaseId ended{};
+  ended[0] = 1;
+  ended[1] = 1;
+  ASSERT_TRUE(world.cluster.lease(ended));
+  world.cluster.put_lease(ended, std::nullopt);
+  world.pass(11s);
+  // Another holder's request has begun a new lease, which the first one's change was not made under.
+  a.locks.lock(a.want(2, Mode::write, 20, 29), world.io.get_executor(), a.into(second_answer));
+  world.drain();
+  a.fence.advance(clock_of(2, 5));
+  world.pass(5s);
+  ASSERT_EQ(first_answer, Fault::none);
+  LeaseId begun = ended;
+  begun[1] = 2;
+  EXPECT_EQ(world.cluster.table(file).held({begun, Kind::record, 1}), (Ranges{{0, 9, Mode::write}}));
+}
+
 }  // namespace
 }  // namespace ath::lock
