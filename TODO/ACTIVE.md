@@ -44,7 +44,8 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
     1c. The acts `create` and `end` (`node/create`, `node/end`, `adapters/making_marks`, `test/fakes/volume_fakes.h`), behind
         ports with fakes. Still to write: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
         piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
-  Then: record in COMPLETED, commit, push, tell LDC the counts.
+  Then: `create --id` and `end` answer `unavailable`, not `not_found`, for a volume not known here (the conforming paper,
+  "Answered"); record in COMPLETED, commit, push, tell LDC the counts.
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
   `build/wt-hello`, branch `feature/client-identity` off 1b's commit, local commits, not compiled, not pushed: 2a and 2b (one
   commit), and 2e's door (`ClientDoor` asks a function for each volume; the root's list behind it is to be written).

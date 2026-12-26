@@ -114,6 +114,12 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
   `keep` say as "not known", safe to run again (pieces 1c and 7); `LateDataPort::keys` and `keep_as_written` keep a brought
   key at its own stamp (piece 7); a write may name its own count, `ClassedWrite::spread` (piece 4).
 
+- Draft 4g at sha256 bfea9e73, entries 89 to 114 (2026-12-26): no objection. A condition on a key read is on its value or on
+  "nothing held", never written and removed being one kind: Ath's absent lease already reads as ended. `cancelled` means that
+  nothing was sent. Ath declares no fixed domain, and keeps no administrators (decision 57).
+- To do in 1c, from the same round: `create` with `--id` and `end` answer `not_found` for a volume this node does not know. Its
+  entry may not have arrived, so both are to answer `unavailable` and say so; the test first, red.
+
 ## Live hosts
 
 None. `athd` has never been installed and no Ath volume exists, so nothing is migrated. No `athd` is installed before it
