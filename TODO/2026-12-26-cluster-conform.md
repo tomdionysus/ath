@@ -207,7 +207,7 @@ here with its founding and answers once the head is durable on this node. The ro
   Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
 - Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
 
-## Piece 2, worked out (2a, 2b and 2e's door written, not yet run)
+## Piece 2, worked out (2a, 2b and 2e's door done; 2c being written; 2d not begun)
 
 Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
 
@@ -247,8 +247,18 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
   - A Begin answered without a root and its proof is no Begin: the session tries the next store node. A Release in doubt at the
     change is over as made, so that it pays its own debt.
   - `RemoteLocks` forgets what its holders had; a line of an earlier founding is pinned again before its next request, and an
-    unlock still queued in it is answered as made. `fs::Filesystem` fails every handle until it is released, drops what is buffered
-    and tells each descriptor. The mount drops what the kernel caches.
+    unlock still queued in it is answered as made.
+  - `fs::Filesystem::founded` (ff47af3, not compiled): every open handle fails until it is released, what is buffered is dropped and
+    each descriptor told. The state of an inode is replaced whole and not reused, since its number may now be another file's. A
+    read or a seek begun in one founding fails in the next rather than go on in it. A wait for a lock ends as lost, not as
+    interrupted, since nobody interrupted it. Accepted: a lock granted in a narrow race may stand until its holder is forgotten,
+    at the file's close.
+  - The mount, designed and not written. The kernel caches nothing to be dropped: the FUSE session gives entry and attribute
+    timeouts of 0 and opens with direct_io. What must go is what `Mount` itself knows. `Mount::founded` marks every inode the
+    kernel knows, but the root, as an earlier founding's: a request naming one answers ESTALE, on which the kernel looks the
+    name up again, until a new entry names it. It lets go each hold it had, which pays `RemoteVolume`'s debt, and takes a new
+    one when a new entry comes; a hold or a let-go under way at the change is settled again after it. An answer of an earlier
+    founding that arrives after the change is not passed on: a read is asked again, and a change answers EIO.
 - **2d. The node's side of it.** On a new founding the node drops its caches of the volume and closes its clients' connections,
   which connect again and are told. The door learns of it from the root, by a call; it does not watch Dannan itself.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
