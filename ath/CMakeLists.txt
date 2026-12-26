@@ -21,7 +21,9 @@ add_library(ath STATIC
   adapters/making_marks.cpp
   adapters/message_stream.cpp
   adapters/object_piece_store.cpp
+  adapters/served_volumes.cpp
   adapters/sha256_hash.cpp
+  adapters/space_founder.cpp
   adapters/stored_lock_names.cpp
   adapters/stream_connection.cpp
   client/capabilities.cpp

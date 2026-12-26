@@ -13,7 +13,9 @@ add_executable(ath_tests
   adapters_making_marks_test.cpp
   adapters_message_stream_test.cpp
   adapters_object_piece_store_test.cpp
+  adapters_served_volumes_test.cpp
   adapters_sha256_hash_test.cpp
+  adapters_space_founder_test.cpp
   adapters_stored_lock_names_test.cpp
   adapters_stream_connection_test.cpp
   client_capabilities_test.cpp
