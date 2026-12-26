@@ -570,7 +570,7 @@ TEST_F(ClientSessionTest, AWaitForEverEndsWithTheCapabilityItWasAskedUnder) {
   test::CapabilityStoreFake store;
   dannan::test::SeededEntropy entropy{7};
   const dannan::status::ScopedLogger log(std::make_shared<dannan::status::NullSink>(), "clients");
-  Capabilities capabilities({store, mac, entropy, wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 2)), "media", true, log);
+  Capabilities capabilities({store, mac, entropy, wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 2)), volume::VolumeId{{1}}, true, log);
   const dannan::contract::Schedule schedule = tasks.schedule();
   const Capability terms = capability;
   for (const bool revoked : {true, false}) {

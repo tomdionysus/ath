@@ -19,7 +19,7 @@ namespace asio = boost::asio;
 
 using client::Welcome;
 
-ClientDoor::ClientDoor(std::map<std::string, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log)
+ClientDoor::ClientDoor(std::map<volume::VolumeId, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log)
     : _shared(std::make_shared<const Shared>(Shared{std::move(volumes), limits, std::move(log)})), _schedule(std::move(schedule)) {}
 
 void ClientDoor::accept(std::shared_ptr<dannan::listen::Stream> stream) {
@@ -36,7 +36,7 @@ void ClientDoor::accept(std::shared_ptr<dannan::listen::Stream> stream) {
 
 ClientDoor::Client::Client(std::shared_ptr<dannan::listen::Stream> stream, std::shared_ptr<const Shared> shared)
     : _stream(std::move(stream)),
-      _messages(std::make_shared<MessageStream>(_stream, MessageStream::Bounds{client::hello_max, shared->limits.window})),
+      _messages(std::make_shared<MessageStream>(_stream, MessageStream::Bounds{client::hello_size, shared->limits.window})),
       _shared(std::move(shared)) {}
 
 void ClientDoor::Client::start() {

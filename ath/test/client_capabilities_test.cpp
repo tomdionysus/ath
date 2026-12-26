@@ -58,10 +58,13 @@ class CapabilitiesTest : public ::testing::Test {
  protected:
   static constexpr Thumbprint alice{1};
   static constexpr Thumbprint mallory{2};
+  static constexpr volume::VolumeId media{{1}};
+  // Another volume, which may bear the same name.
+  static constexpr volume::VolumeId other{{2}};
 
   static dannan::crypto::Secret key(uint8_t of) { return dannan::crypto::Secret(std::vector<uint8_t>(32, of)); }
 
-  Capabilities over(CapabilityStore& store, uint8_t key_of = 1, const std::string& volume = "media", bool any_user = false) {
+  Capabilities over(CapabilityStore& store, uint8_t key_of = 1, const volume::VolumeId& volume = media, bool any_user = false) {
     return Capabilities({store, _mac, _entropy, _wall}, key(key_of), volume, any_user, dannan::status::ScopedLogger(_lines, "clients"));
   }
 
@@ -182,7 +185,7 @@ TEST_F(CapabilitiesTest, OneOfAnotherIdVolumeOrKeyGivesNothing) {
   _store.held.emplace(copied, copy);
   refused(capabilities, copied, "proof");
   // The same key, as if two volumes had been given one.
-  Capabilities another_volume = over(_store, 1, "backup");
+  Capabilities another_volume = over(_store, 1, other);
   refused(another_volume, id, "proof");
   Capabilities another_key = over(_store, 2);
   refused(another_key, id, "proof");
@@ -228,7 +231,7 @@ TEST_F(CapabilitiesTest, OneThatIsRootIsIssuedOnlyWhereTheNodeMay) {  // M.34
   EXPECT_EQ(issue(capabilities, superuser).value.error, Error::not_permitted);
   EXPECT_TRUE(_store.held.empty());
 
-  Capabilities may = over(_store, 1, "media", true);
+  Capabilities may = over(_store, 1, media, true);
   const auto issued = issue(may, any);
   ASSERT_TRUE(issued.value.ok());
   EXPECT_TRUE(issue(may, superuser).value.ok());
@@ -245,13 +248,12 @@ TEST_F(CapabilitiesTest, AStoreThatCannotAnswerIsAFaultAndNotARefusal) {
 }
 
 TEST_F(CapabilitiesTest, NoneAreMadeWithoutAKeyAVolumeOrACodeOfAProofsSize) {
-  EXPECT_THROW(Capabilities({_store, _mac, _entropy, _wall}, dannan::crypto::Secret(std::vector<uint8_t>{}), "media", false,
+  EXPECT_THROW(Capabilities({_store, _mac, _entropy, _wall}, dannan::crypto::Secret(std::vector<uint8_t>{}), media, false,
                             dannan::status::ScopedLogger(_lines, "clients")),
                std::invalid_argument);
-  EXPECT_THROW(over(_store, 1, ""), std::invalid_argument);
+  EXPECT_THROW(over(_store, 1, volume::VolumeId{}), std::invalid_argument);
   const dannan::crypto::openssl::EvpHmac shorter{dannan::crypto::algorithm::sha256};
-  EXPECT_THROW(Capabilities({_store, shorter, _entropy, _wall}, key(1), "media", false, dannan::status::ScopedLogger(_lines, "clients")),
-               std::invalid_argument);
+  EXPECT_THROW(Capabilities({_store, shorter, _entropy, _wall}, key(1), media, false, dannan::status::ScopedLogger(_lines, "clients")), std::invalid_argument);
 }
 
 TEST_F(CapabilitiesTest, TheEngineGivesBackWhatItWasGiven) {

@@ -11,7 +11,7 @@
 // that serves clients, and asked for at the start of a client's session.
 //
 // A capability is kept in the volume's metadata, which nodes without the cluster's key also write. So
-// each carries a proof: a code over the volume, its id and all its terms, by a key only the nodes that
+// each carries a proof: a code over the volume's identity, its id and all its terms, by a key only the nodes that
 // serve clients hold. One that such a node made up, altered, or copied from another id or volume
 // gives a client nothing.
 //
@@ -20,11 +20,11 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <string>
 
 #include "ath/client/capability.h"
 #include "ath/client/message.h"
 #include "ath/meta/ports.h"
+#include "ath/volume/catalogue.h"
 #include "dannan/contract/completion.h"
 #include "dannan/contract/time_source.h"
 #include "dannan/crypto/algorithm.h"
@@ -80,8 +80,9 @@ class Capabilities {
 
   // `key` is the cluster's for this volume's capabilities and for nothing else. `any_user` says whether
   // this node issues one that is root under its directory. The services, and this, outlive every call.
-  // Throws std::invalid_argument for a mac whose tag is not a Proof's size, an empty key or no volume.
-  Capabilities(Services services, dannan::crypto::Secret key, std::string volume, bool any_user, dannan::status::ScopedLogger log);
+  // Throws std::invalid_argument for a mac whose tag is not a Proof's size, an empty key or
+  // the identity of all zeros.
+  Capabilities(Services services, dannan::crypto::Secret key, const volume::VolumeId& volume, bool any_user, dannan::status::ScopedLogger log);
 
   // Issues a capability of these terms, under an id drawn here whatever `terms` says, to the client with
   // `certificate`, and answers it. invalid for one that never ends or has ended; not_permitted for one
@@ -103,7 +104,7 @@ class Capabilities {
 
   const Services _services;
   const dannan::crypto::Secret _key;
-  const std::string _volume;
+  const volume::VolumeId _volume;
   const bool _any_user;
   const dannan::status::ScopedLogger _log;
 };

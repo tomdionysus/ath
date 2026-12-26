@@ -27,7 +27,7 @@ void read_and_check(std::span<const uint8_t> input) {
 }
 
 const dannan::fuzz::Registration client_hello("client_hello", read_and_check, [] {
-  return std::vector<data::Bytes>{client::encode(client::Hello{"volume", {1}, {2}}), client::encode(client::Welcome::refused)};
+  return std::vector<data::Bytes>{client::encode(client::Hello{{{3}}, {1}, {2}}), client::encode(client::Welcome::refused)};
 });
 
 }  // namespace

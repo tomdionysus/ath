@@ -11,7 +11,8 @@
 //   there are; each lane keeps its order;
 // - the reader refuses a message past its limit as soon as its header says so, and every frame the writer
 //   does not make, and reads nothing after one;
-// - the hello and its answer are read back as written, and nothing else is read as one.
+// - the hello and its answer are read back as written, and nothing else is read as one; a hello has one
+//   size, and names its volume by an identity that is not all zeros (decision 109).
 
 #include <gtest/gtest.h>
 
@@ -20,7 +21,6 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 #include "ath/client/frames.h"
@@ -168,9 +168,9 @@ TEST(ClientFramesTest, AFrameNoWriterMakesEndsTheReading) {
 }
 
 TEST(ClientHelloTest, AHelloAndItsAnswerAreReadBackAndNothingElseIs) {
-  const Hello hello{std::string(volume_name_max, 'v'), CapabilityId{1, 2}, SessionToken{3, 4}};
+  const Hello hello{volume::VolumeId{{5, 6}}, CapabilityId{1, 2}, SessionToken{3, 4}};
   const Bytes bytes = encode(hello);
-  EXPECT_EQ(bytes.size(), hello_max);
+  EXPECT_EQ(bytes.size(), hello_size);
   EXPECT_EQ(decode_hello(bytes), hello);
   for (size_t size = 0; size < bytes.size(); ++size) EXPECT_FALSE(decode_hello(std::span(bytes).first(size))) << size;
   Bytes longer = bytes;
@@ -179,8 +179,11 @@ TEST(ClientHelloTest, AHelloAndItsAnswerAreReadBackAndNothingElseIs) {
   Bytes other = bytes;
   other.at(0) = protocol_version + 1;
   EXPECT_FALSE(decode_hello(other));
-  EXPECT_THROW(encode(Hello{"", {}, {}}), std::invalid_argument);
-  EXPECT_THROW(encode(Hello{std::string(volume_name_max + 1, 'v'), {}, {}}), std::invalid_argument);
+  // The identity of all zeros is no volume's: it is neither written nor read.
+  EXPECT_THROW(encode(Hello{{}, {1}, {2}}), std::invalid_argument);
+  Bytes nameless = bytes;
+  std::fill_n(nameless.begin() + 1, sizeof(volume::VolumeId), uint8_t{0});
+  EXPECT_FALSE(decode_hello(nameless));
 
   for (const Welcome each : {Welcome::welcome, Welcome::refused, Welcome::unavailable}) EXPECT_EQ(decode_welcome(encode(each)), each);
   EXPECT_FALSE(decode_welcome(Bytes{}));

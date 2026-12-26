@@ -137,7 +137,7 @@ StreamConnection::StreamConnection(dannan::listen::StreamConnector& connector, s
       _schedule(std::move(schedule)),
       _log(std::move(log)) {
   if (_servers.empty()) throw std::invalid_argument("a client has at least one store node to connect to");
-  // Throws for a name that no hello carries, now rather than at the first connect.
+  // Throws for an identity that no hello carries, now rather than at the first connect.
   client::encode(client::Hello{_access.volume, _access.capability, {}});
 }
 

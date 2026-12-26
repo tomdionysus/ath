@@ -33,11 +33,11 @@ void write(dannan::net::Writer& out, const std::optional<std::set<uint32_t>>& id
 
 }  // namespace
 
-Capabilities::Capabilities(Services services, dannan::crypto::Secret key, std::string volume, bool any_user, dannan::status::ScopedLogger log)
-    : _services(services), _key(std::move(key)), _volume(std::move(volume)), _any_user(any_user), _log(std::move(log)) {
+Capabilities::Capabilities(Services services, dannan::crypto::Secret key, const volume::VolumeId& volume, bool any_user, dannan::status::ScopedLogger log)
+    : _services(services), _key(std::move(key)), _volume(volume), _any_user(any_user), _log(std::move(log)) {
   if (_services.mac.size() != std::tuple_size_v<Proof>) throw std::invalid_argument("capabilities need a code of 48 bytes");
   if (_key.size() == 0) throw std::invalid_argument("capabilities need a key");
-  if (_volume.empty()) throw std::invalid_argument("capabilities need the name of their volume");
+  if (_volume == volume::VolumeId{}) throw std::invalid_argument("capabilities need the identity of their volume");
 }
 
 void Capabilities::issue(Capability terms, const Thumbprint& certificate, Deadline deadline, Executor executor, meta::Answer<Capability> done) {
@@ -80,7 +80,7 @@ void Capabilities::admit(const CapabilityId& id, const std::optional<Thumbprint>
 data::Bytes Capabilities::proved(const Capability& terms, const Thumbprint& certificate) const {
   dannan::net::Writer out;
   out.string("ath a client's capability");
-  out.string(_volume);
+  out.fixed(_volume.bytes);
   out.fixed(terms.id);
   out.fixed(certificate);
   out.u64(terms.root.ino);

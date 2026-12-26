@@ -21,6 +21,7 @@
 
 #include "ath/client/capability.h"
 #include "ath/client/connection.h"
+#include "ath/volume/catalogue.h"
 #include "dannan/listen/connector.h"
 #include "dannan/status/log.h"
 
@@ -36,13 +37,13 @@ class StreamConnection final : public client::Connection {
   };
   // What the client asks to be let in to, and under what.
   struct Access {
-    std::string volume;
+    volume::VolumeId volume{};
     client::CapabilityId capability{};
   };
 
   // `strand` runs one task at a time. `connector` makes its streams on the executor it is passed, or on
   // strands of it; it outlives this and whatever this left on `strand`. Throws std::invalid_argument for
-  // no servers, or a volume's name that no hello carries.
+  // no servers, or the identity of all zeros, which no hello carries.
   StreamConnection(dannan::listen::StreamConnector& connector, std::vector<Server> servers, Access access, Executor strand, dannan::contract::Schedule schedule,
                    dannan::status::ScopedLogger log);
   ~StreamConnection() override;

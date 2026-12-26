@@ -71,7 +71,7 @@ class OpenSessionsTest : public ::testing::Test {
   dannan::crypto::openssl::EvpHmac mac{dannan::crypto::algorithm::sha384};
   dannan::test::SeededEntropy entropy{7};
   dannan::status::ScopedLogger log{std::make_shared<dannan::status::NullSink>(), "clients"};
-  Capabilities capabilities{{store, mac, entropy, wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 1)), "media", false, log};
+  Capabilities capabilities{{store, mac, entropy, wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 1)), volume::VolumeId{{1}}, false, log};
   const dannan::contract::Schedule schedule = tasks.schedule();
   OpenSessions sessions{capabilities, wall, schedule, io.get_executor(), {}, log};
   Ended ended;

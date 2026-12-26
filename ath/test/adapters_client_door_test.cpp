@@ -55,6 +55,8 @@ using data::Bytes;
 
 constexpr client::SessionToken token{7, 7, 7};
 constexpr size_t window = 1000;
+constexpr volume::VolumeId media{{1}};
+constexpr volume::VolumeId photos{{2}};
 
 // The client's end: it keeps what it is told, in order.
 struct Guest {
@@ -75,11 +77,11 @@ struct Guest {
 class ClientDoorTest : public ::testing::Test {
  protected:
   ClientDoorTest() {
-    std::map<std::string, ClientDoor::Volume> volumes;
-    volumes.emplace("media", ClientDoor::Volume{_capabilities, [this](std::shared_ptr<ClientDoor::Client> client) {
-                                                  let_in.push_back(client);
-                                                  if (serves) serve(client);
-                                                }});
+    std::map<volume::VolumeId, ClientDoor::Volume> volumes;
+    volumes.emplace(media, ClientDoor::Volume{_capabilities, [this](std::shared_ptr<ClientDoor::Client> client) {
+                                                let_in.push_back(client);
+                                                if (serves) serve(client);
+                                              }});
     _door = std::make_unique<ClientDoor>(std::move(volumes), ClientDoor::Limits{10s, 30s, window}, _tasks.schedule(), _log);
     _listener.start(_io.get_executor(), [this](std::shared_ptr<Stream> stream) { _door->accept(std::move(stream)); });
 
@@ -126,7 +128,7 @@ class ClientDoorTest : public ::testing::Test {
     return guest;
   }
   Guest& connect(const Bytes& first) { return connect(first, &_own); }
-  Bytes hello() const { return client::encode(client::Hello{"media", issued.id, token}); }
+  Bytes hello() const { return client::encode(client::Hello{media, issued.id, token}); }
 
   void ask(Guest& guest, uint64_t number, client::Operation operation = client::Renew{}) {
     std::vector<client::Proof> proofs(client::inodes_of(operation).size());
@@ -159,7 +161,7 @@ class ClientDoorTest : public ::testing::Test {
   test::WallFake _wall;
   dannan::crypto::openssl::EvpHmac _mac{dannan::crypto::algorithm::sha384};
   dannan::test::SeededEntropy _entropy{7};
-  client::Capabilities _capabilities{{_store, _mac, _entropy, _wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 1)), "media", false, _log};
+  client::Capabilities _capabilities{{_store, _mac, _entropy, _wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 1)), media, false, _log};
   client::Capability issued;
 
   bool serves = true;
@@ -224,7 +226,7 @@ TEST_F(ClientDoorTest, OnlyTheClientOfACapabilityThatStandsIsLetIn) {
   const auto other = test::self_signed(_dir, "other");
   auto unknown = issued.id;
   unknown[0] ^= 1;
-  const std::vector<Guest*> guests{&connect(hello(), &other), &connect(hello(), nullptr), &connect(client::encode(client::Hello{"media", unknown, token}))};
+  const std::vector<Guest*> guests{&connect(hello(), &other), &connect(hello(), nullptr), &connect(client::encode(client::Hello{media, unknown, token}))};
   for (const Guest* guest : guests) {
     EXPECT_EQ(guest->heard, told(Welcome::refused));
     EXPECT_EQ(guest->ended, 1U);
@@ -233,7 +235,7 @@ TEST_F(ClientDoorTest, OnlyTheClientOfACapabilityThatStandsIsLetIn) {
 }
 
 TEST_F(ClientDoorTest, ANodeThatCannotTellRefusesNobody) {
-  const Guest& elsewhere = connect(client::encode(client::Hello{"photos", issued.id, token}));
+  const Guest& elsewhere = connect(client::encode(client::Hello{photos, issued.id, token}));
   _store.down = true;
   const Guest& unread = connect(hello());
   for (const Guest* guest : {&elsewhere, &unread}) {
@@ -245,7 +247,7 @@ TEST_F(ClientDoorTest, ANodeThatCannotTellRefusesNobody) {
 
 TEST_F(ClientDoorTest, WhatIsNoHelloEndsTheConnection) {
   auto longer = hello();
-  longer.resize(client::hello_max + 1);
+  longer.resize(client::hello_size + 1);
   for (const Bytes& first : {Bytes{9, 9}, longer}) {
     const Guest& guest = connect(first);
     EXPECT_TRUE(guest.heard.empty());

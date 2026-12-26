@@ -127,7 +127,7 @@ class StreamConnectionTest : public ::testing::Test {
       const auto& identity = node == &near ? _near_identity : _far_identity;
       servers.push_back({"node", static_cast<uint16_t>(servers.size()), tls_to_store_node(_algorithms, _own.certificates, {identity.thumbprint})});
     }
-    connection = std::make_unique<StreamConnection>(_connector, std::move(servers), StreamConnection::Access{"media", capability},
+    connection = std::make_unique<StreamConnection>(_connector, std::move(servers), StreamConnection::Access{volume::VolumeId{{1}}, capability},
                                                     boost::asio::make_strand(_io), _tasks.schedule(), _log);
   }
 
@@ -199,7 +199,7 @@ TEST_F(StreamConnectionTest, AWelcomeConnectsAndRequestsAreAnswered) {
   EXPECT_EQ(connection->servers(), 2U);
   connect(1);
   EXPECT_EQ(connected, Faults{Fault::none});
-  EXPECT_EQ(far.hellos, (std::vector<client::Hello>{{"media", capability, token}}));
+  EXPECT_EQ(far.hellos, (std::vector<client::Hello>{{volume::VolumeId{{1}}, capability, token}}));
   EXPECT_TRUE(near.hellos.empty());
   send(4);
   EXPECT_EQ(far.requests, std::vector<uint64_t>{4});
@@ -229,8 +229,8 @@ TEST_F(StreamConnectionTest, NothingButAWelcomeConnects) {
 
 TEST_F(StreamConnectionTest, AServerThatIsNotTheOneNamedIsToldNothing) {
   std::vector<StreamConnection::Server> servers{{"node", 0, tls_to_store_node(_algorithms, _own.certificates, {_far_identity.thumbprint})}};
-  connection = std::make_unique<StreamConnection>(_connector, std::move(servers), StreamConnection::Access{"media", capability}, boost::asio::make_strand(_io),
-                                                  _tasks.schedule(), _log);
+  connection = std::make_unique<StreamConnection>(_connector, std::move(servers), StreamConnection::Access{volume::VolumeId{{1}}, capability},
+                                                  boost::asio::make_strand(_io), _tasks.schedule(), _log);
   connect(0);
   EXPECT_EQ(connected, Faults{Fault::unavailable});
   EXPECT_TRUE(near.hellos.empty());
@@ -342,12 +342,12 @@ TEST_F(StreamConnectionTest, DestroyingItCancelsAConnectUnderWay) {
   EXPECT_EQ(connected, Faults{Fault::cancelled});
 }
 
-TEST_F(StreamConnectionTest, ItIsNotMadeWithoutServersOrForAVolumeWithNoName) {
-  const auto make = [this](std::vector<StreamConnection::Server> servers, const std::string& volume) {
+TEST_F(StreamConnectionTest, ItIsNotMadeWithoutServersOrForAVolumeWithNoIdentity) {
+  const auto make = [this](std::vector<StreamConnection::Server> servers, const volume::VolumeId& volume) {
     StreamConnection(_connector, std::move(servers), StreamConnection::Access{volume, capability}, boost::asio::make_strand(_io), _tasks.schedule(), _log);
   };
-  EXPECT_THROW(make({}, "media"), std::invalid_argument);
-  EXPECT_THROW(make({{"node", 0, tls_to_store_node(_algorithms, _own.certificates, {_near_identity.thumbprint})}}, ""), std::invalid_argument);
+  EXPECT_THROW(make({}, volume::VolumeId{{1}}), std::invalid_argument);
+  EXPECT_THROW(make({{"node", 0, tls_to_store_node(_algorithms, _own.certificates, {_near_identity.thumbprint})}}, volume::VolumeId{}), std::invalid_argument);
 }
 
 }  // namespace

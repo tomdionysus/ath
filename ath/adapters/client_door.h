@@ -31,6 +31,7 @@
 #include "ath/client/hello.h"
 #include "ath/client/message.h"
 #include "ath/client/requests.h"
+#include "ath/volume/catalogue.h"
 #include "dannan/contract/completion.h"
 #include "dannan/listen/stream.h"
 #include "dannan/status/log.h"
@@ -58,16 +59,16 @@ class ClientDoor {
     LetIn let_in;
   };
 
-  // By the volume's name. The capabilities, and what is let in to, outlive every stream accepted; this
+  // By the volume's identity. The capabilities, and what is let in to, outlive every stream accepted; this
   // need not.
-  ClientDoor(std::map<std::string, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log);
+  ClientDoor(std::map<volume::VolumeId, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log);
 
   // Takes a stream of tls_for_clients. On the stream's executor.
   void accept(std::shared_ptr<dannan::listen::Stream> stream);
 
  private:
   struct Shared {
-    const std::map<std::string, Volume> volumes;
+    const std::map<volume::VolumeId, Volume> volumes;
     const Limits limits;
     const dannan::status::ScopedLogger log;
   };

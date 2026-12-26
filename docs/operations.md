@@ -444,8 +444,11 @@ with these. "Its store node" is the one it is connected to.
   - **Issuing one** needs an id that no capability has, revoked and ended ones included, and a root that is a directory
     of that generation. A capability is not changed once issued: other terms are another capability. Revoking is for good.
     Issuing one also removes up to 16 of those that ended a day ago or more, by the issuing node's clock.
+  - **A client names the volume it is for by the volume's identity**, never by its name. A store node that does not serve
+    that volume answers that it cannot serve the client now, and the client tries another.
   - **A client is admitted** only with the certificate the capability was issued to, while it is neither revoked nor
-    ended and its proof is right. The proof is over the volume's name too, so one volume's capability is no use on another.
+    ended and its proof is right. The proof is over the volume's identity too, so one volume's capability is no use on
+    another, one of the same name included.
     A client refused is told only that it may not connect; the store node's log says why.
   - **A revocation holds on a store node once that node has the change**, and ends the sessions open there under that
     capability, with any lock they wait for. A node cut off by a split does not have it until it is rejoined, so there

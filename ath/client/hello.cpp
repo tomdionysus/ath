@@ -21,10 +21,10 @@ using dannan::net::Writer;
 }  // namespace
 
 data::Bytes encode(const Hello& hello) {
-  if (hello.volume.empty() || hello.volume.size() > volume_name_max) throw std::invalid_argument("a volume's name is of 1 to 255 bytes");
+  if (hello.volume == volume::VolumeId{}) throw std::invalid_argument("a hello needs the identity of its volume");
   Writer out;
   out.u8(protocol_version);
-  out.string(hello.volume);
+  out.fixed(hello.volume.bytes);
   out.raw(hello.capability);
   out.raw(hello.session);
   return out.take();
@@ -42,11 +42,11 @@ std::optional<Hello> decode_hello(std::span<const uint8_t> bytes) {
     Reader in(bytes);
     if (in.u8() != protocol_version) return std::nullopt;
     Hello hello;
-    hello.volume = in.string(volume_name_max);
+    hello.volume.bytes = in.fixed<sizeof(volume::VolumeId)>();
     hello.capability = in.fixed<sizeof(CapabilityId)>();
     hello.session = in.fixed<sizeof(SessionToken)>();
     in.finish();
-    if (hello.volume.empty()) return std::nullopt;
+    if (hello.volume == volume::VolumeId{}) return std::nullopt;
     return hello;
   } catch (const DecodeError&) {
     return std::nullopt;
