@@ -287,7 +287,7 @@ TEST_F(ClientRemoteVolumeTest, AnotherFoundingHasItsOwnRootAndNoProofOfTheLast) 
   const InodeRef dir = made("d", Type::directory);
   begin();
   given("f");
-  first.fence.advance({{{}, 7}});
+  first.fence.advance(dagda::heads::HeadClock{{dagda::heads::NodeId{}, 7}});
   EXPECT_FALSE(ask(Getattr{file}).seen.empty());
   capability.root = dir;
   found("f2");

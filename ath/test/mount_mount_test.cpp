@@ -28,6 +28,10 @@
 //   record locks and a release every lock taken through the handle; once a lock is lost, ftruncate and
 //   fallocate through its descriptor answer EIO and change nothing.
 // - Waits for locks have a bound of their own (ENOLCK), and what gives something up is never refused.
+// - Decision 109: once the cluster is founded again, an inode the kernel knew before answers ESTALE until
+//   a new entry names it, the root excepted; its hold is let go, and a new entry takes its own. An entry
+//   that comes late from the last founding is that founding's, and a create does not cross from one to the
+//   next.
 // - Every request is answered exactly once.
 
 #include "ath/mount/mount.h"
@@ -99,6 +103,13 @@ class MountTest : public ::testing::Test {
     const auto reply = ask([&](auto r) { mount.make(parent, name, meta::NewNode{type, 0755, 0, {}}, alice, r); });
     EXPECT_EQ(reply->kind, Kind::entry);
     return reply->attributes.ino;
+  }
+
+  // The cluster is founded again, and the mount is told as the root tells it.
+  void founded() {
+    filesystem.founded();
+    mount.founded();
+    run();
   }
 
   boost::asio::io_context io;
@@ -300,6 +311,101 @@ TEST_F(MountTest, AListingOfAttributesIsNulSeparatedAndSizedAsOne) {  // X.4
   EXPECT_EQ(names->bytes, data::Bytes({'u', 's', 'e', 'r', '.', 'a', 0, 'u', 's', 'e', 'r', '.', 'b', 'b', 0}));
   const auto short_buffer = ask([&](auto r) { mount.listxattr(ino, 14, alice, r); });
   EXPECT_EQ(short_buffer->errnum, ERANGE);
+}
+
+TEST_F(MountTest, AnInodeOfTheLastFoundingIsStaleUntilANewEntryNamesIt) {  // decision 109
+  const meta::Ino ino = made("f");
+  founded();
+  EXPECT_FALSE(mount.held(ino));
+  const auto old = ask([&](auto r) { mount.getattr(ino, r); });
+  ASSERT_EQ(old->kind, Kind::error);
+  EXPECT_EQ(old->errnum, ESTALE);
+  EXPECT_EQ(ask([&](auto r) { mount.open(ino, O_RDONLY, alice, r); })->errnum, ESTALE);
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(root_ino, r); })->kind, Kind::attr);
+  ASSERT_EQ(ask([&](auto r) { mount.lookup(root_ino, "f", r); })->kind, Kind::entry);
+  EXPECT_TRUE(mount.held(ino));
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->kind, Kind::attr);
+  // The kernel forgets every entry it was given, whichever founding gave it.
+  EXPECT_EQ(mount.lookups(ino), 2u);
+  mount.forget(ino, 2);
+  run();
+  EXPECT_EQ(mount.lookups(ino), 0u);
+  EXPECT_FALSE(mount.held(ino));
+}
+
+TEST_F(MountTest, TheHoldsOfTheLastFoundingAreLetGo) {  // decision 109, K.9
+  const meta::Ino ino = made("f");
+  ASSERT_EQ(ask([&](auto r) { mount.unlink(root_ino, "f", alice, r); })->errnum, 0);
+  ASSERT_TRUE(metadata.space().has(ino));
+  founded();
+  EXPECT_FALSE(metadata.space().has(ino));
+}
+
+TEST_F(MountTest, AHoldUnderWayAtANewFoundingIsLetGoAfterIt) {  // decision 109
+  const meta::Ino ino = made("f");
+  mount.forget(ino, 1);
+  run();
+  metadata.hold_answers(true);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.lookup(root_ino, "f", reply);
+  run();
+  metadata.release_answers();
+  run();
+  ASSERT_EQ(reply->kind, Kind::entry);
+  ASSERT_EQ(metadata.held(), 1u) << "no hold is under way";
+  founded();
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_FALSE(mount.held(ino));
+  ASSERT_EQ(ask([&](auto r) { mount.unlink(root_ino, "f", alice, r); })->errnum, 0);
+  EXPECT_FALSE(metadata.space().has(ino)) << "the last founding's hold stands";
+}
+
+TEST_F(MountTest, AnEntryThatComesLateIsTheLastFoundings) {  // decision 109
+  const meta::Ino ino = made("f");
+  metadata.hold_answers(true);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.lookup(root_ino, "f", reply);
+  run();
+  founded();
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  ASSERT_EQ(reply->kind, Kind::entry);
+  EXPECT_FALSE(mount.held(ino));
+  EXPECT_EQ(ask([&](auto r) { mount.getattr(ino, r); })->errnum, ESTALE);
+}
+
+TEST_F(MountTest, ACreateDoesNotCrossToAnotherFounding) {  // decision 109
+  metadata.hold_answers(true);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.create(root_ino, "f", 0644, 0, O_RDWR, alice, reply);
+  run();
+  ASSERT_EQ(metadata.held(), 1u);
+  founded();
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  ASSERT_EQ(reply->kind, Kind::error);
+  EXPECT_EQ(reply->errnum, EIO);
+}
+
+TEST_F(MountTest, ARequestThatWaitsIsStaleOnceTheClusterIsFoundedAgain) {  // decision 109, C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  run();
+  ASSERT_EQ(mount.waiting(), 1u);
+  founded();
+  reach.reach();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  ASSERT_EQ(reply->kind, Kind::error);
+  EXPECT_EQ(reply->errnum, ESTALE);
 }
 
 TEST_F(MountTest, ARequestTheEngineDidNotDecideWaitsForTheCluster) {  // C.7

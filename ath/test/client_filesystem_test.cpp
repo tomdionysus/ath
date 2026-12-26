@@ -8,7 +8,9 @@
 // libath's filesystem over a client's ports, against real sessions on two store nodes. An fsync answers
 // once the client's store node has committed what was written, and not before (M.4, decision 86). A write
 // whose answer never came is sent again under the clock it was first sent under (M.36), with the bytes it
-// then had; what was written over them since goes after it, as a write of its own.
+// then had; what was written over them since goes after it, as a write of its own. In another founding of
+// the cluster nothing written in the last is sent, and an open file of the last fails until it is released
+// (decision 109).
 
 #include <gtest/gtest.h>
 
@@ -62,6 +64,15 @@ class ClientFilesystemTest : public test::ClientNodes {
     filesystem =
         std::make_unique<fs::Filesystem>(fs::Ports{*client_metadata, *client_pieces, hash, cutter, *client_pieces, *client_locks}, time, tasks.schedule(), on,
                                          1, fs::Limits{}, dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
+    // In the order the root tells them.
+    remote->watch([this](const Response& begun, uint64_t founding) {
+      volume->founded(begun, founding);
+      client_locks->founded();
+      filesystem->founded();
+    });
+    open_file();
+  }
+  void open_file() {
     const auto found = value<meta::Attr>([&](auto done) { filesystem->lookup(meta::root_ino, "f", 5s, on, done); });
     handle = value<fs::Handle>([&](auto done) { filesystem->open(test::ref_of(found), fs::OpenFlags{true, true, false, false}, {}, 5s, on, done); });
   }
@@ -212,6 +223,30 @@ TEST_F(ClientFilesystemTest, OnlyTheWriteInDoubtKeepsAClock) {
   write(0, "third");
   EXPECT_TRUE(saved(flush()));
   EXPECT_FALSE(writes().back().first_sent);
+}
+
+TEST_F(ClientFilesystemTest, NothingOfTheLastFoundingIsSentInAnother) {  // decision 109
+  begin();
+  write(0, "lost");
+  cut();
+  found_again("two");
+  move();
+  const auto told = flush();
+  ASSERT_TRUE(*told);
+  EXPECT_EQ((*told)->fault, Fault::failed);
+  EXPECT_TRUE(writes().empty());
+  // The old file is still open while a new one is used, and its release says nothing to the store node.
+  const fs::Handle old = std::exchange(handle, 0);
+  open_file();
+  write(0, "kept");
+  EXPECT_TRUE(saved(flush()));
+  EXPECT_EQ(writes().size(), 1u);
+  std::optional<Told<Nothing>> released;
+  filesystem->release(old, 5s, on, [&](Told<Nothing> got) { released = std::move(got); });
+  tasks.drain();
+  EXPECT_TRUE(released);
+  EXPECT_TRUE(connection.sent_of<Release>().empty());
+  EXPECT_EQ(read(4), "kept");
 }
 
 }  // namespace

@@ -34,6 +34,9 @@
 //   release its handle's; fsync records the fence. A lock lost fails every handle that took it, and no
 //   other; what was written under it is never committed, every handle being told once, and what was
 //   written outside it is kept. While the lease is in doubt nothing is committed.
+// - Another founding of the cluster (decision 109): every handle of the last fails until it is released,
+//   what was buffered is dropped, and a flush, a read or a wait for a lock under way ends as failed. A file
+//   opened since is as any other.
 
 #include <gtest/gtest.h>
 
@@ -1751,6 +1754,81 @@ TEST_F(FilesystemLockTest, ALockGrantedAfterItsHandleWentIsGivenBack) {
   ASSERT_TRUE(waited.has_value());
   EXPECT_EQ(waited->value.error, Error::bad_handle);
   EXPECT_EQ(cluster.table(ref(ino)).owners().size(), 0u);
+}
+
+TEST_F(FilesystemLockTest, EveryHandleOfTheLastFoundingFailsAndNothingItWroteIsCommitted) {  // decision 109
+  const meta::Ino ino = make("f");
+  const Handle writer = opened(ino);
+  const Handle reader = opened(make("g"));
+  ASSERT_TRUE(write(writer, 0, text("lost")).ok());
+  filesystem.founded();
+  tasks.drain();
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_EQ(flush(writer).fault, Fault::failed);
+  EXPECT_EQ(flush(writer).fault, Fault::failed) << "a handle of the last founding stands again";
+  EXPECT_EQ(write(writer, 0, text("more")).fault, Fault::failed);
+  EXPECT_EQ(read(reader, 0, 1).fault, Fault::failed);
+  EXPECT_EQ(set_lock(reader, ask(process, lock::Mode::read)).fault, Fault::failed);
+  const Handle fresh = opened(ino);
+  (void)release(writer);
+  EXPECT_EQ(committed_size(ino), 0u);
+  ASSERT_TRUE(write(fresh, 0, text("kept")).ok());
+  const auto flushed = flush(fresh);
+  EXPECT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+  EXPECT_EQ(committed_size(ino), 4u);
+  EXPECT_EQ(read(reader, 0, 1).fault, Fault::failed);
+}
+
+TEST_F(FilesystemLockTest, AFlushUnderWayLaysNothingInAnotherFounding) {  // decision 109
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, pattern(3000, 1)).ok());
+  pieces.hold(true);
+  Answered flushed;
+  filesystem.flush(handle, deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { flushed = std::move(out); });
+  tasks.drain();
+  ASSERT_EQ(pieces.held(), 1u);
+  filesystem.founded();
+  tasks.drain();
+  pieces.hold(false);
+  pieces.release();
+  tasks.drain();
+  ASSERT_TRUE(flushed.has_value());
+  EXPECT_EQ(flushed->fault, Fault::failed);
+  EXPECT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+}
+
+TEST_F(FilesystemLockTest, AReadUnderWayFailsInAnotherFounding) {  // decision 109
+  const Handle handle = opened(make("f"));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  pieces.hold(true);
+  std::optional<Outcome<Reply<data::Bytes>>> got;
+  filesystem.read(handle, 0, 5, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> out) { got = std::move(out); });
+  tasks.drain();
+  ASSERT_GT(pieces.held(), 0u);
+  filesystem.founded();
+  tasks.drain();
+  pieces.hold(false);
+  pieces.release();
+  tasks.drain();
+  ASSERT_TRUE(got.has_value());
+  EXPECT_EQ(got->fault, Fault::failed);
+}
+
+TEST_F(FilesystemLockTest, AWaitForALockEndsAsFailedInAnotherFounding) {  // decision 109
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_EQ(other_asks(ino), Fault::none);
+  Answered waited;
+  filesystem.wait_lock(handle, ask(process, lock::Mode::write), deadline, io.get_executor(), [&](Outcome<Reply<Nothing>> out) { waited = std::move(out); });
+  tasks.drain();
+  EXPECT_FALSE(waited.has_value());
+  filesystem.founded();
+  tasks.drain();
+  ASSERT_TRUE(waited.has_value());
+  EXPECT_EQ(waited->fault, Fault::failed);
 }
 
 // M.15: a name the cluster decides is made under the lock on it, and confirmed before the answer.
