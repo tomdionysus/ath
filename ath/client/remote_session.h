@@ -14,6 +14,11 @@
 // whose answer was lost is not sent again, being answered timed_out, but for a write, which goes with
 // the clock the client had seen when it was first sent.
 //
+// A store node may welcome the client into another founding of the volume's cluster than the one its
+// session was last begun in (decision 109). Nothing the client had from the earlier one stands there: the
+// session begins with nothing seen, gives back no hold and no lock, and answers io for whatever names an
+// inode by a proof of the earlier founding.
+//
 // It keeps what a move needs, the holds and each lock holder's ranges and lease, from the answers that
 // pass through it.
 //
@@ -32,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -96,6 +102,14 @@ class RemoteSession {
   // What became of a request answered in doubt, told once when nothing can come of it any more: its store
   // node's late answer, or none when no answer to it can come.
   using Over = Done<std::optional<Response>>;
+  // Proofs, and how many foundings the session had left when they were given: none until founded() says.
+  struct Proven {
+    std::vector<Proof> proofs;
+    uint64_t founding = 0;
+  };
+  // Told that the session has begun in another founding: with Begin's answer there, the client's root and
+  // its proof, and what Proven::founding is for the proofs given from now on.
+  using Founded = std::function<void(const Response& begun, uint64_t founding)>;
 
   // `strand` runs one task at a time. `token` is drawn at random for this session.
   RemoteSession(Connection& connection, SessionToken token, const dannan::contract::TimeSource& time, dannan::contract::Schedule schedule, Draw draw,
@@ -108,11 +122,16 @@ class RemoteSession {
   // Once.
   void start(Deadline deadline, Executor executor, Done<Response> done);
 
+  // Calls `founded` on the strand at each later founding, before anything is asked in it; and once now if
+  // the session has left a founding already. Whatever `founded` reads outlives this. Once.
+  void watch(Founded founded);
+
   // Asks `operation`, with the proofs of the inodes it names, and answers once: by `deadline`, or with
   // none, which only a lock waited for for ever has, whenever it is granted or interrupted. Requests
   // asked while no store node serves the session wait for one. After an answer in doubt, and only then,
-  // `over` is called, on the same executor.
-  Ticket ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor, Done<Answer> done, Over over = nullptr);
+  // `over` is called, on the same executor. With proofs of an earlier founding it is not sent: what lets go
+  // of something is answered as made, there being nothing of it left, and anything else with the error io.
+  Ticket ask(Operation operation, Proven proven, std::optional<Deadline> deadline, Executor executor, Done<Answer> done, Over over = nullptr);
 
   // Ends the wait for ever of the lock asked under `ticket`, which is answered cancelled unless it was
   // granted first; or takes back any request not sent yet. Nothing for one that was answered.
@@ -140,6 +159,8 @@ class RemoteSession {
     Ticket ticket = 0;
     // As it was last sent. Its number is 0 while it is not under way.
     Request request;
+    // Proven::founding of its proofs.
+    uint64_t founding = 0;
     std::optional<TimePoint> due;
     Executor executor;
     Done<Answer> done;
@@ -209,7 +230,7 @@ class RemoteSession {
 
   // Getting to a store node that serves the session.
   void connect();
-  void connected();
+  void connected(const std::string& founding);
   // The server tried did not take the session: the next one, after a wait once all were tried.
   void next_server();
   void back_off();
@@ -221,6 +242,12 @@ class RemoteSession {
   void begin();
   void begun(const Response& response, TimePoint asked);
   void refused(const Response& why);
+  // Whether the store node connected to is of another founding than the last session begun.
+  bool another_founding() const { return _session != 0 && _joining != _founding; }
+  // Forgets what the client had from the last founding, and answers every request with a proof of it.
+  void leave_founding();
+  // Answers a request whose proofs are of an earlier founding.
+  void leave_behind(const CallPtr& call);
   // The session is new on its store node: sorts what was under way on the last one.
   void move_calls();
   // Gives the store node the next hold or lock it does not have, and serves once there is none.
@@ -280,6 +307,14 @@ class RemoteSession {
   uint64_t _session = 0;
   std::optional<size_t> _home;
   size_t _server = 0;
+  // The founding the last session was begun in, the one the store node connected to is of, and how many
+  // the session has left.
+  std::string _founding;
+  std::string _joining;
+  uint64_t _foundings = 0;
+  Founded _founded;
+  // Begin's answer in this founding, for a watch() that comes after it; none in the first.
+  std::optional<Response> _refounded;
   // Servers tried in this round, and rounds waited after.
   size_t _tried = 0;
   uint32_t _rounds = 0;

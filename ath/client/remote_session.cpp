@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <boost/asio/post.hpp>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <variant>
@@ -31,6 +32,11 @@ uint32_t milliseconds_of(std::chrono::milliseconds within) {
 bool for_ever(const Operation& operation) {
   const auto* take = std::get_if<TakeLock>(&operation);
   return take != nullptr && take->waits == Waits::for_ever;
+}
+
+// What gives up something the client has.
+bool lets_go(const Operation& operation) {
+  return std::holds_alternative<Release>(operation) || std::holds_alternative<Unlock>(operation) || std::holds_alternative<ForgetHolder>(operation);
 }
 
 // What is right to send again though its caller has its answer: the record counts holds by the answers.
@@ -117,14 +123,22 @@ void RemoteSession::start(Deadline deadline, Executor executor, Done<Response> d
   });
 }
 
-RemoteSession::Ticket RemoteSession::ask(Operation operation, std::vector<Proof> proofs, std::optional<Deadline> deadline, Executor executor, Done<Answer> done,
+void RemoteSession::watch(Founded founded) {
+  on_strand([this, founded = std::move(founded)] {
+    _founded = founded;
+    if (_refounded) _founded(*_refounded, _foundings);
+  });
+}
+
+RemoteSession::Ticket RemoteSession::ask(Operation operation, Proven proven, std::optional<Deadline> deadline, Executor executor, Done<Answer> done,
                                          Over over) {
   const auto call = std::make_shared<Call>();
   call->over = std::move(over);
   const Ticket ticket = ++_tickets;
   call->ticket = ticket;
   call->request.operation = std::move(operation);
-  call->request.proofs = std::move(proofs);
+  call->request.proofs = std::move(proven.proofs);
+  call->founding = proven.founding;
   if (deadline) call->due = _time.now() + *deadline;
   call->executor = std::move(executor);
   call->done = std::move(done);
@@ -186,18 +200,19 @@ void RemoteSession::connect() {
   _server %= _connection.servers();
   _connection.connect(
       _server, _token, _timing.call, _strand,
-      [this, connection](const Outcome<Nothing>& got) {
+      [this, connection](const Outcome<std::string>& got) {
         if (connection != _connections) return;
-        got.ok() ? connected() : next_server();
+        got.ok() ? connected(got.value) : next_server();
       },
       [this, connection] {
         if (connection == _connections) lose_connection();
       });
 }
 
-void RemoteSession::connected() {
-  // Only the store node it was last begun on can still have the session.
-  _home == _server ? probe() : begin();
+void RemoteSession::connected(const std::string& founding) {
+  _joining = founding;
+  // Only the store node it was last begun on can still have the session, and not once it was founded again.
+  _home == _server && !another_founding() ? probe() : begin();
 }
 
 void RemoteSession::next_server() {
@@ -263,7 +278,8 @@ void RemoteSession::forgotten() {
 
 void RemoteSession::begin() {
   _state = State::beginning;
-  own(Own::beginning, Begin{_token, _seen}, {}, [this](const Response& response, TimePoint asked) {
+  // What was seen in one founding never comes in another, and a store node would wait for it.
+  own(Own::beginning, Begin{_token, another_founding() ? HeadClock{} : _seen}, {}, [this](const Response& response, TimePoint asked) {
     if (succeeded(response)) return begun(response, asked);
     if (response.fault == Fault::none) refused(response);
     next_server();
@@ -276,12 +292,21 @@ void RemoteSession::begun(const Response& response, TimePoint asked) {
   for (auto& [key, leased] : _leases) {
     if (leased.session == _session && _renewed) leased.until = *_renewed + _timing.period;
   }
+  const bool another = another_founding();
+  if (another) leave_founding();
+  _founding = _joining;
   ++_session;
   _home = _server;
   _renewed = asked;
   _own[Own::settling].reset();
   _own[Own::renewing].reset();
   move_calls();
+  if (another) {
+    ++_foundings;
+    _seen = response.seen;
+    _refounded = response;
+    if (_founded) _founded(response, _foundings);
+  }
   renew_later();
   if (_started) std::exchange(_started, nullptr)(response);
   _state = State::restoring;
@@ -293,6 +318,40 @@ void RemoteSession::refused(const Response& why) {
   for (auto* queue : {&_others, &_waits}) {
     for (const CallPtr& call : std::exchange(*queue, {})) answer(call, why);
   }
+}
+
+void RemoteSession::leave_founding() {
+  _holds.clear();
+  _leases.clear();
+  _undecided.clear();
+  const auto proven = [](const CallPtr& call) { return !call->request.proofs.empty(); };
+  std::vector<CallPtr> calls;
+  for (const auto& [slot, call] : _under_way) {
+    if (proven(call)) calls.push_back(call);
+  }
+  std::ranges::sort(calls, {}, [](const CallPtr& call) { return call->request.number; });
+  std::erase_if(_under_way, [&](const auto& each) { return proven(each.second); });
+  for (auto* queue : {&_others, &_waits}) {
+    std::ranges::copy_if(*queue, std::back_inserter(calls), proven);
+    std::erase_if(*queue, proven);
+  }
+  for (const CallPtr& call : calls) {
+    call->request.number = 0;
+    leave_behind(call);
+  }
+}
+
+void RemoteSession::leave_behind(const CallPtr& call) {
+  if (call->interrupted) fail(call, Fault::cancelled);
+  if (!call->answered) {
+    Response out;
+    if (!lets_go(call->request.operation)) {
+      out.error = meta::Error::io;
+      call->in_doubt = call->sent;
+    }
+    answer(call, std::move(out));
+  }
+  end_doubt(call, std::nullopt);
 }
 
 void RemoteSession::move_calls() {
@@ -469,7 +528,8 @@ void RemoteSession::send_own(Own slot) {
   _connection.send(request, _strand, [this, slot, outstanding](const Outcome<Response>& got) {
     if (!outstanding()) return;
     if (!got.ok()) return lose_connection();
-    see(got.value.seen);
+    // Until the session has begun there, the client may yet go back to the founding it is in.
+    if (!another_founding()) see(got.value.seen);
     const OwnCall call = std::move(*_own[slot]);
     _own[slot].reset();
     call.done(got.value, call.asked);
@@ -481,6 +541,7 @@ void RemoteSession::send_own(Own slot) {
 
 void RemoteSession::admit(const CallPtr& call) {
   if (_state == State::stopping || _state == State::stopped) return fail(call, Fault::cancelled);
+  if (call->founding != _foundings && !call->request.proofs.empty()) return leave_behind(call);
   auto& queue = waits(*call) ? _waits : _others;
   if (queue.size() >= _limits.queue) {
     Response full;
