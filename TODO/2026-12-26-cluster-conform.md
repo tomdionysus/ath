@@ -207,7 +207,7 @@ here with its founding and answers once the head is durable on this node. The ro
   Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
 - Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
 
-## Piece 2, worked out (2a, 2b and 2e's door done; 2c being written; 2d not begun)
+## Piece 2, worked out (2a, 2b and 2e's door done; 2c written, not yet run; 2d not begun)
 
 Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
 
@@ -253,7 +253,7 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     read or a seek begun in one founding fails in the next rather than go on in it. A wait for a lock ends as lost, not as
     interrupted, since nobody interrupted it. Accepted: a lock granted in a narrow race may stand until its holder is forgotten,
     at the file's close.
-  - The mount (07862e0, not compiled, no tests yet). The kernel caches nothing to be dropped: the FUSE session gives entry and attribute
+  - The mount (07862e0, not compiled). The kernel caches nothing to be dropped: the FUSE session gives entry and attribute
     timeouts of 0 and opens with direct_io. What must go is what `Mount` itself knows. `Mount::founded` marks every inode the
     kernel knows, but the root, as an earlier founding's: a request naming one answers ESTALE, on which the kernel looks the
     name up again, until a new entry names it. It lets go each hold it had, which pays `RemoteVolume`'s debt, and takes a new
