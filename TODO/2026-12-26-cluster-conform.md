@@ -364,7 +364,7 @@ So the write and the wait are two steps:
 Asked of Dagda through LDC (the adapter waits, the rest does not): a wait for an object's spread by its id, since a ticket is the
 writing node's own and is lost with a restart or when a client moves to another store node.
 
-## Piece 5, worked out, not built: the answers
+## Piece 5, the answers: points 1 and 2 written, not compiled; the adapters wait
 
 Read from `reason.h` and `context_v10.h` (2026-12-26). Ath's ports keep the faults they have; an adapter turns a reason into one,
 so nothing above the adapters names Dannan's or Dagda's reasons.

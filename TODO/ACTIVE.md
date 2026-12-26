@@ -52,9 +52,12 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   after the founding one, `zsh build/conform/served.zsh <ip> 2` (red with the forms in `build/conform/4/broken/`). `ObjectPieceStore::spread`
   answers `unavailable` until Dagda's answer, asked through LDC (a wait for an object's spread by its id), so with the default
   level every `fsync` on the real store fails until then: the branch is not merged before it.
-  After it: piece 5, the answers (decision 118; the paper's end), worked out. In hand: points 1 and 2 there, in worktree
-  `build/wt-answers`, branch `feature/answers` off `feature/bounded-wait`: the rule in `docs/operations.md`, the red tests, then the
-  code. Asked through LDC: whether Dagda's read waits for a copy to come within reach.
+  After it: piece 5, the answers (decision 118; the paper's end). Points 1 and 2 are written with their tests on `feature/answers`
+  (`build/wt-answers`, d0f671f, off `feature/bounded-wait`), not compiled, not pushed; its run is `build/conform/answers.zsh <ip> <jobs>`,
+  after `served.zsh`. The adapters' part waits for the Dannan repin. Asked through LDC: whether Dagda's read waits for a copy to come
+  within reach. Next on paper and ports: piece 6 (locks, decision 115 and the carried fence), then piece 3 (object classes).
+  Forge refuses pushes (its store is full): GitHub is the copy until LDC says it is mended, then one push of each branch.
+  Draft 4g pass 11, entries 132 to 134: answered, no objection.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
