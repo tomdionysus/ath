@@ -43,8 +43,11 @@ or for links to XFS's. A filesystem created without one takes the default.
   whose change has committed reports success, even if it was interrupted.
 - **C.6** A request reaching an inode the filesystem no longer has (removed and released elsewhere) fails with
   `ESTALE`.
-- **C.7** When the cluster cannot be reached, a request waits and retries until the cluster returns or it is
-  interrupted (C.5). A mount set to fail at the deadline fails it with `EIO`. (Decision 8.)
+- **C.7** When the cluster cannot be reached, a request waits and retries until the cluster returns, it is
+  interrupted (C.5), or the mount's bound has passed since it first waited; then it fails with `EIO`. The bound is
+  30 seconds unless the mount sets another. It may be nought, which fails the request at once, and is never without
+  end. A call already made when the bound passes is left to end, by its own deadline, and its answer stands. A
+  blocking request for a lock has no bound: it waits until it is granted or interrupted (P.4, M.16).
 - **C.8** When the dispatch pool for a request's class is full, the request fails at once with `EAGAIN`; nothing
   queues without bound.
 - **C.9** No operation does replica I/O on the kernel's thread. A request needing remote bytes waits, with a

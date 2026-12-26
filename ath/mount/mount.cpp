@@ -24,6 +24,7 @@ using dannan::contract::Executor;
 using dannan::contract::Fault;
 using dannan::contract::Nothing;
 using dannan::contract::Outcome;
+using dannan::contract::Schedule;
 
 namespace {
 
@@ -145,6 +146,11 @@ struct Mount::Pending {
   // On the strand, once the first engine call is made.
   bool answered = false;
   bool waiting = false;
+  // Waits for a lock, and so for the cluster, until it is granted or interrupted.
+  bool endless = false;
+  // Its bound on waiting for the cluster is booked, and has passed.
+  bool bounded = false;
+  bool lapsed = false;
   // The kernel says so once, so it is kept for a wait that begins later.
   bool interrupted = false;
   // Takes a lock: a conflict is another holder's, not a failure.
@@ -160,8 +166,10 @@ struct Mount::Pending {
   std::function<void()> retry;
 };
 
-Mount::Mount(fs::Filesystem& filesystem, Executor strand, WhenReachable when_reachable, Capacity capacity, Options options, dannan::status::ScopedLogger log)
+Mount::Mount(fs::Filesystem& filesystem, Schedule schedule, Executor strand, WhenReachable when_reachable, Capacity capacity, Options options,
+             dannan::status::ScopedLogger log)
     : _filesystem(filesystem),
+      _schedule(std::move(schedule)),
       _strand(std::move(strand)),
       _when_reachable(std::move(when_reachable)),
       _capacity(std::move(capacity)),
@@ -217,7 +225,8 @@ void Mount::try_once(PendingPtr pending, Call call, Decided decided) {
     if (pending->interrupted && out.fault == Fault::cancelled) return pending->fail(EINTR);
     // The engine did not decide. Unreached, it changed nothing; timed out, a change may have committed.
     const bool again = out.fault == Fault::unavailable || (out.fault == Fault::timed_out && !pending->change);
-    if (!again || !_options.wait_for_cluster || _stopped) {
+    const bool may_wait = pending->endless || (!pending->lapsed && _options.cluster_wait.count() > 0);
+    if (!again || !may_wait || _stopped) {
       if (out.fault == Fault::timed_out && pending->change) _log.warn("a change timed out and may have committed; answered EIO: " + out.message);
       return pending->fail(EIO);
     }
@@ -232,10 +241,33 @@ void Mount::try_once(PendingPtr pending, Call call, Decided decided) {
 void Mount::wait(PendingPtr pending) {
   if (pending->interrupted) return pending->fail(EINTR);
   pending->waiting = true;
+  if (!pending->bounded && !pending->endless) {
+    pending->bounded = true;
+    std::weak_ptr<Pending> weak = pending;
+    _schedule(_options.cluster_wait, [this, strand = _strand, weak] {
+      if (weak.expired()) return;
+      boost::asio::post(strand, [this, weak] {
+        if (auto held = weak.lock()) lapse(held);
+      });
+    });
+  }
   _waiting.push_back(std::move(pending));
   if (_subscribed) return;
   _subscribed = true;
   _when_reachable([this] { boost::asio::post(_strand, [this] { reachable(); }); });
+}
+
+void Mount::lapse(const PendingPtr& pending) {
+  if (pending->answered) return;
+  if (pending->waiting) return give_up(pending, EIO);
+  pending->lapsed = true;
+}
+
+void Mount::give_up(const PendingPtr& pending, int errnum) {
+  pending->waiting = false;
+  pending->retry = nullptr;
+  _waiting.erase(std::remove(_waiting.begin(), _waiting.end(), pending), _waiting.end());
+  pending->fail(errnum);
 }
 
 void Mount::reachable() {
@@ -260,11 +292,7 @@ void Mount::reachable() {
 void Mount::interrupted(const PendingPtr& pending) {
   pending->interrupted = true;
   if (pending->ticket) return _filesystem.interrupt_lock(*pending->ticket);
-  if (!pending->waiting) return;
-  pending->waiting = false;
-  pending->retry = nullptr;
-  _waiting.erase(std::remove(_waiting.begin(), _waiting.end(), pending), _waiting.end());
-  pending->fail(EINTR);
+  if (pending->waiting) give_up(pending, EINTR);
 }
 
 void Mount::stop() {
@@ -648,6 +676,7 @@ void Mount::set_lock(fs::Handle handle, fs::LockAsk ask, bool wait, ReplyPtr rep
   auto request = admit(std::move(reply), false, wait ? Admission::waits_for_lock : Admission::bounded);
   if (!request) return;
   request->takes_lock = true;
+  request->endless = wait;
   std::weak_ptr<Pending> weak = request;
   attempt<Nothing>(
       std::move(request),

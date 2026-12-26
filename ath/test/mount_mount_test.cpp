@@ -15,8 +15,9 @@
 // - X.4: an extended attribute or a listing asked with size 0 answers its length; a short buffer
 //   answers ERANGE.
 // - C.5: an interrupt while a request waits answers EINTR.
-// - C.7, decision 8: a request the engine did not decide waits for the cluster and is tried again,
-//   or, on a mount set not to wait, answers EIO; a change that timed out is not tried again.
+// - C.7: a request the engine did not decide waits for the cluster and is tried again, for the mount's
+//   bound in all and then answers EIO, or at once where the bound is nought; a call under way when the
+//   bound passes keeps its answer; a wait for a lock has no bound; a change that timed out is not tried again.
 // - C.8: past the in-flight bound a request answers EAGAIN at once.
 // - Files: create, write, read, flush and release through the mount; a handle refuses an access it
 //   was not opened for (EBADF); fallocate punches, zeroes and refuses a reservation (EOPNOTSUPP).
@@ -81,7 +82,7 @@ class MountTest : public ::testing::Test {
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, held.locks}, time, tasks.schedule(), strand, session, limits,
                    dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")),
         mount(
-            filesystem, strand, reach.port(), [] { return capacity_bytes; }, options,
+            filesystem, tasks.schedule(), strand, reach.port(), [] { return capacity_bytes; }, options,
             dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "mount")) {}
 
   void run() {
@@ -131,7 +132,7 @@ class MountTest : public ::testing::Test {
 
 mount::Options not_waiting() {
   mount::Options options;
-  options.wait_for_cluster = false;
+  options.cluster_wait = std::chrono::milliseconds(0);
   return options;
 }
 
@@ -500,7 +501,76 @@ TEST_F(MountTest, AReadThatTimedOutIsTriedAgain) {  // C.7
   EXPECT_EQ(reply->kind, Kind::attr);
 }
 
-TEST_F(MountNotWaitingTest, AMountSetNotToWaitAnswersEio) {  // C.7, decision 8
+TEST_F(MountTest, AWaitForTheClusterEndsWithEioAtItsBound) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  tasks.pass(std::chrono::milliseconds(29999));
+  EXPECT_EQ(reply->answers, 0);
+  ASSERT_EQ(mount.waiting(), 1u);
+  tasks.pass(std::chrono::milliseconds(1));
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EIO);
+  EXPECT_EQ(mount.waiting(), 0u);
+  EXPECT_EQ(mount.in_flight(), 0u);
+  reach.reach();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+}
+
+TEST_F(MountTest, ARequestTriedAgainKeepsItsFirstBound) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable, 2);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  tasks.pass(std::chrono::seconds(20));
+  reach.reach();
+  run();
+  ASSERT_EQ(mount.waiting(), 1u);
+  tasks.pass(std::chrono::seconds(10));
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EIO);
+}
+
+TEST_F(MountTest, ACallUnderWayAtTheBoundKeepsItsAnswer) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  tasks.pass(std::chrono::seconds(20));
+  ASSERT_EQ(mount.waiting(), 1u);
+  metadata.hold_answers(true);
+  reach.reach();
+  tasks.pass(std::chrono::seconds(11));
+  EXPECT_EQ(reply->answers, 0);
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->kind, Kind::attr);
+}
+
+TEST_F(MountTest, ACallUnderWayAtTheBoundIsNotTriedAgain) {  // C.7
+  const meta::Ino ino = made("f");
+  metadata.fail_next(Fault::unavailable, 2);
+  auto reply = std::make_shared<ReplyFake>();
+  mount.getattr(ino, reply);
+  tasks.pass(std::chrono::seconds(20));
+  ASSERT_EQ(mount.waiting(), 1u);
+  metadata.hold_answers(true);
+  reach.reach();
+  tasks.pass(std::chrono::seconds(11));
+  ASSERT_EQ(reply->answers, 0) << "no call was under way";
+  metadata.hold_answers(false);
+  metadata.release_answers();
+  run();
+  EXPECT_EQ(reply->answers, 1);
+  EXPECT_EQ(reply->errnum, EIO);
+  EXPECT_EQ(mount.waiting(), 0u);
+}
+
+TEST_F(MountNotWaitingTest, ABoundOfNoughtAnswersEioAtOnce) {  // C.7
   const meta::Ino ino = made("f");
   metadata.fail_next(Fault::unavailable);
   const auto reply = ask([&](auto r) { mount.getattr(ino, r); });
@@ -730,6 +800,11 @@ TEST_F(MountTest, AMountNotSetToDecidesExclusiveCreatesAlone) {  // M.15
   EXPECT_EQ(held.registers.changes, 0);
 }
 
+class MountLockNotWaitingTest : public MountLockTest {
+ protected:
+  MountLockNotWaitingTest() : MountLockTest(not_waiting()) {}
+};
+
 class MountLockBoundTest : public MountLockTest {
  protected:
   MountLockBoundTest() : MountLockTest(one_at_a_time()) {}
@@ -755,6 +830,32 @@ TEST_F(MountLockTest, AWaitIsGrantedWhenTheOtherNodeGivesUp) {  // P.4
   EXPECT_EQ(waiting->errnum, 0);
   EXPECT_EQ(mount.lock_waits(), 0u);
   EXPECT_EQ(other_asks(process), Fault::conflict);
+}
+
+TEST_F(MountLockTest, AWaitForALockOutlastsTheClustersBound) {  // C.7, P.4, M.16
+  held.registers.cut_off = true;
+  const auto waiting = waits(want(process));
+  tasks.pass(std::chrono::seconds(31));
+  ASSERT_EQ(mount.waiting(), 1u) << "the cluster was not missed";
+  tasks.pass(std::chrono::seconds(60));
+  EXPECT_EQ(waiting->answers, 0);
+  held.registers.cut_off = false;
+  reach.reach();
+  tasks.pass(std::chrono::seconds(5));
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, 0);
+}
+
+TEST_F(MountLockNotWaitingTest, AWaitForALockIsNotEndedByABoundOfNought) {  // C.7, P.4, M.16
+  held.registers.cut_off = true;
+  const auto waiting = waits(want(process));
+  tasks.pass(std::chrono::seconds(31));
+  EXPECT_EQ(waiting->answers, 0);
+  ASSERT_EQ(mount.waiting(), 1u) << "the cluster was not missed";
+  waiting->interrupt();
+  run();
+  EXPECT_EQ(waiting->answers, 1);
+  EXPECT_EQ(waiting->errnum, EINTR);
 }
 
 TEST_F(MountLockTest, AnInterruptEndsAWaitForALock) {  // P.4, C.5

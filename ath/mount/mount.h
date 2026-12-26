@@ -30,9 +30,11 @@
 // - Locks (P.1 to P.5, M.16): a lock in the way of a request that does not wait answers EAGAIN. One that
 //   waits may do so for ever, so it counts against Options::lock_waits and not in_flight, or enough of
 //   them would keep out the requests they wait for; past it, ENOLCK at once.
-// - The cluster out of reach (C.7, decision 8): a request the engine did not decide waits, if the mount
-//   is set to wait, until the cluster is reachable again, then tries again; one subscription serves
-//   every waiting request. A mount set not to wait answers EIO. A change that timed out may have
+// - The cluster out of reach (C.7): a request the engine did not decide waits until the cluster is
+//   reachable again, then tries again; one subscription serves every waiting request. It waits for
+//   Options::cluster_wait in all, however often it is tried, and then answers EIO; a call with the engine
+//   when that passes is left to end. A request that waits for a lock has no such bound: POSIX has it wait
+//   until it is granted or interrupted (P.4, M.16). A change that timed out may have
 //   committed and is not tried again: it answers EIO. An interrupt answers EINTR only while the
 //   request waits, for the cluster or for a lock; a call already made to the engine is left to end
 //   (C.5), and if the request would then wait it answers EINTR instead.
@@ -66,8 +68,9 @@ namespace ath::mount {
 struct Options {
   // What each engine call is given; the kernel's request may take several.
   dannan::contract::Deadline deadline{std::chrono::seconds(30)};
-  // C.7: wait for the cluster and try again, or answer EIO.
-  bool wait_for_cluster = true;
+  // C.7: how long a request waits in all for a cluster out of reach before it answers EIO. Nought answers at once.
+  // One that waits for a lock is not bounded.
+  std::chrono::milliseconds cluster_wait{std::chrono::seconds(30)};
   // C.8: requests answered at once.
   size_t in_flight = 1024;
   // Requests waiting for a lock at once.
@@ -108,8 +111,8 @@ class Mount {
  public:
   using ReplyPtr = std::shared_ptr<Reply>;
 
-  Mount(fs::Filesystem& filesystem, dannan::contract::Executor strand, WhenReachable when_reachable, Capacity capacity, Options options,
-        dannan::status::ScopedLogger log);
+  Mount(fs::Filesystem& filesystem, dannan::contract::Schedule schedule, dannan::contract::Executor strand, WhenReachable when_reachable, Capacity capacity,
+        Options options, dannan::status::ScopedLogger log);
   Mount(const Mount&) = delete;
   Mount& operator=(const Mount&) = delete;
 
@@ -208,6 +211,10 @@ class Mount {
   template <typename T, typename Call, typename Decided>
   void try_once(PendingPtr pending, Call call, Decided decided);
   void wait(PendingPtr pending);
+  // The request's bound has passed.
+  void lapse(const PendingPtr& pending);
+  // Ends a request's wait with the errno.
+  void give_up(const PendingPtr& pending, int errnum);
   void reachable();
   void interrupted(const PendingPtr& pending);
 
@@ -220,6 +227,7 @@ class Mount {
   void settle(meta::Ino ino);
 
   fs::Filesystem& _filesystem;
+  const dannan::contract::Schedule _schedule;
   const dannan::contract::Executor _strand;
   const WhenReachable _when_reachable;
   const Capacity _capacity;
