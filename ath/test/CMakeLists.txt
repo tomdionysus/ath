@@ -10,6 +10,7 @@ add_executable(ath_tests
   adapters_agreed_prefix_claim_test.cpp
   adapters_client_door_test.cpp
   adapters_client_tls_test.cpp
+  adapters_making_marks_test.cpp
   adapters_message_stream_test.cpp
   adapters_object_piece_store_test.cpp
   adapters_sha256_hash_test.cpp
@@ -53,6 +54,8 @@ add_executable(ath_tests
   meta_namespace_test.cpp
   mount_mount_test.cpp
   mount_mount_table_test.cpp
+  node_create_test.cpp
+  node_end_test.cpp
   node_making_test.cpp
   node_metadata_room_test.cpp
   node_settings_test.cpp

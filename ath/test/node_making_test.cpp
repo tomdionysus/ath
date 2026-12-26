@@ -9,6 +9,7 @@
 //
 //   Decision 109  a volume is made with one name, a short lowercase label, and its arguments come from
 //                 the command line alone: a variable is not read and a file is refused.
+//   Decision 111  the identity of a making cut short is given to finish it, and is 32 hex digits.
 //   M.26          the filesystem's limits default to Part 1's and are set within their least and most.
 //   Decision 32   the root is root-owned 0755 unless set, its mode octal permission bits.
 
@@ -64,6 +65,16 @@ TEST(NodeMaking, AVolumeNameIsAShortLowercaseLabel) {
   EXPECT_FALSE(valid_volume_name("a.b"));
   EXPECT_FALSE(valid_volume_name(".."));
   EXPECT_THROW((void)made({"a/b"}), config::ConfigError);
+}
+
+TEST(NodeMaking, AnIdentityIsGivenToFinishAMakingAndIs32HexDigits) {  // Decision 111
+  EXPECT_FALSE(made(shared()).id);
+  const std::string text = "00112233445566778899aabbccddeeff";
+  const auto id = made(shared({"--id", text})).id;
+  ASSERT_TRUE(id);
+  EXPECT_EQ(to_string(*id), text);
+  for (const auto& refused : {std::string(), text.substr(1), text + "0", "g" + text.substr(1)})
+    EXPECT_THROW((void)made(shared({"--id", refused})), config::ConfigError) << refused;
 }
 
 TEST(NodeMaking, AFileIsRefused) {

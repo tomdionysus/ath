@@ -18,6 +18,7 @@ add_library(ath STATIC
   adapters/client_tls.cpp
   adapters/engine_capabilities.cpp
   adapters/head_fence.cpp
+  adapters/making_marks.cpp
   adapters/message_stream.cpp
   adapters/object_piece_store.cpp
   adapters/sha256_hash.cpp
@@ -62,6 +63,8 @@ add_library(ath STATIC
   mount/errno.cpp
   mount/mount.cpp
   mount/mount_table.cpp
+  node/create.cpp
+  node/end.cpp
   node/making.cpp
   node/metadata_room.cpp
   node/settings.cpp

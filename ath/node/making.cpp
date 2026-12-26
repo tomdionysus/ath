@@ -52,6 +52,7 @@ bool valid_volume_name(std::string_view name) noexcept {
 config::Reader making_reader(const config::Environment& environment) {
   config::Reader reader;
   reader.settings = {
+      argument("id", "--id", "the identity of a volume whose making was cut short, to finish it"),
       argument("name_max", "--name-max", "the longest name, bytes, 14 to 255; default 255"),
       argument("symlink_max", "--symlink-max", "the longest symbolic link target, bytes, 255 to 4095; default 4095"),
       argument("xattr_value_max", "--xattr-value-max", "the largest extended attribute value, bytes, 1 to 65536; default 65536"),
@@ -73,6 +74,11 @@ Making making(const config::Settings& arguments) {
   out.name = arguments.positional.front();
   if (!valid_volume_name(out.name))
     throw config::ConfigError("a volume's name is 1 to 63 of a-z, 0-9 and '-', not starting or ending with '-', not \"" + out.name + "\"");
+
+  if (const auto id = arguments.text("id")) {
+    out.id = volume::VolumeId::parse(*id);
+    if (!out.id) throw arguments.refuse("id", "a volume's identity, 32 hex digits");
+  }
 
   // M.26: each limit within its least and most, so the record is one volume_fault takes.
   if (const auto most = arguments.number("name_max", meta::name_max_least, meta::name_max)) out.limits.name_max = static_cast<size_t>(*most);

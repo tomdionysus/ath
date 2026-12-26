@@ -12,6 +12,8 @@
 // line alone, never from a file or a variable:
 //
 //   <name>: the volume's name, 1 to 63 of a-z, 0-9 and '-', not starting or ending with '-'.
+//   --id: the identity of a volume whose making was cut short, to finish it (create.h). Absent, a volume
+//     is made and its identity drawn.
 //   --name-max (14 to 255, default 255), --symlink-max (255 to 4,095, default 4,095),
 //     --xattr-value-max (1 to 65,536, default 65,536), --link-max (8 to 2^32 - 1, default 65,000): the
 //     filesystem's limits, written in the volume's record (M.26).
@@ -21,17 +23,21 @@
 // The extent size is not among them: it is the store's, storage.extent_size, on the node that makes
 // the volume (settings.h). Every refusal is a dannan::config::ConfigError naming the argument.
 
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "ath/merged/edit.h"
 #include "ath/meta/ports.h"
+#include "ath/volume/catalogue.h"
 #include "dannan/config/config.h"
 
 namespace ath::node {
 
 struct Making {
   std::string name;
+  // Set to finish that volume's making.
+  std::optional<volume::VolumeId> id;
   meta::Limits limits;
   merged::Edit::Root root;
 };
