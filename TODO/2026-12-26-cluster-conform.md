@@ -224,6 +224,22 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
   founding}`, the id as Dannan's `cluster::Founding::id` gives it (lower-case hex, bounded by the reader; empty unless
   welcomed). A client told another founding than its last drops what it cached, and what it had open answers EIO; it does
   not try the old numbers again. Written data not yet stored is reported as not kept, by EIO at `fsync` and `close`.
+  Worked out, 2026-12-26 (`build/wt-founding`):
+  - `Connection::connect` answers the founding. `RemoteSession` keeps that of the session it last began. On another it does not
+    probe, even on its home server; it begins with an empty clock, since the new founding may never hold what the old had shown.
+    Once begun: `_holds`, `_leases` and `_undecided` are cleared, the clock is Begin's answer's, and every request naming an inode,
+    under way or queued, answers `io` (in doubt if it was sent). `io` is M.36's answer for bytes not to be asked for again, so
+    the file's descriptors are told by `fsync` and `close` with no new path. Requests naming none are sorted as at a move.
+  - The session then calls one function, given to `start()`, on its strand and before it serves, with Begin's answer. The root
+    wires it to `RemoteVolume`, then `RemoteLocks`, then `fs::Filesystem`, then the mount.
+  - Foundings are counted. `RemoteVolume::ask` gives the count its proofs were kept under, and the session answers `io` to a
+    request of an earlier count, so that one asked while it changed is not sent. A request on the root then may answer `io` once.
+  - `RemoteVolume` drops every proof and takes the new root and its proof. A number may be learnt again, under the same
+    generation, while the kernel and old handles still hold it. So: a pin carries its count, and an unpin of an earlier one does
+    nothing; and the holds there were are a debt by inode: that many Releases are answered as made and not sent. Which release
+    pays does not matter: a hold can only last longer for it, never shorter. A Hold or Release under way at the change pays its own.
+  - `RemoteLocks` forgets what its holders had. `fs::Filesystem` fails every handle until it is released, drops what is buffered
+    and tells each descriptor. The mount drops what the kernel caches.
 - **2d. The node's side of it.** On a new founding the node drops its caches of the volume and closes its clients' connections,
   which connect again and are told. The door learns of it from the root, by a call; it does not watch Dannan itself.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
