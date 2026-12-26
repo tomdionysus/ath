@@ -30,36 +30,29 @@ Linux refuses it itself), `lseek`'s data and holes (108).
 
 Baseline on `feature/dagda-0.9`: 1096 of 1096 on jupiter, `check` clean.
 
-IN PROGRESS: conforming to the cluster design, draft 4f (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
+IN PROGRESS: conforming to the cluster design, draft 4g (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
 order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-conform.md`. Questions go to LDC.
-  Piece 1, volume identity, in the worktree `build/wt-conform`, branch `feature/cluster-conform` off
-  `feature/dagda-0.9` at 1b1dcd1, nothing committed; 1a and 1b compile:
-    1a. `ath/volume/catalogue.h` (the port; `VolumeId` is Dagda's `DomainId`), `ath/volume/choose.{h,cpp}` and
-        `ath/test/volume_choose_test.cpp`: nine tests seen red on a stub, then green (jupiter, 2026-12-26).
-    1b. One maker in place of founders, the space named by the identity, the settings for making gone (the conforming
-        paper, "Piece 1b"): library, tests, `LLMS.yaml` and M.26 written and formatted. Named tests, 2026-12-26: 102 of 103. RED:
-        `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp` (`merged_nodes_test.cpp:1069`): once the
-        maker is up, the volume is never founded, or never reaches every node. To be found: the test's or the code's. The
-        suite and `check` have not run on this branch. `build/conform/{red,green}.out`.
-    1c. The act: a fake of the catalogue, and `ath volume create`.
-        Worked out in the conforming paper, "Piece 1c", drafted in `build/conform/1c/`, not compiled. `ath volume end` is
-        drafted beside it the same day (`end.*`, `node_end_test.cpp`, 5 cases, `stub/end.cpp`; `FakeUnfinished` moved to
-        `volume_fakes.h`): asked for by identity and name together, since the files go with it. Into the tree once
-        the queued job ends; still to write: the CMake lines, the root's `Founder`.
-        Where they go: `create.*` in `ath/node/`, `making_marks.*` in `ath/adapters/`, `volume_fakes.h` in `ath/test/fakes/`,
-        the tests in `ath/test/`; `making.*` and its test replace the branch's. `stub/` holds what to see the tests red on.
-        Draft 4g answers `own_numbers` and the operator's route (the paper's "Answered"). Tom has ruled that a
-        host may register its own acts on that route: create, keep and end are built so (decision 113). Ath's one
-        condition on 4g (a cancelled call is "not known") is with Dannan.
+  Piece 1, volume identity, in the worktree `build/wt-conform`, branch `feature/cluster-conform`, rebased on `lseek`. 1a and 1b
+  are one local commit, not pushed; 1c is in its tree, uncommitted. QUEUED: `build/conform/queue.zsh` waits for two cores (claim
+  `conform`), runs `build/conform/acts.zsh` and releases them: the acts red on stubs, then written, the named tests, the suite
+  once, `check`. Results: `build/conform/acts-{red,green,suite,check}.out`. Until it ends, nothing in the worktree is edited.
+    1a. `volume/catalogue.h` and `volume/choose`: nine tests seen red on a stub, then green (jupiter, 2026-12-26).
+    1b. One maker in place of founders, the space named by the identity, the settings for making gone. 102 of 103 named, 2026-12-26.
+        The one red, `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp`, was the code's fault: Dagda's
+        maintenance founds only on the lowest node id present, so a maker of any other id never founded. Mended by
+        `node::found`, the maker's own call (decision 114); not yet run.
+    1c. The acts `create` and `end` (`node/create`, `node/end`, `adapters/making_marks`, `test/fakes/volume_fakes.h`), behind
+        ports with fakes. Still to write: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
+        piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
+  Then: record in COMPLETED, commit, push, tell LDC the counts.
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. 2a and 2b wait on
   nobody and come straight after 1c. Drafted whole in `build/conform/2/`, not compiled nor formatted: 15 files that replace
   their namesakes in `ath/client/`, `ath/adapters/`, `ath/fuzz/` and `ath/test/`. To be seen red: `proved()` without the
   volume, and `decode_hello` taking the zero identity. Still to do with them: any `CMakeLists.txt` line the include of
   `ath/volume/catalogue.h` needs.
-  Hosts ship once, on contract 2: Dannan's and Dagda's 4f line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
-  relayed by LDC). Where this plan waits for either tag, read: for the 4f line's release. Dagda's and Tom's other answers of
+  Hosts ship once, on contract 2: Dannan's and Dagda's 4g line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
+  relayed by LDC). Where this plan waits for either tag, read: for the 4g line's release. Dagda's and Tom's other answers of
   that day are in the conforming paper, "Answered".
-  The branch is to be rebased on `lseek`'s commit.
 
 Behind it: the rest of 3c-2, ordered by LDC (2026-12-25), each piece red first, in this order:
   a. `lseek`: done (`TODO/COMPLETED.md`).
@@ -1135,3 +1128,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      LDC the same day; the cost is written in M.26 on `feature/cluster-conform`.
 113. **`ath volume create`, `keep` and `end` are host acts on Dannan's operator route (Tom, 2026-12-26, relayed by LDC).**
      Reason: one way in for an operator, over loopback and proved by the node's key, and none of Ath's own beside it.
+114. **The maker founds a volume by an explicit call, `node::found`, and leaves nothing to Dagda's maintenance (Ath, 2026-12-26).**
+     Reason: maintenance founds a space only on the lowest node id present, which suited founders that all built one commit.
+     With one maker of any id it would never happen. The call waits a bounded time for the peers present and needs none of
+     them, so a node cut off still makes a volume.

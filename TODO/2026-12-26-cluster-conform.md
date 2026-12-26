@@ -119,7 +119,7 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
 None. `athd` has never been installed and no Ath volume exists, so nothing is migrated. No `athd` is installed before it
 runs on contract 2 (LDC, 2026-12-26).
 
-## Piece 1b, worked out (written, not compiled)
+## Piece 1b, worked out (written, compiled)
 
 - `ath/node/making.{h,cpp}`, new: what `ath volume create` is told, `Making{name, meta::Limits limits, Edit::Root root}`, read
   with Dannan's `config::Reader` from flags alone (no variables, no file): `--name-max`, `--symlink-max`,
@@ -141,9 +141,10 @@ runs on contract 2 (LDC, 2026-12-26).
   `client_capabilities` pass one node already and compile unchanged.
 - `merged_nodes_test.cpp`: `MergedJoinerTest` becomes the real path, one maker and three nodes that join and claim, through
   `node::space_spec` as athd opens it. There the new node's prefix is the next one free, not `node_count + 1`. The joiner of the
-  lowest node id, up first, still founds nothing and holds no founding up.
+  lowest node id, up first, still founds nothing and holds no founding up. The maker founds by its own call,
+  `node::found` (decision 114): Dagda's maintenance would found only on the lowest node id.
 
-## Piece 1c, worked out (drafted in `build/conform/1c/`, not in the tree, not compiled)
+## Piece 1c, worked out (on `feature/cluster-conform`)
 
 The act is a class of its own, `ath/node/create.{h,cpp}`, given a `volume::Catalogue&` and a port that opens a volume's space
 here with its founding and answers once the head is durable on this node. The root adapts that port over Dagda.
