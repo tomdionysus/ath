@@ -44,7 +44,8 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   tell LDC. Of 2d, `OpenSessions::founded` (5ff1222) and `lock::RegisterLocks::founded` are written with their tests and are in the
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
-  on the spaces, heads and inode numbers are kept, so nothing is in question there). After it: pieces 3 and 4.
+  on the spaces, heads and inode numbers are kept, so nothing is in question there). Now: piece 4a, a mount's wait bounded, worked out
+  in the paper, nothing written; on a branch of its own off `feature/client-founding`, which must stay clean for its run.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to

@@ -148,6 +148,23 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
 - From the round on entries 89 to 114: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
   know, since its entry may not have arrived. Done, with 1c.
 
+## Piece 4a, worked out, nothing written: a mount's wait has a bound (C.7)
+
+- `mount::Options::wait_for_cluster` becomes `cluster_wait`, milliseconds: how long a request waits in all for a cluster that does not
+  decide it, then EIO. Nought answers EIO at once. There is no value for ever (Tom's ruling, 2026-12-26). Leaning: 30 s by default,
+  as `deadline` is.
+- `Mount` takes a `dannan::contract::Schedule` through its constructor. The bound is booked once a request, when it first waits; the
+  booked task holds the request weakly. When it runs, a request that is waiting leaves `_waiting` and answers EIO; one whose call is
+  with the engine is marked, and answers EIO if that call does not decide it.
+- A lock asked for with waiting is held up by its holder for ever, as POSIX has it. Its bound counts only time without the cluster: when
+  the task runs while its call is with the engine, the bound is let go, and is booked anew if it waits again.
+- An interrupt answers EINTR as now. A change that timed out is still not tried again.
+- To change with it: C.7, M.5, M.30 and M.39 in `docs/operations.md`, which name the wait; `mount.h`'s opening, the FUSE session's and
+  the mount tests' options; the mount setting, when `athd` has one.
+- Tests, red first, in `mount_mount_test.cpp`: EIO at the bound and not before; nought; tried again and waiting again within one bound,
+  not a new one each time; the cluster back in time; a call under way at the bound; a lock held up past the bound, then the cluster lost.
+- Still to read: what `fs::Filesystem` does with a write whose buffer is full while the cluster is away (`filesystem.h:57`).
+
 ## Live hosts
 
 None. `athd` has never been installed and no Ath volume exists, so nothing is migrated. No `athd` is installed before it
