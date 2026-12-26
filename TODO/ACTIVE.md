@@ -45,10 +45,11 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
         ports with fakes. Still to write: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
         piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
   Then: record in COMPLETED, commit, push, tell LDC the counts.
-  Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. 2a and 2b wait on
-  nobody: they are in the worktree `build/wt-hello`, branch `feature/client-identity` off 1b's commit, formatted, uncommitted,
-  not compiled. No CMake line is needed. Next for them: rebase on 1c once it is committed, then one job. To be seen red:
-  `proved()` without the volume, and `decode_hello` taking the zero identity.
+  Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
+  `build/wt-hello`, branch `feature/client-identity` off 1b's commit, local commits, not compiled, not pushed: 2a and 2b (one
+  commit), and 2e's door (`ClientDoor` asks a function for each volume; the root's list behind it is to be written).
+  Next for them: rebase on 1c once it is committed, then `build/conform/hello.zsh <ip> <jobs>` on claimed cores (reds first,
+  from `build/conform/2/broken/`, then green, the suite once, `check`).
   Hosts ship once, on contract 2: Dannan's and Dagda's 4g line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
   relayed by LDC). Where this plan waits for either tag, read: for the 4g line's release. Dagda's and Tom's other answers of
   that day are in the conforming paper, "Answered".
