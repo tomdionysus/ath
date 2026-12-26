@@ -586,8 +586,7 @@ TEST_F(ClientSessionTest, AWaitForEverEndsWithTheCapabilityItWasAskedUnder) {
     OpenSessions sessions(capabilities, wall, schedule, io.get_executor(), {}, log);
     bool over = false;
     sessions.founded("one");
-    sessions.open(session_id, capability, Thumbprint{1}, "one",
-                  [this, &over] { session->end(1s, io.get_executor(), [&over](auto got) { over = got.ok(); }); });
+    sessions.open(session_id, capability, Thumbprint{1}, "one", [this, &over] { session->end(1s, io.get_executor(), [&over](auto got) { over = got.ok(); }); });
     ASSERT_EQ(ask(lock_of(file, 1, Waits::no)).fault, Fault::none);
     const Sent waited = send(request(lock_of(file, 2, Waits::for_ever), 1));
     sessions.head_moved();

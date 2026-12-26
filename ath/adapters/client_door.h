@@ -99,9 +99,9 @@ class ClientDoor::Client : public std::enable_shared_from_this<Client> {
 
   // Welcomes it, naming the founding that what serves it belongs to: whoever serves it knows, and it may
   // have changed since the client was let in. Throws std::invalid_argument for an id no welcome carries
-  // (ath/client/hello.h), and then the client is still to be served or turned away. `asked` then has each request, with what sends its answer, which may be called from any
-  // thread, or dropped, and does nothing once the connection has ended. `gone` is called once, when it has,
-  // and `asked` not after it: both on the stream's executor. Once, and not after turn_away().
+  // (ath/client/hello.h), and then the client is still to be served or turned away. `asked` then has each request, with what sends its answer, which may be
+  // called from any thread, or dropped, and does nothing once the connection has ended. `gone` is called once, when it has, and `asked` not after it: both on
+  // the stream's executor. Once, and not after turn_away().
   void serve(const std::string& founding, Asked asked, std::function<void()> gone);
   // Tells it that this node cannot serve it now.
   void turn_away();

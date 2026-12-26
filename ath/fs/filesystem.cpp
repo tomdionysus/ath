@@ -470,45 +470,45 @@ void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, 
     if (_open.size() >= _limits.handles) return answer(executor, std::move(done), refused<Handle>(Error::too_many_files));
     const auto rest = left(due);
     if (!rest) return answer(executor, std::move(done), expired<Handle>());
-    _metadata.getattr(
-        ino, *rest, _strand,
-        [this, ino, flags, founding = _founding, caller = std::move(caller), due, executor = std::move(executor),
-         done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
-          if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
-          if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
-          if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
-          const meta::Generation generation = attr.value.value.generation;
-          const auto to_hold = left(due);
-          if (!to_hold) return answer(executor, std::move(done), expired<Handle>());
-          _metadata.hold(ino, _session, *to_hold, _strand,
-                         [this, ino, generation, size = attr.value.value.size, flags, founding, caller = std::move(caller), due, executor = std::move(executor),
-                          done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
-                           if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
-                           if (_stopped || founding != _founding || _open.size() >= _limits.handles) {
-                             _metadata.release(ino, _session, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
-                             if (!_stopped && founding != _founding) return answer(executor, std::move(done), carry<Handle>(founded_again()));
-                             return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
-                           }
-                           const Handle handle = _next_handle++;
-                           _open.emplace(handle, Open{ino.ino, generation, _founding, flags, caller, {}});
-                           Inode& inode = _inodes[ino.ino];
-                           if (inode.handles == 0 && !inode.busy && inode.buffered() == 0) inode.generation = generation;
-                           inode.size_seen = size;
-                           ++inode.handles;
-                           if (!(flags.truncate && flags.write))
-                             return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
-                           meta::SetAttr zero;
-                           zero.size = 0;
-                           size_change(meta::InodeRef{ino.ino, generation}, zero, caller, due, _strand,
-                                       [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> cut) mutable {
-                                         if (cut.ok() && cut.value.ok())
+    _metadata.getattr(ino, *rest, _strand,
+                      [this, ino, flags, founding = _founding, caller = std::move(caller), due, executor = std::move(executor),
+                       done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
+                        if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
+                        if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
+                        if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
+                        const meta::Generation generation = attr.value.value.generation;
+                        const auto to_hold = left(due);
+                        if (!to_hold) return answer(executor, std::move(done), expired<Handle>());
+                        _metadata.hold(ino, _session, *to_hold, _strand,
+                                       [this, ino, generation, size = attr.value.value.size, flags, founding, caller = std::move(caller), due,
+                                        executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
+                                         if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
+                                         if (_stopped || founding != _founding || _open.size() >= _limits.handles) {
+                                           _metadata.release(ino, _session, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
+                                           if (!_stopped && founding != _founding) return answer(executor, std::move(done), carry<Handle>(founded_again()));
+                                           return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
+                                         }
+                                         const Handle handle = _next_handle++;
+                                         _open.emplace(handle, Open{ino.ino, generation, _founding, flags, caller, {}});
+                                         Inode& inode = _inodes[ino.ino];
+                                         if (inode.handles == 0 && !inode.busy && inode.buffered() == 0) inode.generation = generation;
+                                         inode.size_seen = size;
+                                         ++inode.handles;
+                                         if (!(flags.truncate && flags.write))
                                            return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
-                                         // The open fails as a whole: the file is let go again.
-                                         release(handle, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
-                                         answer(executor, std::move(done), carry<Handle>(cut));
+                                         meta::SetAttr zero;
+                                         zero.size = 0;
+                                         size_change(
+                                             meta::InodeRef{ino.ino, generation}, zero, caller, due, _strand,
+                                             [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> cut) mutable {
+                                               if (cut.ok() && cut.value.ok())
+                                                 return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
+                                               // The open fails as a whole: the file is let go again.
+                                               release(handle, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
+                                               answer(executor, std::move(done), carry<Handle>(cut));
+                                             });
                                        });
-                         });
-        });
+                      });
   });
 }
 
@@ -543,7 +543,8 @@ void Filesystem::seek(Handle handle, uint64_t offset, meta::Seek what, Deadline 
     stand(handle, due, [this, ref, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return answer(executor, std::move(done), carry<uint64_t>(stands));
       flush_inode(ref.ino, due,
-                  [this, ref, founding = _founding, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+                  [this, ref, founding = _founding, offset, what, due, executor = std::move(executor),
+                   done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
                     if (!went_well(flushed)) return answer(executor, std::move(done), carry<uint64_t>(flushed));
                     seek_on(ref, founding, offset, offset, what, due, std::move(executor), std::move(done));
                   });
@@ -551,7 +552,8 @@ void Filesystem::seek(Handle handle, uint64_t offset, meta::Seek what, Deadline 
   });
 }
 
-void Filesystem::seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done) {
+void Filesystem::seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor,
+                         Answer<uint64_t> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<uint64_t>());
   if (founding != _founding) return answer(executor, std::move(done), carry<uint64_t>(founded_again()));
   const auto rest = left(due);
@@ -580,15 +582,16 @@ void Filesystem::read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offs
   settle(ref.ino, due,
          [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
           done = std::move(done)](Outcome<Reply<Nothing>> settled) mutable {
-           if (settled.ok() && settled.value.ok()) return read_part(ref, founding, offset, length, part, std::move(got), due, std::move(executor), std::move(done));
+           if (settled.ok() && settled.value.ok())
+             return read_part(ref, founding, offset, length, part, std::move(got), due, std::move(executor), std::move(done));
            // After others read, what was read, as below.
            if (got.empty()) return answer(executor, std::move(done), carry<data::Bytes>(settled));
            answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
          });
 }
 
-void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due,
-                           Executor executor, Answer<data::Bytes> done) {
+void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor,
+                           Answer<data::Bytes> done) {
   // What this session has written is taken now: the part sees every write answered before it.
   WriteBuffer flushing;
   WriteBuffer dirty;
@@ -603,54 +606,54 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offse
   }
   const auto rest = left(due);
   if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
-  _metadata.extents(ref, offset, part, *rest, _strand,
-                    [this, ref, founding, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, appended,
-                     due, sent = append_sent(ref.ino), executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
-                      if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
-                      if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
-                      // An append sent since may be in the plan or not: plan again.
-                      if (append_sent(ref.ino) != sent) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
-                      // The appends stand at the end, after the ranges buffered. Those made since the part was
-                      // asked for are left out: they may follow a range it does not have.
-                      if (const auto now = _inodes.find(ref.ino); now != _inodes.end()) {
-                        uint64_t at = std::max(map.value.value.size, buffered_end);
-                        const auto lay = [&](const data::Bytes& bytes) {
-                          const uint64_t length_laid = std::min<uint64_t>(bytes.size(), appended);
-                          const uint64_t from = std::max(at, offset);
-                          const uint64_t to = std::min(at + length_laid, offset + part);
-                          if (from < to) dirty.add(from, std::span(bytes).subspan(from - at, to - from));
-                          at += length_laid;
-                          appended -= length_laid;
-                        };
-                        for (const AppendPiece& piece : now->second.appends) lay(piece.bytes);
-                        lay(now->second.tail);
-                        buffered_end = std::max(buffered_end, at);
-                      }
-                      // The part answers on the strand; the caller is answered on its own executor.
-                      read_planned(
-                          ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
-                          [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
-                           done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
-                            // The extents planned from were replaced since: plan the part again.
-                            if (read.fault == Fault::conflict) {
-                              if (left(due)) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
-                              read = expired<data::Bytes>();
-                            }
-                            // A part that fails after others read answers what was read, as read(2) does.
-                            if (!read.ok() || !read.value.ok()) {
-                              if (got.empty()) return answer(executor, std::move(done), std::move(read));
-                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
-                            }
-                            const data::Bytes& bytes = read.value.value;
-                            const bool whole = bytes.size() == part;
-                            if (got.empty() && (!whole || part == length)) return answer(executor, std::move(done), std::move(read));
-                            got.insert(got.end(), bytes.begin(), bytes.end());
-                            // A short part is the end of the file.
-                            if (!whole || part == length)
-                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
-                            read_parts(ref, founding, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
-                          });
-                    });
+  _metadata.extents(
+      ref, offset, part, *rest, _strand,
+      [this, ref, founding, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, appended, due,
+       sent = append_sent(ref.ino), executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
+        if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
+        if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
+        // An append sent since may be in the plan or not: plan again.
+        if (append_sent(ref.ino) != sent) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
+        // The appends stand at the end, after the ranges buffered. Those made since the part was
+        // asked for are left out: they may follow a range it does not have.
+        if (const auto now = _inodes.find(ref.ino); now != _inodes.end()) {
+          uint64_t at = std::max(map.value.value.size, buffered_end);
+          const auto lay = [&](const data::Bytes& bytes) {
+            const uint64_t length_laid = std::min<uint64_t>(bytes.size(), appended);
+            const uint64_t from = std::max(at, offset);
+            const uint64_t to = std::min(at + length_laid, offset + part);
+            if (from < to) dirty.add(from, std::span(bytes).subspan(from - at, to - from));
+            at += length_laid;
+            appended -= length_laid;
+          };
+          for (const AppendPiece& piece : now->second.appends) lay(piece.bytes);
+          lay(now->second.tail);
+          buffered_end = std::max(buffered_end, at);
+        }
+        // The part answers on the strand; the caller is answered on its own executor.
+        read_planned(ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
+                     [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
+                      done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
+                       // The extents planned from were replaced since: plan the part again.
+                       if (read.fault == Fault::conflict) {
+                         if (left(due)) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
+                         read = expired<data::Bytes>();
+                       }
+                       // A part that fails after others read answers what was read, as read(2) does.
+                       if (!read.ok() || !read.value.ok()) {
+                         if (got.empty()) return answer(executor, std::move(done), std::move(read));
+                         return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                       }
+                       const data::Bytes& bytes = read.value.value;
+                       const bool whole = bytes.size() == part;
+                       if (got.empty() && (!whole || part == length)) return answer(executor, std::move(done), std::move(read));
+                       got.insert(got.end(), bytes.begin(), bytes.end());
+                       // A short part is the end of the file.
+                       if (!whole || part == length)
+                         return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                       read_parts(ref, founding, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
+                     });
+      });
 }
 
 void Filesystem::read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
@@ -854,30 +857,31 @@ void Filesystem::release(Handle handle, Deadline deadline, Executor executor, An
     // Of an earlier founding only its hold is left, which the engine counts.
     if (founding != _founding) return _metadata.release(ino, _session, left(due).value_or(Deadline{1}), std::move(executor), std::move(done));
     --_inodes[ino].handles;
-    flush_inode(ino, due, [this, ino, ref, founding, holders, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
-      for (const lock::Holder& holder : holders) {
-        const LockKey key{founding, ref.generation, holder};
-        const auto inode = _inodes.find(ino);
-        if (inode == _inodes.end()) break;
-        const auto held = inode->second.locks.find(key);
-        if (held == inode->second.locks.end()) continue;
-        if (!went_well(flushed)) drop_under(ino, lock::Ranges(held->second));
-        clear_holder(ino, key);
-        _locks.forget(ref, holder, aside, _strand, [](Outcome<>) {});
-      }
-      const auto rest = left(due);
-      if (!rest) {
-        forget_if_idle(ino);
-        return answer(executor, std::move(done), flushed.ok() && flushed.value.ok() ? expired<Nothing>() : std::move(flushed));
-      }
-      _metadata.release(
-          ino, _session, *rest, _strand,
-          [this, ino, flushed = std::move(flushed), executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> let_go) mutable {
+    flush_inode(
+        ino, due, [this, ino, ref, founding, holders, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+          for (const lock::Holder& holder : holders) {
+            const LockKey key{founding, ref.generation, holder};
+            const auto inode = _inodes.find(ino);
+            if (inode == _inodes.end()) break;
+            const auto held = inode->second.locks.find(key);
+            if (held == inode->second.locks.end()) continue;
+            if (!went_well(flushed)) drop_under(ino, lock::Ranges(held->second));
+            clear_holder(ino, key);
+            _locks.forget(ref, holder, aside, _strand, [](Outcome<>) {});
+          }
+          const auto rest = left(due);
+          if (!rest) {
             forget_if_idle(ino);
-            if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), std::move(flushed));
-            answer(executor, std::move(done), std::move(let_go));
-          });
-    });
+            return answer(executor, std::move(done), flushed.ok() && flushed.value.ok() ? expired<Nothing>() : std::move(flushed));
+          }
+          _metadata.release(
+              ino, _session, *rest, _strand,
+              [this, ino, flushed = std::move(flushed), executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> let_go) mutable {
+                forget_if_idle(ino);
+                if (!flushed.ok() || !flushed.value.ok()) return answer(executor, std::move(done), std::move(flushed));
+                answer(executor, std::move(done), std::move(let_go));
+              });
+        });
   });
 }
 
@@ -969,7 +973,8 @@ void Filesystem::take_lock(const TakePtr& take) {
       // Released, or left behind by a founding, meanwhile.
       if (inode == _inodes.end()) return ask_lock(take);
       const auto held = inode->second.locks.find(key);
-      if (held == inode->second.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, range.first, range.last, range.mode))) return ask_lock(take);
+      if (held == inode->second.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, range.first, range.last, range.mode)))
+        return ask_lock(take);
       flush_inode(ref.ino, take->due, [this, take](Outcome<Reply<Nothing>> flushed) {
         if (!went_well(flushed)) return end_take(take, std::move(flushed));
         ask_lock(take);

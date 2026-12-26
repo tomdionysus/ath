@@ -148,8 +148,8 @@ StreamConnection::~StreamConnection() {
   });
 }
 
-void StreamConnection::connect(size_t server, const client::SessionToken& token, Deadline deadline, Executor executor,
-                               Done<Outcome<std::string>> done, std::function<void()> lost) {
+void StreamConnection::connect(size_t server, const client::SessionToken& token, Deadline deadline, Executor executor, Done<Outcome<std::string>> done,
+                               std::function<void()> lost) {
   const Server& to = _servers.at(server);
   auto link = std::make_shared<Link>(to.host + ":" + std::to_string(to.port), std::move(executor), std::move(done), std::move(lost), _log);
   _schedule(deadline, [strand = _strand, weak = std::weak_ptr<Link>(link)] {

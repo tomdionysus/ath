@@ -45,7 +45,8 @@ void ClientDoor::Client::start() {
 }
 
 void ClientDoor::Client::serve(const std::string& founding, Asked asked, std::function<void()> gone) {
-  asio::post(_stream->get_executor(), [self = shared_from_this(), welcome = client::encode(client::Welcomed{Welcome::welcome, founding}), asked = std::move(asked), gone = std::move(gone)]() mutable {
+  asio::post(_stream->get_executor(), [self = shared_from_this(), welcome = client::encode(client::Welcomed{Welcome::welcome, founding}),
+                                       asked = std::move(asked), gone = std::move(gone)]() mutable {
     if (self->_state != State::let_in) return gone();
     self->_state = State::served;
     self->_asked = std::move(asked);

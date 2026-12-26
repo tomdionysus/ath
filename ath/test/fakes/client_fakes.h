@@ -64,8 +64,9 @@ class ConnectionFake final : public client::Connection {
       _server = server;
       _lost = [executor, lost = std::move(lost)] { boost::asio::post(executor, lost); };
     }
-    dannan::contract::answer_now<Answer>(executor, std::move(done),
-                                         up ? Answer::success(nodes.at(server).founding) : Answer::failure(dannan::contract::Fault::unavailable, "no store node there"));
+    dannan::contract::answer_now<Answer>(
+        executor, std::move(done),
+        up ? Answer::success(nodes.at(server).founding) : Answer::failure(dannan::contract::Fault::unavailable, "no store node there"));
   }
 
   void send(const client::Request& request, Executor executor, Done<Outcome<client::Response>> done) override {
