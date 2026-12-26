@@ -58,6 +58,14 @@ Each is a forced test seen red, then green; the suite once; `check`.
 
 6. **Locks.** `lease_wait` is told apart from "held by another". Held locks are read again at `set_reformed`. A former
    member's locks end with EIO. The registers live in the volume's own domain, in a decided space.
+   **A set re-formed with a loss must not free a held lock.** A mount's lease is a count in an ordinary decided register, not one
+   of Dannan's register leases, so the design's lease wait (4.6) does not cover it. After a loss a lease or a lock's record
+   may be missing, or back at an older count. `RegisterLocks::look_at` reads a missing lease as ended at once, and an older
+   count it had seen before as one long unrenewed: a second node could be given a lock its holder still counts as held. The mend:
+   from a formation change that may have lost decisions, no lock is granted and no lease ended until the period and margin have
+   passed, and the counts seen are forgotten. It goes by the formation number each answer carries, not by `set_reformed` alone.
+   Open: how a node that restarts within that wait knows of it; first candidate, the set's own `lease_wait`. The floor
+   (M.16) may be lost too, so the next holder may miss waiting for a write: to be said in M.16.
 7. **Late data and brought volumes.** What a returning node holds of a volume that ended, or that the catalogue does not
    know, is kept and listed until answered: `ath volume keep` (4f's "decide this entry", the same identity) or
    `ath volume end`. The volume stays readable and writable on that node until then. The listing says it may have been ended.
@@ -117,6 +125,7 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
 - Draft 4g at sha256 bfea9e73, entries 89 to 114 (2026-12-26): no objection. A condition on a key read is on its value or on
   "nothing held", never written and removed being one kind: Ath's absent lease already reads as ended. `cancelled` means that
   nothing was sent. Ath declares no fixed domain, and keeps no administrators (decision 57).
+- Entries 115 to 119, at sha256 cbe832b1 (2026-12-26): no objection. Reading 118 showed the fault now under piece 6.
 - To do in 1c, from the same round: `create` with `--id` and `end` answer `not_found` for a volume this node does not know. Its
   entry may not have arrived, so both are to answer `unavailable` and say so; the test first, red.
 
