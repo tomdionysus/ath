@@ -86,6 +86,8 @@ struct RegisterLocks::Request {
   uint64_t notices = 0;
   // What a write lock given up raises the fence to.
   std::optional<HeadClock> raise;
+  // The founding a record or a confirm was asked in.
+  uint64_t founding = 0;
   // Leases seen ended, whose locks go with the next change.
   std::set<LeaseId> ended;
   // What the table must still hold for the fence to be raised, for a confirm.
@@ -226,6 +228,7 @@ void RegisterLocks::record(meta::InodeRef file, Deadline deadline, Executor exec
                                                              [](const auto& entry) { return holds_write(entry.second.held); });
     if (!writes) return answer(request, Fault::none, "");
     request->due = _time.now() + deadline;
+    request->founding = _founding;
     later(deadline, [this, request] { give_up(request, Fault::timed_out, "the fence was not raised in time"); });
     run_record(request);
   });
@@ -247,6 +250,7 @@ void RegisterLocks::confirm(Place place, Holder holder, Deadline deadline, Execu
     }
     if (!request->confirms) return answer(request, Fault::failed, "the lock was lost");
     request->due = _time.now() + deadline;
+    request->founding = _founding;
     later(deadline, [this, request] { give_up(request, Fault::timed_out, "the fence was not raised in time"); });
     run_record(request);
   });
@@ -368,6 +372,34 @@ void RegisterLocks::test_once(Want want, std::set<LeaseId> ended, Due due, Execu
           test_once(want, std::move(ended), due, std::move(executor), std::move(done));
         });
       });
+}
+
+void RegisterLocks::founded() {
+  on_strand([this] {
+    const char* const why = "the cluster was founded again";
+    ++_founding;
+    _awaiting_lease.clear();
+    _seen.clear();
+    const auto files = std::exchange(_files, {});
+    for (const auto& [place, file] : files) {
+      std::set<RequestPtr> requests = file.waiting;
+      for (const auto& entry : file.holders) requests.insert(entry.second.queue.begin(), entry.second.queue.end());
+      for (const RequestPtr& request : requests) {
+        // What it still waits for finds it moved on.
+        ++request->step;
+        answer(request, request->takes() ? Fault::failed : Fault::none, why);
+      }
+      _released(place);
+    }
+    for (const auto& standing : std::exchange(_standing, {})) stood(standing, Fault::failed, why);
+    for (const auto& keeping : std::exchange(_keeping, {})) kept(keeping, Fault::failed, why);
+    if (_lease) {
+      const LeaseId lease = _lease->id;
+      _lease.reset();
+      end_lease(lease, [](bool) {});
+    }
+    check_stopped();
+  });
 }
 
 void RegisterLocks::stop(Deadline deadline, Executor executor, Answer done) {
@@ -740,6 +772,7 @@ void RegisterLocks::run_give(const RequestPtr& request, Mine& mine) {
 
 void RegisterLocks::run_record(const RequestPtr& request) {
   if (request->over) return;
+  if (request->founding != _founding) return answer(request, Fault::failed, "the cluster was founded again");
   const auto retry = [this, request] { later(_timing.look, [this, request] { run_record(request); }); };
   if (!request->raise) {
     _fence.publish(_timing.call, _strand, step<Outcome<HeadClock>>(request, [this, request, retry](Outcome<HeadClock> outcome) {
@@ -759,6 +792,8 @@ void RegisterLocks::run_record(const RequestPtr& request) {
         return next;
       },
       _timing.call, _strand, step<Outcome<Stands<Table>>>(request, [this, request, retry](Outcome<Stands<Table>> outcome) {
+        // Made or not, it says nothing of the founding there is now, and run_record answers so.
+        if (request->founding != _founding) return run_record(request);
         if (!outcome.ok()) return retry();
         if (!outcome.value.changed) return answer(request, Fault::failed, "the lock was lost");
         answer(request, Fault::none, "");

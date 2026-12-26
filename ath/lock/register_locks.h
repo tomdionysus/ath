@@ -27,6 +27,9 @@
 // Another mount's lease is timed here, on this node's clock, from when its count was first read, and
 // ended when the count has not moved for a period and the margin.
 //
+// Once the cluster is founded again, founded() lets go of all of it: a place may be another file's there,
+// and the clock of the last founding's head might never be covered by the next one's.
+//
 // Thread safety: every member may be called from any thread. All state lives on the strand given; no
 // lock is held. Answers are posted to the caller's executor. The owner destroys a RegisterLocks only
 // after stop() has answered and the strand's executor has stopped running.
@@ -115,6 +118,12 @@ class RegisterLocks final : public Locks {
   // while the change was made, though nobody has taken the range, or the register has nothing of it.
   // Timed_out leaves it open, and it may be asked again. Asking keeps the lease as a lock's does.
   void take_over(Place place, Holder holder, uint32_t pid, LeaseId from, Deadline deadline, Executor executor, Done<Outcome<Moved>> done);
+
+  // The cluster was founded again: nothing is held any more. What was asked to be taken, recorded, kept or
+  // confirmed fails, what was asked to be given up is answered as done, and the lease is ended. Later calls
+  // are the new founding's: whoever holds files of the last one is told before this, since stands() knows
+  // nothing of its locks any more. Waits on nothing.
+  void founded();
 
   // Gives up every lock, ends the lease and refuses later calls (cancelled). What cannot be given up by
   // the deadline goes when the lease runs out.
@@ -248,6 +257,8 @@ class RegisterLocks final : public Locks {
   Due _asked{};
   std::map<Ticket, RequestPtr> _tickets;
   uint64_t _watch = 0;
+  // Counts the foundings, for the calls that are in no holder's queue.
+  uint64_t _founding = 0;
   bool _stopped = false;
   bool _ending = false;
   std::function<void(Outcome<>)> _on_stopped;

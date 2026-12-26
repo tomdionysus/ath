@@ -23,7 +23,9 @@
 //   requests still waits on the node; and it is told when a holder's locks were lost;
 // - an unlock no majority took is made once one can; a change whose answer was lost is settled;
 // - a client's lock moves to its new store node's lease only while its old lease stands, before and after the
-//   change; what had ended is lost though nobody took the range, and nothing of it is left behind.
+//   change; what had ended is lost though nobody took the range, and nothing of it is left behind;
+// - once the cluster is founded again nothing of the last founding is held, asked for or written: its lease
+//   is ended, and a lock taken anew waits for the fence like a first one.
 
 #include <gtest/gtest.h>
 
@@ -739,6 +741,95 @@ TEST_F(LocksTest, StoppingGivesUpEveryLockAndTheLease) {
   EXPECT_EQ(world.cluster.table(file).fence(), clock_of(1, 5));
   EXPECT_EQ(world.cluster.leases(), 0u);
   EXPECT_EQ(a.try_lock(1, Mode::write), Fault::cancelled);
+}
+
+TEST_F(LocksTest, NothingOfTheLastFoundingIsHeldInTheNext) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.locks.founded();
+  world.drain();
+  EXPECT_EQ(world.cluster.leases(), 0u);
+  EXPECT_EQ(a.released, std::vector<Place>{Place(file)});
+  EXPECT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  EXPECT_EQ(a.unlock(1), Fault::none);
+  EXPECT_EQ(a.fence.publishes, 0);
+  EXPECT_TRUE(world.cluster.table(file).fence().empty());
+}
+
+// The place may be another file's now, whose last holder's writes this node has yet to see.
+TEST_F(LocksTest, BytesHeldInTheLastFoundingWaitForTheFenceInTheNext) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.locks.founded();
+  Table other;
+  other.raise(clock_of(9, 3));
+  world.cluster.put(file, other);
+  a.locks.lock(a.want(1, Mode::write), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  EXPECT_FALSE(first_answer);
+  EXPECT_EQ(a.fence.waiting(), 1u);
+  a.fence.advance(clock_of(9, 3));
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::none);
+}
+
+TEST_F(LocksTest, ALockWaitedForInTheLastFoundingIsNotGrantedInTheNext) {
+  ASSERT_EQ(b.try_lock(1, Mode::write), Fault::none);
+  a.locks.lock(a.want(1, Mode::write), world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_FALSE(first_answer);
+  a.locks.founded();
+  world.drain();
+  EXPECT_EQ(first_answer, Fault::failed);
+  ASSERT_EQ(b.unlock(1), Fault::none);
+  world.pass(5s);
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
+}
+
+// A clock of the last founding's head in the next one's fence might never be covered.
+TEST_F(LocksTest, ARecordUnderWayRaisesNoFenceOfTheNextFounding) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.registers.cut_off = true;
+  a.locks.record(file, 60s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_EQ(a.fence.publishes, 1);
+  ASSERT_FALSE(first_answer);
+  a.locks.founded();
+  world.cluster.put(file, Table{});
+  a.registers.cut_off = false;
+  world.pass(10s);
+  EXPECT_EQ(first_answer, Fault::failed);
+  EXPECT_TRUE(world.cluster.table(file).fence().empty());
+}
+
+TEST_F(LocksTest, ARecordAnsweredAfterTheNextFoundingFails) {
+  ASSERT_EQ(a.try_lock(1, Mode::write), Fault::none);
+  a.locks.record(file, 60s, world.io.get_executor(), a.into(first_answer));
+  // The head is published, and the change of the table made with its answer behind the founding.
+  world.io.restart();
+  while (a.fence.publishes < 1 && world.io.poll_one() > 0) {
+  }
+  ASSERT_EQ(a.fence.publishes, 1);
+  a.locks.founded();
+  world.pass(3s);
+  EXPECT_EQ(first_answer, Fault::failed);
+}
+
+TEST_F(LocksTest, AnUnlockUnderWayRaisesNoFenceOfTheNextFounding) {
+  ASSERT_EQ(a.try_lock(1, Mode::write, 0, 19), Fault::none);
+  a.fence.advance(clock_of(1, 5));
+  a.registers.cut_off = true;
+  a.locks.unlock(file, {Kind::record, 1}, 0, 9, 60s, world.io.get_executor(), a.into(first_answer));
+  world.drain();
+  ASSERT_EQ(a.fence.publishes, 1);
+  ASSERT_FALSE(first_answer);
+  a.locks.founded();
+  world.cluster.put(file, Table{});
+  a.registers.cut_off = false;
+  world.pass(10s);
+  EXPECT_EQ(first_answer, Fault::none);
+  EXPECT_TRUE(world.cluster.table(file).fence().empty());
+  EXPECT_EQ(world.cluster.table(file).owners().size(), 0u);
 }
 
 // A client's session: its lease is renewed when it asks.
