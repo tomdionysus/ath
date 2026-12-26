@@ -268,8 +268,9 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
   - Changed, 2026-12-26: not the door but `OpenSessions::founded(id)`, which the root calls, ends the sessions of the last founding.
     It already ends sessions, and the door lets go of a client once it is served. A session is opened with the founding its client was
     welcomed in, so that one opened just after the change is ended too. Written with its test in `build/wt-founding`, not compiled.
-  - Left: go through what a node caches of a volume (`Metadata`, `Usage`, pieces, pins, register locks) and settle, for each, whether it is
-    told or made anew by the root. Not begun.
+  - Left: what a node itself keeps of a volume, by a search of the headers: `merged::Engine` (holds, kept states, attempts),
+    `merged::Usage`, `lock::RegisterLocks`, `lock::Walk`, `adapters::AgreedLockRegisters`. Settle for each whether it is told or made anew
+    by the root. Not begun.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
   to have ended is `refused`, since asking another node or later changes nothing. One `to_be` or `no_entry` is served.
