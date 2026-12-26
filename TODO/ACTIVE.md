@@ -46,10 +46,9 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
         piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
   Then: record in COMPLETED, commit, push, tell LDC the counts.
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. 2a and 2b wait on
-  nobody and come straight after 1c. Drafted whole in `build/conform/2/`, not compiled nor formatted: 15 files that replace
-  their namesakes in `ath/client/`, `ath/adapters/`, `ath/fuzz/` and `ath/test/`. To be seen red: `proved()` without the
-  volume, and `decode_hello` taking the zero identity. Still to do with them: any `CMakeLists.txt` line the include of
-  `ath/volume/catalogue.h` needs.
+  nobody: they are in the worktree `build/wt-hello`, branch `feature/client-identity` off 1b's commit, formatted, uncommitted,
+  not compiled. No CMake line is needed. Next for them: rebase on 1c once it is committed, then one job. To be seen red:
+  `proved()` without the volume, and `decode_hello` taking the zero identity.
   Hosts ship once, on contract 2: Dannan's and Dagda's 4g line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
   relayed by LDC). Where this plan waits for either tag, read: for the 4g line's release. Dagda's and Tom's other answers of
   that day are in the conforming paper, "Answered".
