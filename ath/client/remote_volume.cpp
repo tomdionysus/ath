@@ -20,54 +20,85 @@ using meta::Error;
 using meta::InodeRef;
 
 RemoteVolume::RemoteVolume(RemoteSession& session, const Response& begun, size_t kept) : _session(session), _bound(kept) {
+  const Lock lock(_mutex);
+  root_at(begun);
+}
+
+void RemoteVolume::root_at(const Response& begun) {
   const auto* root = std::get_if<meta::Attr>(&begun.result);
   if (!succeeded(begun) || root == nullptr || begun.proofs.size() != 1) throw std::invalid_argument("the session was not begun with a root and its proof");
   _root = {root->ino, root->generation};
-  const Lock lock(_mutex);
   _seen = begun.seen;
   // Pinned for ever.
-  _proofs.try_emplace(key_of(_root), Kept{begun.proofs.front(), 1, _recent.end()});
+  _proofs.try_emplace(key_of(_root), Kept{begun.proofs.front(), 1, 0, _recent.end()});
+}
+
+void RemoteVolume::founded(const Response& begun, uint64_t founding) {
+  const Lock lock(_mutex);
+  for (const auto& [key, kept] : _proofs) {
+    if (kept.holds > 0) _owed[key == key_of(_root) ? name_of(meta::root_ino) : key] += kept.holds;
+  }
+  _proofs.clear();
+  _recent.clear();
+  _founding = founding;
+  root_at(begun);
+}
+
+uint64_t RemoteVolume::founding() const {
+  const Lock lock(_mutex);
+  return _founding;
 }
 
 RemoteVolume::Ticket RemoteVolume::ask(Operation operation, std::optional<Deadline> deadline, Executor executor, Done<Answer> done, Over over) {
-  for (InodeRef* named : inodes_in(operation)) *named = outward(*named);
-  const std::vector<InodeRef> named = inodes_of(operation);
   const bool holds = std::holds_alternative<Hold>(operation);
   const bool releases = std::holds_alternative<Release>(operation);
-  std::vector<Proof> proofs;
-  proofs.reserve(named.size());
+  // Of the one inode a hold or a release names.
+  const Key name = holds || releases ? name_of(inodes_of(operation).front()) : Key{};
+  RemoteSession::Proven proven;
+  Under under;
+  bool owed = false;
+  bool stale = false;
   {
     const Lock lock(_mutex);
-    for (const InodeRef& ino : named) {
-      const std::optional<Proof> proof = use(ino);
-      if (!proof) break;
-      proofs.push_back(*proof);
+    under = {_founding, _root};
+    proven.founding = _founding;
+    owed = releases && pay(name);
+    if (!owed) {
+      for (InodeRef* named : inodes_in(operation)) *named = outward(*named);
+      const std::vector<InodeRef> named = inodes_of(operation);
+      proven.proofs.reserve(named.size());
+      for (const InodeRef& ino : named) {
+        const std::optional<Proof> proof = use(ino);
+        if (!proof) break;
+        proven.proofs.push_back(*proof);
+      }
+      stale = proven.proofs.size() != named.size();
+      if (holds && !stale) {
+        add_pin(named.front());
+        ++_proofs.at(key_of(named.front())).holds;
+      }
     }
-    if (holds && proofs.size() == named.size()) add_pin(named.front());
   }
-  if (proofs.size() != named.size()) {
-    dannan::contract::answer_now<Answer>(executor, std::move(done), Answer{Response{0, Fault::none, Error::stale, {}, {}, {}}, {}, false});
+  if (owed || stale) {
+    dannan::contract::answer_now<Answer>(executor, std::move(done), Answer{Response{0, Fault::none, owed ? Error::none : Error::stale, {}, {}, {}}, {}, false});
     return 0;
   }
 
   // What the pin of a hold is to do once `response` is known to be all that comes of the request.
-  const auto settle = [this, holds, releases, ino = named.empty() ? InodeRef{} : named.front()](const Response* response) {
+  const auto settle = [this, holds, releases, name, under](const Response* response) {
     const bool made = response != nullptr && succeeded(*response);
     const bool gone = response != nullptr && response->fault == Fault::none && response->error == Error::stale;
-    if ((holds && !made) || (releases && (made || gone))) {
-      const Lock lock(_mutex);
-      drop_pin(ino);
-    }
+    if ((holds && !made) || (releases && (made || gone))) let_go(name, under);
   };
   return _session.ask(
-      std::move(operation), std::move(proofs), deadline, std::move(executor),
-      [this, settle, done = std::move(done)](Answer answer) {
-        take(answer.response);
+      std::move(operation), std::move(proven), deadline, std::move(executor),
+      [this, settle, under, done = std::move(done)](Answer answer) {
+        take(answer.response, under);
         if (!answer.in_doubt) settle(&answer.response);
         done(std::move(answer));
       },
-      [this, settle, over = std::move(over)](std::optional<Response> late) {
-        if (late) take(*late);
+      [this, settle, under, over = std::move(over)](std::optional<Response> late) {
+        if (late) take(*late, under);
         settle(late ? &*late : nullptr);
         if (over) over(std::move(late));
       });
@@ -78,29 +109,52 @@ meta::Seen RemoteVolume::seen() const {
   return _seen;
 }
 
-bool RemoteVolume::pin(InodeRef ino) {
+std::optional<uint64_t> RemoteVolume::pin(InodeRef ino) {
   const Lock lock(_mutex);
-  return add_pin(outward(ino));
+  if (!add_pin(outward(ino))) return std::nullopt;
+  return _founding;
 }
 
-void RemoteVolume::unpin(InodeRef ino) {
+void RemoteVolume::unpin(InodeRef ino, uint64_t founding) {
   const Lock lock(_mutex);
-  drop_pin(outward(ino));
+  if (founding == _founding) drop_pin(outward(ino));
 }
 
-void RemoteVolume::take(Response& response) {
+void RemoteVolume::let_go(const Key& name, const Under& under) {
+  const Lock lock(_mutex);
+  if (under.founding != _founding) {
+    pay(name);
+    return;
+  }
+  const InodeRef ino = outward({name.first, name.second});
+  const auto at = _proofs.find(key_of(ino));
+  if (at == _proofs.end() || at->second.holds == 0) return;
+  --at->second.holds;
+  drop_pin(ino);
+}
+
+bool RemoteVolume::pay(const Key& name) {
+  const auto at = _owed.find(name);
+  if (at == _owed.end()) return false;
+  if (--at->second == 0) _owed.erase(at);
+  return true;
+}
+
+void RemoteVolume::take(Response& response, const Under& under) {
   const std::vector<meta::Attr*> given = attributes_in(response.result);
   {
     const Lock lock(_mutex);
-    for (const auto& [node, sequence] : response.seen) {
-      uint64_t& seen = _seen[node];
-      seen = std::max(seen, sequence);
+    if (under.founding == _founding) {
+      for (const auto& [node, sequence] : response.seen) {
+        uint64_t& seen = _seen[node];
+        seen = std::max(seen, sequence);
+      }
+      const size_t proven = std::min(given.size(), response.proofs.size());
+      for (size_t i = 0; i < proven; ++i) keep({given[i]->ino, given[i]->generation}, response.proofs[i]);
     }
-    const size_t proven = std::min(given.size(), response.proofs.size());
-    for (size_t i = 0; i < proven; ++i) keep({given[i]->ino, given[i]->generation}, response.proofs[i]);
   }
   for (meta::Attr* attr : given) {
-    if (attr->ino == _root.ino && attr->generation == _root.generation) attr->ino = meta::root_ino;
+    if (attr->ino == under.root.ino && attr->generation == under.root.generation) attr->ino = meta::root_ino;
   }
 }
 

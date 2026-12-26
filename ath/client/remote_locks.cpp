@@ -88,6 +88,13 @@ void RemoteLocks::later(std::chrono::milliseconds after, std::function<void()> t
 
 RemoteLocks::Deadline RemoteLocks::left(TimePoint due) const { return std::max(Deadline::zero(), std::chrono::duration_cast<Deadline>(due - _time.now())); }
 
+void RemoteLocks::founded() {
+  on_strand([this] {
+    // One with a request under way goes when that is over.
+    std::erase_if(_lines, [this](auto& each) { return behind(each.second) && each.second.queue.empty(); });
+  });
+}
+
 // Those that go in their holder's line.
 
 void RemoteLocks::try_lock(Want want, Deadline deadline, Executor executor, Answer done) {
@@ -146,10 +153,14 @@ void RemoteLocks::forget(Place place, Holder holder, Deadline deadline, Executor
 
 void RemoteLocks::submit(const RequestPtr& request, std::optional<Deadline> deadline) {
   const auto [line, made] = _lines.try_emplace(request->key);
-  if (made && !_volume.pin(request->key.first.inode)) {
-    // The client was given no such inode, or let it go: it holds nothing there.
-    _lines.erase(line);
-    return answer(request, told(request->take ? Fault::refused : Fault::none));
+  if (made) {
+    const auto pinned = _volume.pin(request->key.first.inode);
+    if (!pinned) {
+      // The client was given no such inode, or let it go: it holds nothing there.
+      _lines.erase(line);
+      return answer(request, told(request->take ? Fault::refused : Fault::none));
+    }
+    line->second.founding = *pinned;
   }
   if (request->ticket != 0) _waits.emplace(request->ticket, request);
   if (deadline) {
@@ -179,7 +190,24 @@ void RemoteLocks::answer(const RequestPtr& request, Outcome<> outcome) {
   dannan::contract::answer_now<Outcome<>>(request->executor, std::exchange(request->done, nullptr), std::move(outcome));
 }
 
+bool RemoteLocks::behind(Line& line) const {
+  if (line.founding == _volume.founding()) return false;
+  line.held.clear();
+  return true;
+}
+
 void RemoteLocks::run(const RequestPtr& request) {
+  Line& line = _lines.at(request->key);
+  if (behind(line)) {
+    const auto pinned = _volume.pin(request->key.first.inode);
+    if (!pinned || !request->take) {
+      // As for an inode never given; and there is nothing left to give up.
+      if (pinned) line.founding = *pinned;
+      answer(request, told(request->take ? Fault::refused : Fault::none));
+      return leave(request);
+    }
+    line.founding = *pinned;
+  }
   if (request->take) {
     run_take(request);
   } else {
@@ -193,7 +221,7 @@ void RemoteLocks::leave(const RequestPtr& request) {
   line.queue.pop_front();
   if (!line.queue.empty()) return run(line.queue.front());
   if (!line.held.empty()) return;
-  _volume.unpin(request->key.first.inode);
+  _volume.unpin(request->key.first.inode, line.founding);
   _lines.erase(at);
 }
 
@@ -211,6 +239,7 @@ void RemoteLocks::run_take(const RequestPtr& request) {
 
 void RemoteLocks::took(const RequestPtr& request, const std::optional<Response>& response, bool answered) {
   Line& line = _lines.at(request->key);
+  if (behind(line)) return leave(request);
   const Range& range = request->take->want.range;
   const bool granted = !response || succeeded(*response);
   const bool lost = response && response->fault == Fault::failed && line.held.empty();
@@ -235,7 +264,12 @@ void RemoteLocks::run_give(const RequestPtr& request) {
 }
 
 void RemoteLocks::gave(const RequestPtr& request, const std::optional<Response>& response) {
-  Ranges& held = _lines.at(request->key).held;
+  Line& line = _lines.at(request->key);
+  if (behind(line)) {
+    answer(request, told(Fault::none));
+    return leave(request);
+  }
+  Ranges& held = line.held;
   // A read lock taken over bytes the holder has cannot conflict: that is how it runs out of time.
   const Fault fault = response ? fault_in(*response) : Fault::timed_out;
   if (fault == Fault::timed_out || fault == Fault::unavailable || fault == Fault::conflict) {

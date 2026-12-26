@@ -7,7 +7,8 @@
 
 // A client's connection to its store nodes (ath/client/connection.h, decision 99), through Dannan's
 // connector and real TLS to listeners in memory:
-// - connect succeeds on a welcome and on nothing else, by its deadline, and is answered once;
+// - connect succeeds on a welcome and on nothing else, by its deadline, and is answered once, with the
+//   founding the store node serves;
 // - an answer reaches every unanswered request of its number, and only those;
 // - a connection that is lost answers what is unanswered, then says so, once; one dropped for another
 //   connect says nothing, and nothing that comes late from it is heard;
@@ -51,7 +52,6 @@ using client::Welcome;
 using dannan::contract::Fault;
 using dannan::listen::Stream;
 using data::Bytes;
-using Nothing = dannan::contract::Nothing;
 
 constexpr client::SessionToken token{7, 7, 7};
 constexpr client::CapabilityId capability{1, 2, 3};
@@ -82,7 +82,7 @@ class Node {
   }
 
   // None: it says nothing.
-  std::optional<Bytes> says = client::encode(Welcome::welcome);
+  std::optional<Bytes> says = client::encode(client::Welcomed{Welcome::welcome, "a5"});
   std::shared_ptr<MessageStream> messages;
   std::shared_ptr<dannan::listen::MemoryLink> link;
   std::vector<client::Hello> hellos;
@@ -133,7 +133,12 @@ class StreamConnectionTest : public ::testing::Test {
 
   void connect(size_t server) {
     connection->connect(
-        server, token, 5s, _io.get_executor(), [this](const dannan::contract::Outcome<Nothing>& got) { connected.push_back(got.fault); }, [this] { ++lost; });
+        server, token, 5s, _io.get_executor(),
+        [this](const dannan::contract::Outcome<std::string>& got) {
+          connected.push_back(got.fault);
+          foundings.push_back(got.value);
+        },
+        [this] { ++lost; });
     _tasks.drain();
   }
   void send(uint64_t number) {
@@ -190,6 +195,8 @@ class StreamConnectionTest : public ::testing::Test {
 
   std::unique_ptr<StreamConnection> connection;
   Faults connected;
+  // What each connect was told its store node serves.
+  std::vector<std::string> foundings;
   Answers answered;
   int lost = 0;
   bool lost_before_answer = false;
@@ -213,10 +220,19 @@ TEST_F(StreamConnectionTest, AWelcomeConnectsAndRequestsAreAnswered) {
   EXPECT_EQ(lost, 0);
 }
 
-TEST_F(StreamConnectionTest, NothingButAWelcomeConnects) {
-  near.says = client::encode(Welcome::refused);
+TEST_F(StreamConnectionTest, AConnectIsToldTheFoundingItsStoreNodeServes) {
+  const std::string longest(client::founding_max, 'c');
+  far.says = client::encode(client::Welcomed{Welcome::welcome, longest});
   connect(0);
-  near.says = client::encode(Welcome::unavailable);
+  connect(1);
+  EXPECT_EQ(connected, (Faults{Fault::none, Fault::none}));
+  EXPECT_EQ(foundings, (std::vector<std::string>{"a5", longest}));
+}
+
+TEST_F(StreamConnectionTest, NothingButAWelcomeConnects) {
+  near.says = client::encode(client::Welcomed{Welcome::refused, {}});
+  connect(0);
+  near.says = client::encode(client::Welcomed{Welcome::unavailable, {}});
   connect(0);
   near.says = Bytes{9, 9};
   connect(0);

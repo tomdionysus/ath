@@ -15,6 +15,9 @@
 // passed is asked until it is made, both before that holder's next request there. The proof of a
 // place's inode is kept for as long as there is anything of a holder at it.
 //
+// In another founding of the volume's cluster (decision 109) no holder has anything: what a line held is
+// forgotten, what it was still to give up is given up, and its next request asks under a new proof.
+//
 // Thread-safe: its state is the strand's. Every call waits until its deadline at most, but lock().
 // Answers are posted to the executor given. The owner destroys this only after the session has stopped
 // and those executors have run what was posted; a task booked with the schedule may outlive it.
@@ -56,6 +59,9 @@ class RemoteLocks final : public lock::Locks {
   RemoteLocks(const RemoteLocks&) = delete;
   RemoteLocks& operator=(const RemoteLocks&) = delete;
 
+  // The session has begun in another founding, and `volume` was told.
+  void founded();
+
   void try_lock(lock::Want want, Deadline deadline, Executor executor, Answer done) override;
   void lock_by(lock::Want want, Deadline deadline, Executor executor, Answer done) override;
   Ticket lock(lock::Want want, Executor executor, Answer done) override;
@@ -93,6 +99,8 @@ class RemoteLocks final : public lock::Locks {
     std::deque<RequestPtr> queue;
     // What the holder was told it has.
     lock::Ranges held;
+    // The volume's founding() when its inode was pinned.
+    uint64_t founding = 0;
   };
 
   void on_strand(std::function<void()> task);
@@ -101,6 +109,8 @@ class RemoteLocks final : public lock::Locks {
 
   void take(lock::Want want, Waits waits, std::optional<Deadline> deadline, Ticket ticket, Executor executor, Answer done);
   void submit(const RequestPtr& request, std::optional<Deadline> deadline);
+  // Whether `line` is of an earlier founding; if so its holder has nothing.
+  bool behind(Line& line) const;
   void run(const RequestPtr& request);
   void run_take(const RequestPtr& request);
   void run_give(const RequestPtr& request);

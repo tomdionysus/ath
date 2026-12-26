@@ -18,6 +18,12 @@
 // pin(); and otherwise until as many others as the bound were given or used since. An inode with no
 // proof kept is answered stale, as a store node would answer it.
 //
+// When the session has begun in another founding of the volume's cluster (decision 109), every proof is
+// dropped, the pins with them, and the root is that founding's. A number of the earlier one may be given
+// again there while the kernel still holds it, so what was held is owed: as many releases of that inode
+// are answered as made, and not sent. Which of its releases those are does not matter: a hold may last
+// longer for it, and never shorter.
+//
 // Thread-safe; nothing waits. Answers are posted to the executor given. The owner destroys this only
 // after the session has stopped and those executors have run what was posted.
 
@@ -62,24 +68,45 @@ class RemoteVolume {
   // What the client has seen of the volume: every change that an answer given here was told after.
   meta::Seen seen() const DANNAN_EXCLUDES(_mutex);
 
-  // Keeps the proof of `ino` until unpin was called as often; false, and nothing to undo, when there is none.
-  bool pin(meta::InodeRef ino) DANNAN_EXCLUDES(_mutex);
-  void unpin(meta::InodeRef ino) DANNAN_EXCLUDES(_mutex);
+  // The session has begun in another founding: RemoteSession::Founded, on its strand.
+  void founded(const Response& begun, uint64_t founding) DANNAN_EXCLUDES(_mutex);
+  // How many foundings the session had left when the proofs kept now were given.
+  uint64_t founding() const DANNAN_EXCLUDES(_mutex);
+
+  // Keeps the proof of `ino` until unpin was called as often, with the founding() this answers; none, and
+  // nothing to undo, when there is no proof. An unpin of an earlier founding does nothing.
+  std::optional<uint64_t> pin(meta::InodeRef ino) DANNAN_EXCLUDES(_mutex);
+  void unpin(meta::InodeRef ino, uint64_t founding) DANNAN_EXCLUDES(_mutex);
 
  private:
   using Key = std::pair<meta::Ino, meta::Generation>;
   struct Kept {
     Proof proof{};
     uint64_t pins = 0;
+    // Those of the pins that are holds.
+    uint64_t holds = 0;
     // Its place in _recent, unless it is pinned.
     std::list<Key>::iterator recent;
   };
   static Key key_of(const meta::InodeRef& ino) { return {ino.ino, ino.generation}; }
 
+  // What a request was asked under.
+  struct Under {
+    uint64_t founding = 0;
+    meta::InodeRef root;
+  };
+  // An inode as the kernel names it, whatever inode the root is.
+  static Key name_of(const meta::InodeRef& ino) { return ino.ino == meta::root_ino ? Key{meta::root_ino, 0} : key_of(ino); }
+
   // The store nodes' name of an inode as the kernel names it.
-  meta::InodeRef outward(const meta::InodeRef& ino) const { return ino.ino == meta::root_ino ? _root : ino; }
-  // Keeps the clock and the proofs of an answer, and turns the root back in it.
-  void take(Response& response) DANNAN_EXCLUDES(_mutex);
+  meta::InodeRef outward(const meta::InodeRef& ino) const DANNAN_REQUIRES(_mutex) { return ino.ino == meta::root_ino ? _root : ino; }
+  void root_at(const Response& begun) DANNAN_REQUIRES(_mutex);
+  // Keeps the clock and the proofs of an answer, unless they are an earlier founding's, and turns the root back in it.
+  void take(Response& response, const Under& under) DANNAN_EXCLUDES(_mutex);
+  // A hold asked for under `under`, of the inode the kernel names `name`, is no more.
+  void let_go(const Key& name, const Under& under) DANNAN_EXCLUDES(_mutex);
+  // Takes one from what is owed of `name`; false when nothing is.
+  bool pay(const Key& name) DANNAN_REQUIRES(_mutex);
 
   // `ino` by its outward name, from here on.
   std::optional<Proof> use(const meta::InodeRef& ino) DANNAN_REQUIRES(_mutex);
@@ -90,10 +117,12 @@ class RemoteVolume {
 
   RemoteSession& _session;
   const size_t _bound;
-  // Set by the constructor alone.
-  meta::InodeRef _root;
 
   mutable dannan::contract::Mutex _mutex;
+  meta::InodeRef _root DANNAN_GUARDED_BY(_mutex);
+  uint64_t _founding DANNAN_GUARDED_BY(_mutex) = 0;
+  // By name_of: the holds of earlier foundings not let go yet.
+  std::map<Key, uint64_t> _owed DANNAN_GUARDED_BY(_mutex);
   meta::Seen _seen DANNAN_GUARDED_BY(_mutex);
   std::map<Key, Kept> _proofs DANNAN_GUARDED_BY(_mutex);
   // Those not pinned, the last given or used first.

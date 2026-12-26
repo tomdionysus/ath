@@ -51,7 +51,7 @@ class StreamConnection final : public client::Connection {
   StreamConnection& operator=(const StreamConnection&) = delete;
 
   size_t servers() const override { return _servers.size(); }
-  void connect(size_t server, const client::SessionToken& token, Deadline deadline, Executor executor, Done<Outcome<dannan::contract::Nothing>> done,
+  void connect(size_t server, const client::SessionToken& token, Deadline deadline, Executor executor, Done<Outcome<std::string>> done,
                std::function<void()> lost) override;
   void send(const client::Request& request, Executor executor, Done<Outcome<client::Response>> done) override;
 

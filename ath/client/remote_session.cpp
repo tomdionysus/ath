@@ -280,8 +280,9 @@ void RemoteSession::begin() {
   _state = State::beginning;
   // What was seen in one founding never comes in another, and a store node would wait for it.
   own(Own::beginning, Begin{_token, another_founding() ? HeadClock{} : _seen}, {}, [this](const Response& response, TimePoint asked) {
-    if (succeeded(response)) return begun(response, asked);
-    if (response.fault == Fault::none) refused(response);
+    const bool rooted = std::holds_alternative<meta::Attr>(response.result) && response.proofs.size() == 1;
+    if (succeeded(response) && rooted) return begun(response, asked);
+    if (response.fault == Fault::none && !succeeded(response)) refused(response);
     next_server();
   });
   send_own(Own::beginning);
@@ -351,7 +352,7 @@ void RemoteSession::leave_behind(const CallPtr& call) {
     }
     answer(call, std::move(out));
   }
-  end_doubt(call, std::nullopt);
+  end_doubt(call, lets_go(call->request.operation) ? std::optional(Response{}) : std::nullopt);
 }
 
 void RemoteSession::move_calls() {

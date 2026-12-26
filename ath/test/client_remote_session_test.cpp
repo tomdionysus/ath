@@ -8,7 +8,9 @@
 // A client's session over the connections it loses (decisions 89 and 90; M.36 and M.37), against real
 // sessions on two store nodes of one filesystem. A change is made once, or its caller is told that it
 // may have been; what the client has seen, holds and has locked goes with it to another store node before
-// it asks anything there; and a lock that did not come along is told to its holder.
+// it asks anything there; and a lock that did not come along is told to its holder. To a store node of
+// another founding nothing goes along, and what named an inode of the earlier one is not asked there
+// (decision 109).
 
 #include <gtest/gtest.h>
 
@@ -60,7 +62,7 @@ class ClientRemoteSessionTest : public test::ClientNodes {
     auto out = std::make_shared<std::vector<Answer>>();
     std::vector<Proof> proofs = proofs_of(operation);
     const auto given = remote->ask(
-        std::move(operation), std::move(proofs), within, io.get_executor(), [out](Answer got) { out->push_back(std::move(got)); },
+        std::move(operation), {std::move(proofs), foundings}, within, io.get_executor(), [out](Answer got) { out->push_back(std::move(got)); },
         [overs, out](std::optional<Response> late) {
           EXPECT_EQ(out->size(), 1u) << "over before it was answered";
           if (overs != nullptr) overs->push_back(std::move(late));
@@ -81,6 +83,17 @@ class ClientRemoteSessionTest : public test::ClientNodes {
   }
   Unlock unlock_of(uint64_t holder) const { return {lock::Place(file), {lock::Kind::flock, holder}, 0, lock::last_byte}; }
   LockStands stands_of(uint64_t holder) const { return {file, {lock::Kind::flock, holder}}; }
+  // Has the session tell of each later founding, and the requests be asked with the proofs of the last.
+  void watch() {
+    remote->watch([this](const Response& begun, uint64_t founding) {
+      told.push_back(begun);
+      foundings = founding;
+    });
+    tasks.drain();
+  }
+
+  uint64_t foundings = 0;
+  std::vector<Response> told;
 };
 
 TEST_F(ClientRemoteSessionTest, TheStartAnswersWithTheRootAndEveryRequestIsAnswered) {
@@ -804,6 +817,115 @@ TEST_F(ClientRemoteSessionTest, AStopWithNoStoreNodeAnswersEverythingAndTriesNoM
   const size_t tried = connection.tried.size();
   tasks.pass(60s);
   EXPECT_EQ(connection.tried.size(), tried);
+}
+
+TEST_F(ClientRemoteSessionTest, NothingGoesAlongToAnotherFoundingAndWhatNamesAnInodeIsNotAskedThere) {
+  start();
+  watch();
+  first.fence.advance(clock_of(3, 4));
+  ASSERT_EQ(ask(Hold{file}).error, Error::none);
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  cut();
+  const Answers read = send(Getattr{file}, 60s);
+  const Answers released = send(Release{file}, 60s);
+  const Answers unlocked = send(unlock_of(1), 60s);
+  const Answers counted = send(Statfs{}, 60s);
+  found_again("f2");
+  move();
+  // The clock seen before would never come there.
+  EXPECT_TRUE(std::get<Begin>(connection.sent_of<Begin>().back().request.operation).seen.empty());
+  EXPECT_EQ(only(read).response.error, Error::io);
+  EXPECT_FALSE(only(read).in_doubt);
+  EXPECT_TRUE(succeeded(only(released).response));
+  EXPECT_TRUE(succeeded(only(unlocked).response));
+  EXPECT_TRUE(succeeded(only(counted).response));
+  EXPECT_EQ(connection.sent_of<Hold>().size(), 1u);
+  EXPECT_TRUE(connection.sent_of<TakeOver>().empty());
+  EXPECT_TRUE(connection.sent_of<Getattr>().empty());
+  EXPECT_TRUE(connection.sent_of<Release>().empty());
+  EXPECT_TRUE(connection.sent_of<Unlock>().empty());
+  ASSERT_EQ(told.size(), 1u);
+  EXPECT_EQ(foundings, 1u);
+  EXPECT_EQ(test::ref_of(std::get<meta::Attr>(told[0].result)), capability.root);
+  EXPECT_EQ(ask(Getattr{file}).error, Error::none);
+}
+
+TEST_F(ClientRemoteSessionTest, AChangeSentInTheLastFoundingIsInDoubtAndAReleaseThereIsMade) {
+  start();
+  ASSERT_EQ(ask(Hold{file}).error, Error::none);
+  connection.lose_answers = true;
+  Overs overs;
+  Overs release_overs;
+  const Answers made = send(make_of("x"), 60s, nullptr, &overs);
+  const Answers released = send(Release{file}, 100ms, nullptr, &release_overs);
+  tasks.pass(100ms);
+  ASSERT_TRUE(only(released).in_doubt);
+  connection.lose_answers = false;
+  cut();
+  found_again("f2");
+  move();
+  EXPECT_EQ(only(made).response.error, Error::io);
+  EXPECT_TRUE(only(made).in_doubt);
+  ASSERT_EQ(overs.size(), 1u);
+  EXPECT_FALSE(overs[0]);
+  ASSERT_EQ(release_overs.size(), 1u);
+  ASSERT_TRUE(release_overs[0]);
+  EXPECT_TRUE(succeeded(*release_overs[0]));
+  EXPECT_EQ(connection.sent_of<Make>().size(), 1u);
+  EXPECT_EQ(connection.sent_of<Release>().size(), 1u);
+}
+
+TEST_F(ClientRemoteSessionTest, AProofOfTheLastFoundingIsNotSentInTheNext) {
+  start();
+  found_again("f2");
+  connection.drop();
+  tasks.drain();
+  // The store node it was last begun on, but of another founding: there is no session there to look for.
+  ASSERT_EQ(connection.server(), 0u);
+  EXPECT_EQ(connection.sent_of<Begin>().size(), 2u);
+  EXPECT_TRUE(connection.sent_of<Renew>().empty());
+  EXPECT_EQ(ask(Getattr{file}).error, Error::io);
+  EXPECT_TRUE(succeeded(ask(Release{file})));
+  EXPECT_TRUE(succeeded(ask(Statfs{})));
+  EXPECT_TRUE(connection.sent_of<Getattr>().empty());
+  EXPECT_TRUE(connection.sent_of<Release>().empty());
+  // One who asks to be told now is told of it all the same.
+  watch();
+  EXPECT_EQ(told.size(), 1u);
+  EXPECT_EQ(ask(Getattr{file}).error, Error::none);
+}
+
+TEST_F(ClientRemoteSessionTest, AMoveWithinTheFoundingIsNotTold) {
+  start();
+  watch();
+  cut();
+  move();
+  EXPECT_EQ(ask(Getattr{file}).error, Error::none);
+  EXPECT_TRUE(told.empty());
+}
+
+TEST_F(ClientRemoteSessionTest, UntilItHasBegunInAnotherFoundingItMayGoBackToItsOwn) {
+  start();
+  watch();
+  ASSERT_EQ(ask(Hold{file}).error, Error::none);
+  ASSERT_EQ(ask(lock_of(1)).fault, Fault::none);
+  cut();
+  connection.nodes[1].founding = "f2";
+  connection.lose_requests = true;
+  connection.nodes[1].up = true;
+  tasks.pass(1s);
+  ASSERT_EQ(connection.server(), 1u);
+  ASSERT_EQ(connection.sent_of<Begin>().size(), 2u);
+  connection.nodes[1].up = false;
+  connection.nodes[0].up = true;
+  connection.lose_requests = false;
+  connection.drop();
+  tasks.pass(1s);
+  ASSERT_EQ(connection.server(), 0u);
+  EXPECT_TRUE(told.empty());
+  EXPECT_EQ(ask(stands_of(1)).fault, Fault::none);
+  EXPECT_TRUE(succeeded(ask(Release{file})));
+  EXPECT_EQ(connection.sent_of<Release>().size(), 1u);
 }
 
 }  // namespace
