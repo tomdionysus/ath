@@ -72,7 +72,7 @@ TEST_F(NodeEnd, AnotherNameEndsNothing) {
   EXPECT_TRUE(_unfinished.holds(_media.id));
 }
 
-TEST_F(NodeEnd, AVolumeNotKnownIsNotFound) {
+TEST_F(NodeEnd, AVolumeNotKnownHereIsUnavailable) {
   // Its entry may only not have come yet.
   EXPECT_EQ(end(VolumeId{{2}}, "media").fault, Fault::unavailable);
   EXPECT_EQ(_catalogue.entries.front(), _media);
