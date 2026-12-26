@@ -320,3 +320,39 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
 - Open, on Ath's side: whether a founding again always spoils a client's opens. The heads that are carried on keep their
   numbers, so it may be enough to look each open file up again by number and generation. EIO is the safe answer; the
   better one waits for the merge paper's fence to be built.
+
+## Piece 4b, worked out, nothing written: write levels
+
+The fault, found by reading (2026-12-26). A flush puts each piece at Dagda's `replicated` level before it commits the change
+(`fs/filesystem.cpp`, `step_round`; `adapters/object_piece_store.cpp`, `written`). On a node cut off the put falls short, the
+adapter calls that `unavailable`, and nothing is committed: the bytes stay in the mount's memory until it is full, and then writes
+fail. That breaks rules 2 and 3. Contract 10's `spread` level alone does not mend it: such a write answers a shortfall only at its
+deadline, so the first piece takes the whole round's time and the commit never comes.
+
+So the write and the wait are two steps:
+
+1. A piece is put at the one-node level and answers once one node has it on disk. The round stages and commits it at once, cut off
+   or not. Dagda owes the other copies.
+2. Only `fsync` (and `fdatasync`, `O_SYNC`, `msync`) then waits for the spread, for the pieces this mount committed to the file and
+   has not yet known to be spread. Short at its deadline it answers EIO; bytes and change stay. Close, release, write-back by
+   age, a flush for room and `stop` do not wait for it (D.7, M.4).
+
+- The port: `data::PieceStore::put` answers at one node. New: `spread(objects, work, deadline, executor, done)`: success when each
+  object is held by a majority of its copies; `timed_out` or `unavailable` when short, the pieces kept; `not_found` for one the store
+  knows nothing of.
+- The mount's level, `fs::Limits::level`: `spread` (default) or `one_node`, where `fsync` ends with the commit and loses data with
+  the node. The level is the caller's own promise to itself, so a store node has nothing to enforce.
+- `Inode::owed`, the objects committed and not known to be spread. A spread that succeeds takes its objects out; one that fails
+  leaves them, so every later `fsync` asks again and never says "saved" of a piece still short. This is stricter than Linux, which
+  tells an error once. Bounded by a limit; past it, or on `not_found`, the file's own extents are asked for page by page instead,
+  since an object written over since may rightly be gone.
+- Under a write lock `fsync` waits for the spread first, then records how far the head goes (M.16): both or EIO.
+- The client protocol: `Put` answers at one node; a new request `Spread{file, objects}`, bounded, which a store node answers only
+  for pieces the file has (as `Get`).
+- `founded()` drops `owed` with the inode.
+- `docs/operations.md`: M.4, M.31 and D.7's reading; M.1's promise then holds for data as well as names.
+- Forced tests, red first: cut off, a write-back commits; cut off, `fsync` gives EIO and the bytes are read back; a second `fsync` still
+  gives EIO; once the copies are there it succeeds; close does not wait; `one_node` succeeds cut off; past the bound the extents are asked.
+
+Asked of Dagda through LDC (the adapter waits, the rest does not): a wait for an object's spread by its id, since a ticket is the
+writing node's own and is lost with a restart or when a client moves to another store node.

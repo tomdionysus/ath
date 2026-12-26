@@ -45,7 +45,9 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
   on the spaces, heads and inode numbers are kept, so nothing is in question there). Piece 4a, a mount's wait bounded (C.7), is
-  written on the same branch, not compiled, and proved by the same run. Next: the rest of piece 4, the write levels.
+  written on the same branch, not compiled, and proved by the same run. Next: piece 4b, the write levels,
+  worked out in the paper's end (decision 117), nothing written: to be written in worktree `build/wt-served`, branch
+  `feature/bounded-wait`. Its adapter waits for Dagda's answer, through LDC: a wait for an object's spread by its id.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
@@ -1139,3 +1141,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 116. **A mount waits 30 seconds for a cluster out of reach, then answers EIO; a blocking lock request has no bound (Ath,
      2026-12-26).** Reason: Tom ruled a bounded wait, an option that may be nought and is never without end, and blocking locks as
      POSIX. The length is Ath's: it is the deadline one engine call already has.
+117. **A piece is committed once one node has it on disk, and only `fsync` waits for the spread (Ath, 2026-12-26).** Reason: put at
+     `replicated` first, a node cut off commits nothing and its mount fills, against rules 2 and 3. `fsync` short of the spread
+     answers EIO, keeps the data, and says so each time until the copies are there. The mount may choose the one-node level.
