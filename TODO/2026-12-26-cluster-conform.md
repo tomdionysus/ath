@@ -253,12 +253,16 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     read or a seek begun in one founding fails in the next rather than go on in it. A wait for a lock ends as lost, not as
     interrupted, since nobody interrupted it. Accepted: a lock granted in a narrow race may stand until its holder is forgotten,
     at the file's close.
-  - The mount, designed and not written. The kernel caches nothing to be dropped: the FUSE session gives entry and attribute
+  - The mount (07862e0, not compiled, no tests yet). The kernel caches nothing to be dropped: the FUSE session gives entry and attribute
     timeouts of 0 and opens with direct_io. What must go is what `Mount` itself knows. `Mount::founded` marks every inode the
     kernel knows, but the root, as an earlier founding's: a request naming one answers ESTALE, on which the kernel looks the
     name up again, until a new entry names it. It lets go each hold it had, which pays `RemoteVolume`'s debt, and takes a new
-    one when a new entry comes; a hold or a let-go under way at the change is settled again after it. An answer of an earlier
-    founding that arrives after the change is not passed on: a read is asked again, and a change answers EIO.
+    one when a new entry comes; a hold or a let-go under way at the change is settled again after it. A hold is let go under the
+    generation it was taken with. An answer of an earlier founding that arrives after the change is passed on (changed while
+    writing it: the call was under way when the founding changed, so its answer is as good as one given just before). An entry in
+    it is marked as that earlier founding's, so its next use answers ESTALE, and it never overwrites an entry of the new one. A
+    create is two calls, make then open: where the founding changes between them it answers EIO, and the open is not made. A
+    request that waits for the cluster is checked again at each try; one that names only the root goes on in the new founding.
 - **2d. The node's side of it.** On a new founding the node drops its caches of the volume and closes its clients' connections,
   which connect again and are told. The door learns of it from the root, by a call; it does not watch Dannan itself.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door

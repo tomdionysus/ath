@@ -38,9 +38,9 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   Piece 2 is worked out in the conforming paper's end, 2a to 2e. 2a, 2b and 2e's door: done on `feature/client-identity` (worktree
   `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). Left of 2e: the root's list of volumes behind the door's function.
   2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, not pushed, NOT YET COMPILED. Written
-  with their tests: the welcome, `RemoteSession`, `RemoteVolume`. Written without: `RemoteLocks::founded` (e536786) and
-  `Filesystem::founded` (ff47af3). Next, in order: the tests of those two; `Mount::founded` and its tests, as 2c now says; the wiring
-  in `client_filesystem_test.cpp`; 2d; then the broken forms for the reds in `build/conform/3/broken/`, a script like `build/conform/hello.zsh`,
+  with their tests: the welcome, `RemoteSession`, `RemoteVolume`. Written without: `RemoteLocks::founded` (e536786),
+  `Filesystem::founded` (ff47af3) and `Mount::founded` (07862e0). Next, in order: the tests of those three
+  (`client_remote_locks_test.cpp`, `fs_filesystem_test.cpp`, `mount_mount_test.cpp`); the wiring in `client_filesystem_test.cpp`; 2d; then the broken forms for the reds in `build/conform/3/broken/`, a script like `build/conform/hello.zsh`,
   and one run on a node.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
