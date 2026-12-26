@@ -207,7 +207,7 @@ here with its founding and answers once the head is durable on this node. The ro
   Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
 - Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
 
-## Piece 2, worked out (2a, 2b and 2e's door done; 2c written, and 2d but for the engine's part; neither yet run)
+## Piece 2, worked out (2a, 2b and 2e's door done; 2c, the rest of 2e, and 2d but for the engine's part written, not yet run)
 
 Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
 
@@ -297,7 +297,7 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
   to have ended is `refused`, since asking another node or later changes nothing. One `to_be` or `no_entry` is served.
-  - The root's list, in `build/wt-founding`: `adapters::ServedVolumes(const Catalogue&)`, thread-safe, `serve(id, volume)`,
+  - The root's list, written with its tests (9b5ceff), not compiled: `adapters::ServedVolumes(const Catalogue&)`, thread-safe, `serve(id, volume)`,
     `withdraw(id)`, `find(id)`, which is the door's `Find`. The catalogue's word that a volume has ended wins over the list, so that a
     client is refused from the moment the end is agreed and not from when the root has withdrawn it.
   - The `Founder`: `adapters::SpaceFounder`, given an executor that may wait, this node, the extent size, a wall clock, and a function that

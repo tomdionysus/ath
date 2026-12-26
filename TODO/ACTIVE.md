@@ -33,10 +33,10 @@ Baseline on `feature/dagda-0.9`: 1096 of 1096 on jupiter, `check` clean.
 IN PROGRESS: conforming to the cluster design, draft 4g (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
 order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-conform.md`. Questions go to LDC.
   Piece 1, volume identity and the acts `create` and `end`: done on `feature/cluster-conform` (worktree `build/wt-conform`), pushed;
-  1125 of 1125 (`TODO/COMPLETED.md`). Left of it: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
-  piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
+  1125 of 1125 (`TODO/COMPLETED.md`). Left of it: `keep`, with piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
   Piece 2 is worked out in the conforming paper's end, 2a to 2e. 2a, 2b and 2e's door: done on `feature/client-identity` (worktree
-  `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). Left of 2e: the root's list of volumes behind the door's function.
+  `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). The rest of 2e, the list of
+  volumes served and the `Founder`: written (9b5ceff), in the same run as 2c and 2d below.
   2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, not pushed, NOT YET COMPILED. 2c is
   written with its tests (to 094c363): the welcome, `RemoteSession`, `RemoteVolume`, `RemoteLocks`, `Filesystem`, `Mount`, and all of them
   wired as a root would in `client_filesystem_test.cpp`. Next, in order: one run on a node, `zsh build/conform/founding.zsh <ip> 2` (red with the
@@ -44,7 +44,7 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   tell LDC. Of 2d, `OpenSessions::founded` (5ff1222) and `lock::RegisterLocks::founded` are written with their tests and are in the
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
-  on the spaces, heads and inode numbers are kept, so nothing is in question there). After the run: the root's list of volumes.
+  on the spaces, heads and inode numbers are kept, so nothing is in question there). After it: pieces 3 and 4.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
