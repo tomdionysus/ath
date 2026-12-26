@@ -297,6 +297,13 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
   to have ended is `refused`, since asking another node or later changes nothing. One `to_be` or `no_entry` is served.
+  - The root's list, in `build/wt-founding`: `adapters::ServedVolumes(const Catalogue&)`, thread-safe, `serve(id, volume)`,
+    `withdraw(id)`, `find(id)`, which is the door's `Find`. The catalogue's word that a volume has ended wins over the list, so that a
+    client is refused from the moment the end is agreed and not from when the root has withdrawn it.
+  - The `Founder`: `adapters::SpaceFounder`, given an executor that may wait, this node, the extent size, a wall clock, and a function that
+    opens the space with a `node::Founding` and returns once a head is held (the root's, over `node::found`). It is a function so that
+    contract 2's `DomainSpaces::open` changes the root alone. One whose deadline passed before its turn founds nothing; one that
+    throws is answered with why.
 - Order: 2a and 2b first, on `VolumeId` alone. 2e with the root's list of volumes. 2c and 2d behind a fake of the founding,
   the real one when contract 2 is served.
 - Open, on Ath's side: whether a founding again always spoils a client's opens. The heads that are carried on keep their
