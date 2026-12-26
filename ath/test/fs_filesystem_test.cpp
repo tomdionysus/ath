@@ -37,6 +37,9 @@
 //   release its handle's; fsync records the fence. A lock lost fails every handle that took it, and no
 //   other; what was written under it is never committed, every handle being told once, and what was
 //   written outside it is kept. While the lease is in doubt nothing is committed.
+// - C.11: a piece no node holds and the file still names is refused `io` at once and told of once; the file's
+//   other pieces read on, and a write over it mends it. A piece replaced since the plan is read from the new
+//   one. A piece out of reach fails that read only.
 // - Another founding of the cluster (decision 109): every handle of the last fails until it is released,
 //   what was buffered is dropped, and a flush, a read or a wait for a lock under way ends as failed. A file
 //   opened since is as any other.
@@ -86,11 +89,22 @@ data::Bytes text(const std::string& value) { return data::Bytes(value.begin(), v
 
 constexpr OpenFlags read_write{true, true, false, false};
 
+// Keeps the lines logged as errors.
+class Errors final : public dannan::status::LogSink {
+ public:
+  bool enabled(dannan::status::LogLevel) const noexcept override { return true; }
+  void write(dannan::status::LogLevel level, std::string_view, std::string_view message) override {
+    if (level == dannan::status::LogLevel::error) said.emplace_back(message);
+  }
+  std::vector<std::string> said;
+};
+
 fs::Limits small_limits() {
   fs::Limits limits;
   limits.dirty_bytes = 8192;
   limits.handles = 4;
   limits.io_max = 4096;
+  limits.gone = 1;
   return limits;
 }
 
@@ -101,7 +115,7 @@ class FilesystemTest : public ::testing::Test {
         cutter(1024),
         strand(boost::asio::make_strand(io)),
         filesystem(fs::Ports{metadata, pieces, hash, cutter, pins, own_locks.locks}, time, tasks.schedule(), strand, session, limits,
-                   dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs")) {}
+                   dannan::status::ScopedLogger(errors, "fs")) {}
 
   // Calls `call` with a handler, checks it is not answered inline, then runs the io_context until
   // nothing is left to do.
@@ -146,7 +160,25 @@ class FilesystemTest : public ::testing::Test {
     return await<meta::Attr>([&](auto done) { filesystem.getattr(ino, deadline, io.get_executor(), done); });
   }
   uint64_t committed_size(meta::Ino ino) { return metadata.space().extents(ino, 0, 0).value.size; }
+  // The object the file has at `offset`.
+  data::Bytes object_at(meta::Ino ino, uint64_t offset) {
+    for (const data::Segment& segment : metadata.space().extents(ino, offset, 1).value.read(offset, 1)) {
+      if (!segment.hole()) return segment.piece->object;
+    }
+    ADD_FAILURE() << "a hole at " << offset;
+    return {};
+  }
+  // A file of `bytes`, committed, and a handle on it.
+  std::pair<meta::Ino, Handle> written(const std::string& name, const data::Bytes& bytes) {
+    const meta::Ino ino = make(name);
+    const Handle handle = opened(ino);
+    EXPECT_TRUE(write(handle, 0, bytes).value.ok());
+    const auto flushed = flush(handle);
+    EXPECT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+    return {ino, handle};
+  }
 
+  const std::shared_ptr<Errors> errors = std::make_shared<Errors>();
   boost::asio::io_context io;
   WallFake wall;
   TimeFake time;
@@ -311,6 +343,79 @@ TEST_F(FilesystemTest, AFlushCommitsEveryBufferedByte) {  // D.11, decision 24
   ASSERT_TRUE(got.ok() && got.value.ok());
   EXPECT_EQ(got.value.value, bytes);
   EXPECT_EQ(pieces.last_work, dannan::sched::WorkClass::loader);
+}
+
+TEST_F(FilesystemTest, AReadOfAPieceNoNodeHoldsIsRefusedAndToldOnce) {  // C.11
+  const auto [ino, handle] = written("f", pattern(2048, 1));
+  pieces.lose(object_at(ino, 1024));
+  for (int i = 0; i < 2; ++i) {
+    const auto got = read(handle, 0, 2048);
+    ASSERT_TRUE(got.ok()) << got.message;
+    EXPECT_EQ(got.value.error, Error::io);
+  }
+  ASSERT_EQ(errors->said.size(), 1u);
+  EXPECT_NE(errors->said[0].find("inode " + std::to_string(ino) + " "), std::string::npos) << errors->said[0];
+  EXPECT_NE(errors->said[0].find("offset 1024"), std::string::npos) << errors->said[0];
+}
+
+TEST_F(FilesystemTest, TheRestOfAFileWithAGonePieceReadsAndAWriteOverItMendsIt) {  // C.11
+  const data::Bytes bytes = pattern(2048, 1);
+  const auto [ino, handle] = written("f", bytes);
+  pieces.lose(object_at(ino, 1024));
+  EXPECT_EQ(read(handle, 1024, 1024).value.error, Error::io);
+  const auto rest = read(handle, 0, 1024);
+  ASSERT_TRUE(rest.ok() && rest.value.ok()) << rest.message;
+  EXPECT_EQ(rest.value.value, data::Bytes(bytes.begin(), bytes.begin() + 1024));
+  const data::Bytes over = pattern(1024, 9);
+  ASSERT_TRUE(write(handle, 1024, over).value.ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+  const auto mended = read(handle, 1024, 1024);
+  ASSERT_TRUE(mended.ok() && mended.value.ok()) << mended.message;
+  EXPECT_EQ(mended.value.value, over);
+}
+
+TEST_F(FilesystemTest, AReadWhosePieceWasReplacedReadsTheNewOne) {  // C.11: replaced and collected is not gone
+  const auto [ino, handle] = written("f", pattern(1024, 1));
+  const data::Bytes over = pattern(1024, 9);
+  pieces.lose(object_at(ino, 0));
+  pieces.hold(true);
+  std::optional<Outcome<Reply<data::Bytes>>> got;
+  filesystem.read(handle, 0, 1024, deadline, io.get_executor(), [&](Outcome<Reply<data::Bytes>> answer) { got = std::move(answer); });
+  io.restart();
+  io.run();
+  ASSERT_EQ(pieces.held(), 1u);
+  pieces.hold(false);
+  ASSERT_TRUE(write(handle, 0, over).value.ok());
+  const auto flushed = flush(handle);
+  ASSERT_TRUE(flushed.ok() && flushed.value.ok()) << flushed.message;
+  EXPECT_FALSE(got.has_value());
+  pieces.release();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(got && got->ok() && got->value.ok());
+  EXPECT_EQ(got->value.value, over);
+  EXPECT_TRUE(errors->said.empty());
+}
+
+TEST_F(FilesystemTest, AReadOutOfReachFailsAndTheNextAsksAgain) {  // C.11
+  const data::Bytes bytes = pattern(1024, 1);
+  const auto [ino, handle] = written("f", bytes);
+  pieces.fail_next(Fault::unavailable);
+  EXPECT_EQ(read(handle, 0, 1024).fault, Fault::unavailable);
+  EXPECT_TRUE(errors->said.empty());
+  const auto got = read(handle, 0, 1024);
+  ASSERT_TRUE(got.ok() && got.value.ok()) << got.message;
+  EXPECT_EQ(got.value.value, bytes);
+}
+
+TEST_F(FilesystemBoundTest, TheGonePiecesToldOfAreBounded) {  // C.11, Limits::gone
+  const auto [first, a] = written("a", pattern(1024, 1));
+  const auto [second, b] = written("b", pattern(1024, 2));
+  pieces.lose(object_at(first, 0));
+  pieces.lose(object_at(second, 0));
+  for (const Handle handle : {a, b, b, a}) EXPECT_EQ(read(handle, 0, 1024).value.error, Error::io);
+  EXPECT_EQ(errors->said.size(), 3u);
 }
 
 TEST_F(FilesystemTest, AFailedFlushKeepsTheBytes) {

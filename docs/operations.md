@@ -53,6 +53,10 @@ or for links to XFS's. A filesystem created without one takes the default.
 - **C.9** No operation does replica I/O on the kernel's thread. A request needing remote bytes waits, with a
   deadline, on a fetch run as loader work.
 - **C.10** Operations FUSE offers that Ath does not (`ioctl`, `poll`, `bmap`, `retrieve_reply`) fail with `ENOSYS`.
+- **C.11** Reading bytes whose copies are all out of reach waits by C.7 and then fails with `EIO`; a later read asks
+  again. Reading bytes that no node of the cluster holds, though the file still names them, fails with `EIO` at once,
+  and the node logs it once, naming the inode, the offset and the object. The file stays, the rest of it reads and writes as
+  before, and a write over those bytes makes them readable again.
 
 ## Part 2: the agreed engine (POSIX)
 

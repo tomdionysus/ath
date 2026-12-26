@@ -81,6 +81,17 @@ bool writes(const lock::Ranges& ranges) {
   return std::any_of(ranges.begin(), ranges.end(), [](const lock::Range& range) { return range.mode == lock::Mode::write; });
 }
 
+std::string hex(const data::Bytes& bytes) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(bytes.size() * 2);
+  for (const uint8_t byte : bytes) {
+    out.push_back(digits[byte >> 4]);
+    out.push_back(digits[byte & 15]);
+  }
+  return out;
+}
+
 // For an answer nobody waits for.
 constexpr std::chrono::seconds aside{5};
 
@@ -549,7 +560,7 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
     stand(handle, due, [this, ref, offset, length, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return answer(executor, std::move(done), carry<data::Bytes>(stands));
-      read_parts(ref, _founding, offset, length, {}, due, std::move(executor), std::move(done));
+      read_parts(ref, _founding, offset, length, {}, {}, due, std::move(executor), std::move(done));
     });
   });
 }
@@ -594,25 +605,25 @@ void Filesystem::seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, u
                  });
 }
 
-void Filesystem::read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor,
-                            Answer<data::Bytes> done) {
+void Filesystem::read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Missing missed, Due due,
+                            Executor executor, Answer<data::Bytes> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
   if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
   // A part's plan is one extents answer, one snapshot (POSIX read atomicity, M.23).
   const uint64_t part = std::min({length, _limits.io_max, meta::extents_range_max});
   settle(ref.ino, due,
-         [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
+         [this, ref, founding, offset, length, part, got = std::move(got), missed = std::move(missed), due, executor = std::move(executor),
           done = std::move(done)](Outcome<Reply<Nothing>> settled) mutable {
            if (settled.ok() && settled.value.ok())
-             return read_part(ref, founding, offset, length, part, std::move(got), due, std::move(executor), std::move(done));
+             return read_part(ref, founding, offset, length, part, std::move(got), std::move(missed), due, std::move(executor), std::move(done));
            // After others read, what was read, as below.
            if (got.empty()) return answer(executor, std::move(done), carry<data::Bytes>(settled));
            answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
          });
 }
 
-void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor,
-                           Answer<data::Bytes> done) {
+void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Missing missed, Due due,
+                           Executor executor, Answer<data::Bytes> done) {
   // What this session has written is taken now: the part sees every write answered before it.
   WriteBuffer flushing;
   WriteBuffer dirty;
@@ -627,58 +638,72 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offse
   }
   const auto rest = left(due);
   if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
-  _metadata.extents(
-      ref, offset, part, *rest, _strand,
-      [this, ref, founding, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, appended, due,
-       sent = append_sent(ref.ino), executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
-        if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
-        if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
-        // An append sent since may be in the plan or not: plan again.
-        if (append_sent(ref.ino) != sent) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
-        // The appends stand at the end, after the ranges buffered. Those made since the part was
-        // asked for are left out: they may follow a range it does not have.
-        if (const auto now = _inodes.find(ref.ino); now != _inodes.end()) {
-          uint64_t at = std::max(map.value.value.size, buffered_end);
-          const auto lay = [&](const data::Bytes& bytes) {
-            const uint64_t length_laid = std::min<uint64_t>(bytes.size(), appended);
-            const uint64_t from = std::max(at, offset);
-            const uint64_t to = std::min(at + length_laid, offset + part);
-            if (from < to) dirty.add(from, std::span(bytes).subspan(from - at, to - from));
-            at += length_laid;
-            appended -= length_laid;
-          };
-          for (const AppendPiece& piece : now->second.appends) lay(piece.bytes);
-          lay(now->second.tail);
-          buffered_end = std::max(buffered_end, at);
-        }
-        // The part answers on the strand; the caller is answered on its own executor.
-        read_planned(ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
-                     [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
-                      done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
-                       // The extents planned from were replaced since: plan the part again.
-                       if (read.fault == Fault::conflict) {
-                         if (left(due)) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
-                         read = expired<data::Bytes>();
-                       }
-                       // A part that fails after others read answers what was read, as read(2) does.
-                       if (!read.ok() || !read.value.ok()) {
-                         if (got.empty()) return answer(executor, std::move(done), std::move(read));
-                         return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
-                       }
-                       const data::Bytes& bytes = read.value.value;
-                       const bool whole = bytes.size() == part;
-                       if (got.empty() && (!whole || part == length)) return answer(executor, std::move(done), std::move(read));
-                       got.insert(got.end(), bytes.begin(), bytes.end());
-                       // A short part is the end of the file.
-                       if (!whole || part == length)
-                         return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
-                       read_parts(ref, founding, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
-                     });
-      });
+  _metadata.extents(ref, offset, part, *rest, _strand,
+                    [this, ref, founding, offset, length, part, got = std::move(got), missed = std::move(missed), flushing = std::move(flushing),
+                     dirty = std::move(dirty), buffered_end, appended, due, sent = append_sent(ref.ino), executor = std::move(executor),
+                     done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
+                      if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
+                      if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
+                      // An append sent since may be in the plan or not: plan again.
+                      if (append_sent(ref.ino) != sent)
+                        return read_parts(ref, founding, offset, length, std::move(got), std::move(missed), due, std::move(executor), std::move(done));
+                      // The appends stand at the end, after the ranges buffered. Those made since the part was
+                      // asked for are left out: they may follow a range it does not have.
+                      if (const auto now = _inodes.find(ref.ino); now != _inodes.end()) {
+                        uint64_t at = std::max(map.value.value.size, buffered_end);
+                        const auto lay = [&](const data::Bytes& bytes) {
+                          const uint64_t length_laid = std::min<uint64_t>(bytes.size(), appended);
+                          const uint64_t from = std::max(at, offset);
+                          const uint64_t to = std::min(at + length_laid, offset + part);
+                          if (from < to) dirty.add(from, std::span(bytes).subspan(from - at, to - from));
+                          at += length_laid;
+                          appended -= length_laid;
+                        };
+                        for (const AppendPiece& piece : now->second.appends) lay(piece.bytes);
+                        lay(now->second.tail);
+                        buffered_end = std::max(buffered_end, at);
+                      }
+                      // The part answers on the strand; the caller is answered on its own executor.
+                      const auto missing = std::make_shared<Missing>();
+                      read_planned(
+                          ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, missing, due, _strand,
+                          [this, ref, founding, offset, length, part, got = std::move(got), missed = std::move(missed), missing, due,
+                           executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
+                            // A piece found missing by an earlier plan and by this one, which still names it, is gone.
+                            bool gone = false;
+                            for (const auto& [object, at] : *missing) {
+                              if (missed.count(object) == 0) continue;
+                              gone = true;
+                              tell_gone(ref, at, object);
+                            }
+                            if (gone) {
+                              read = refused<data::Bytes>(Error::io);
+                            } else if (read.fault == Fault::conflict || read.fault == Fault::not_found) {
+                              // The extents planned from were replaced since, or may have been: plan the part again.
+                              missed.merge(*missing);
+                              if (left(due))
+                                return read_parts(ref, founding, offset, length, std::move(got), std::move(missed), due, std::move(executor), std::move(done));
+                              read = expired<data::Bytes>();
+                            }
+                            // A part that fails after others read answers what was read, as read(2) does.
+                            if (!read.ok() || !read.value.ok()) {
+                              if (got.empty()) return answer(executor, std::move(done), std::move(read));
+                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                            }
+                            const data::Bytes& bytes = read.value.value;
+                            const bool whole = bytes.size() == part;
+                            if (got.empty() && (!whole || part == length)) return answer(executor, std::move(done), std::move(read));
+                            got.insert(got.end(), bytes.begin(), bytes.end());
+                            // A short part is the end of the file.
+                            if (!whole || part == length)
+                              return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
+                            read_parts(ref, founding, offset + part, length - part, std::move(got), {}, due, std::move(executor), std::move(done));
+                          });
+                    });
 }
 
 void Filesystem::read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
-                              uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done) {
+                              uint64_t buffered_end, std::shared_ptr<Missing> missing, Due due, Executor executor, Answer<data::Bytes> done) {
   const uint64_t size = std::max(map.size, buffered_end);
   if (offset >= size || length == 0) return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success({})));
   length = std::min(length, size - offset);
@@ -717,9 +742,13 @@ void Filesystem::read_planned(meta::InodeRef ref, const data::ExtentRange& map, 
     ++gather->pending;
     // Decision 15: a cold fetch is loader work, waited on with the request's deadline.
     _pieces.get({ref.ino, ref.generation, segment.offset}, segment.piece->object, segment.piece_offset, segment.length, dannan::sched::WorkClass::loader, *rest,
-                _strand, [gather, finish, at = segment.offset - offset](Outcome<data::Bytes> got) {
+                _strand,
+                [gather, finish, missing, from = segment.offset, object = segment.piece->object, at = segment.offset - offset](Outcome<data::Bytes> got) {
                   if (!got.ok()) {
-                    if (gather->first.ok()) gather->first = std::move(got);
+                    // A missing piece is told of before any other failure: it alone may be for good.
+                    const bool lost = got.fault == Fault::not_found;
+                    if (lost) missing->emplace(object, from);
+                    if (gather->first.ok() || (lost && gather->first.fault != Fault::not_found)) gather->first = std::move(got);
                   } else if (got.value.size() <= gather->out.size() - at) {
                     std::copy(got.value.begin(), got.value.end(), gather->out.begin() + static_cast<std::ptrdiff_t>(at));
                   } else if (gather->first.ok()) {
@@ -729,6 +758,15 @@ void Filesystem::read_planned(meta::InodeRef ref, const data::ExtentRange& map, 
                 });
   }
   finish(gather);
+}
+
+void Filesystem::tell_gone(meta::InodeRef ref, uint64_t offset, const data::Bytes& object) {
+  const std::string what = "inode " + std::to_string(ref.ino) + " generation " + std::to_string(ref.generation) + " names object " + hex(object);
+  if (_gone.count(what) != 0) return;
+  // Forgetting tells of a piece again, no more.
+  if (_gone.size() >= _limits.gone) _gone.clear();
+  _gone.insert(what);
+  _log.error("a piece is gone: " + what + " at offset " + std::to_string(offset) + ", and no node holds it; reading it fails, and the rest of the file stays");
 }
 
 void Filesystem::write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done) {

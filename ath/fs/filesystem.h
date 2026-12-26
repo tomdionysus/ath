@@ -61,6 +61,10 @@
 // is in doubt nothing written under it is committed, and an operation on a descriptor holding a lock
 // answers unavailable at its deadline, having changed nothing, so that the mount may wait (C.7).
 //
+// Pieces that cannot be read (C.11): a piece the store does not hold may have been replaced since the read
+// was planned, so the part is planned again. Named still and missing still, it is gone: the read is
+// refused `io`, and one event names it. Any other failure is the read's answer, and nothing is remembered.
+//
 // Deadlines: an operation's deadline runs from its call, on the injected TimeSource; each port call
 // is given what is left of it, so the answer comes by the deadline without a timer for it. An answer is posted to the executor the caller passed, never made
 // inline.
@@ -124,6 +128,8 @@ struct Limits {
   Level level = Level::spread;
   // The pieces and files remembered as not known to have their copies.
   size_t owed = 16384;
+  // The gone pieces remembered as told of. At least one.
+  size_t gone = 1024;
   // Bytes the session buffers before a write must wait for a flush. At least io_max.
   uint64_t dirty_bytes = uint64_t{64} << 20;
   // Files open at once (ENFILE past it).
@@ -475,16 +481,21 @@ class Filesystem {
   // Asks the engine on from `at`, step by step, for a search that began at `from`. It, and a read, end
   // with the founding they began in.
   void seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done);
+  // Pieces the store did not hold, by object, each with its place in the file.
+  using Missing = std::map<data::Bytes, uint64_t, data::BytesLess>;
   // Reads [offset, offset + length) part by part onto `got`, answering when it is all read or the
-  // file ends.
-  void read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor,
+  // file ends. `missed` is what earlier plans of the part at `offset` found missing.
+  void read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Missing missed, Due due, Executor executor,
                   Answer<data::Bytes> done);
   // The next `part` bytes of it, once no append's place is unknown.
-  void read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor,
-                 Answer<data::Bytes> done);
-  // Reads the pieces `map` names, `ref`'s extents. conflict when they are its extents no longer.
+  void read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Missing missed, Due due,
+                 Executor executor, Answer<data::Bytes> done);
+  // Reads the pieces `map` names, `ref`'s extents. conflict when they are its extents no longer;
+  // not_found when the store does not hold some, which are put in `missing`.
   void read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
-                    uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done);
+                    uint64_t buffered_end, std::shared_ptr<Missing> missing, Due due, Executor executor, Answer<data::Bytes> done);
+  // Tells once that the piece the file has at `offset` is gone.
+  void tell_gone(meta::InodeRef ref, uint64_t offset, const data::Bytes& object);
   void size_change(meta::InodeRef ino, meta::SetAttr set, meta::Caller caller, Due due, Executor executor, Answer<meta::Attr> done);
   // An answer to be given on the strand: it answers the caller on `executor`, then notes a read that succeeded.
   template <typename T>
@@ -512,6 +523,8 @@ class Filesystem {
   OwedMap _owed;
   // The pieces in it.
   size_t _owed_pieces = 0;
+  // The gone pieces told of, at most Limits::gone.
+  std::set<std::string> _gone;
   Handle _next_handle = 1;
   // How many times the cluster was founded again under this mount.
   uint64_t _founding = 0;

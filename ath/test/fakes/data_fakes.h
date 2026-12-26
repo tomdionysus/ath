@@ -113,6 +113,11 @@ class PieceStoreFake final : public data::PieceStore {
     _cut_off = false;
     _short.clear();
   }
+  // Every node loses the object.
+  void lose(const Bytes& object) {
+    _objects.erase(object);
+    std::erase_if(_ids, [&](const auto& held) { return held.second == object; });
+  }
   // The next `count` calls fail with `fault`.
   void fail_next(Fault fault, int count = 1) {
     _failure = fault;
