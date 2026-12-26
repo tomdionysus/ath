@@ -38,10 +38,12 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   Piece 2 is worked out in the conforming paper's end, 2a to 2e. 2a, 2b and 2e's door: done on `feature/client-identity` (worktree
   `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). Left of 2e: the root's list of volumes behind the door's function.
   2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, not pushed, NOT YET COMPILED. 2c is
-  written with its tests (094c363): the welcome, `RemoteSession`, `RemoteVolume`, `RemoteLocks`, `Filesystem`, `Mount`, and all of them
+  written with its tests (to 094c363): the welcome, `RemoteSession`, `RemoteVolume`, `RemoteLocks`, `Filesystem`, `Mount`, and all of them
   wired as a root would in `client_filesystem_test.cpp`. Next, in order: one run on a node, `zsh build/conform/founding.zsh <ip> 2` (red with the
   forms in `build/conform/3/broken/`, green, the suite once, `check`; a claim is waited for); its count in `TODO/COMPLETED.md`; push;
-  then 2d.
+  tell LDC. Of 2d, `OpenSessions::founded` is written with its test (5ff1222) and is in the same run. The rest of 2d, what a node keeps of a
+  volume, is listed in the paper; the engine's part waits for Dagda's answer, asked through LDC, on what an open space does at a new
+  founding. Meanwhile: `merged::Usage`, `lock::RegisterLocks`, `lock::Walk`, `adapters::AgreedLockRegisters`; then the root's list of volumes.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
