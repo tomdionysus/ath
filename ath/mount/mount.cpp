@@ -508,6 +508,17 @@ void Mount::read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr rep
       [](const PendingPtr& pending, data::Bytes bytes) { pending->answer().data(bytes); });
 }
 
+void Mount::seek(fs::Handle handle, uint64_t offset, meta::Seek what, ReplyPtr reply) {
+  auto request = admit(std::move(reply), false);
+  if (!request) return;
+  attempt<uint64_t>(
+      std::move(request),
+      [this, handle, offset, what](Deadline deadline, Executor executor, auto done) {
+        _filesystem.seek(handle, offset, what, deadline, executor, std::move(done));
+      },
+      [](const PendingPtr& pending, uint64_t found) { pending->answer().position(found); });
+}
+
 void Mount::write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;

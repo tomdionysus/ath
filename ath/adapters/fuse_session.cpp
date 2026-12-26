@@ -269,6 +269,9 @@ class FuseReply final : public mount::Reply {
     }
     fuse_reply_lock(_request, &found);
   }
+  void position(uint64_t offset) override {
+    if (begin()) fuse_reply_lseek(_request, static_cast<off_t>(offset));
+  }
   void none() override {
     if (begin()) fuse_reply_none(_request);
   }
@@ -435,6 +438,14 @@ void op_read(fuse_req_t request, fuse_ino_t, size_t size, off_t offset, fuse_fil
   session_of(request).mount().read(info->fh, static_cast<uint64_t>(offset), size, reply_of(request));
 }
 
+// The kernel answers every other whence itself.
+void op_lseek(fuse_req_t request, fuse_ino_t, off_t offset, int whence, fuse_file_info* info) {
+  if (whence != SEEK_DATA && whence != SEEK_HOLE) return static_cast<void>(fuse_reply_err(request, EINVAL));
+  if (offset < 0) return static_cast<void>(fuse_reply_err(request, ENXIO));
+  const auto what = whence == SEEK_DATA ? meta::Seek::data : meta::Seek::hole;
+  session_of(request).mount().seek(info->fh, static_cast<uint64_t>(offset), what, reply_of(request));
+}
+
 void op_write(fuse_req_t request, fuse_ino_t, const char* buffer, size_t size, off_t offset, fuse_file_info* info) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(buffer);
   session_of(request).mount().write(info->fh, static_cast<uint64_t>(offset), data::Bytes(bytes, bytes + size), reply_of(request));
@@ -552,6 +563,7 @@ fuse_lowlevel_ops operations() {
   ops.open = op_open;
   ops.create = op_create;
   ops.read = op_read;
+  ops.lseek = op_lseek;
   ops.write = op_write;
   ops.flush = op_flush;
   ops.release = op_release;

@@ -185,6 +185,25 @@ TEST_F(FuseSessionTest, TheFilesystemIsSeenThroughThePath) {
   EXPECT_EQ(lost.load(), 0);
 }
 
+TEST_F(FuseSessionTest, DataAndHolesAreSoughtByLseek) {  // D.10
+  started(options());
+  const std::string file = path / "f";
+  const int fd = ::open(file.c_str(), O_CREAT | O_RDWR, 0600);
+  ASSERT_GE(fd, 0) << errno;
+  ASSERT_EQ(::pwrite(fd, "abc", 3, 1 << 20), 3) << errno;
+  ASSERT_EQ(::ftruncate(fd, 2 << 20), 0) << errno;
+  EXPECT_EQ(::lseek(fd, 0, SEEK_DATA), 1 << 20) << errno;
+  EXPECT_EQ(::lseek(fd, 0, SEEK_CUR), 1 << 20) << errno;
+  EXPECT_EQ(::lseek(fd, 1 << 20, SEEK_HOLE), (1 << 20) + 3) << errno;
+  errno = 0;
+  EXPECT_EQ(::lseek(fd, (1 << 20) + 3, SEEK_DATA), -1);
+  EXPECT_EQ(errno, ENXIO);
+  errno = 0;
+  EXPECT_EQ(::lseek(fd, 2 << 20, SEEK_HOLE), -1);
+  EXPECT_EQ(errno, ENXIO);
+  EXPECT_EQ(::close(fd), 0);
+}
+
 // The errno of `act` done by a process of `uid` with no privilege, 0 for none. The child makes system
 // calls only.
 template <typename Act>

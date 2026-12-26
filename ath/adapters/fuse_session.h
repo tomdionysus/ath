@@ -21,8 +21,7 @@
 // - At init: no writeback cache; POSIX ACLs checked by the kernel; the umask handed on with each make,
 //   not applied by the kernel (K.3); record locks and flock asked of the mount, so they hold across the cluster (P.1); atomic O_TRUNC, parallel directory
 //   operations, readdirplus; time granularity of 1 ns and the largest write as configured.
-// - Requests Ath does not serve (lseek's SEEK_DATA and SEEK_HOLE, copy_file_range, ioctl, poll, bmap)
-//   are left to libfuse, which answers ENOSYS.
+// - Requests Ath does not serve (copy_file_range, ioctl, poll, bmap) are left to libfuse, which answers ENOSYS.
 //
 // The mount's lifecycle, from Macha's (0.97.2):
 // - Before mounting it reads the mount table: a stale mount of Ath's at the path is detached and

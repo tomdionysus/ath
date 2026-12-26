@@ -128,7 +128,10 @@ enum class Error : uint8_t {
   too_many_files,  // ENFILE: the mount's open-file bound is reached
   bad_handle,      // EBADF: no such open file, or not open for the access asked
   io,              // EIO: a write sent again, and whether it was ever there cannot be told
+  no_address,      // ENXIO: a seek at or past the end, or for data with none after it
 };
+// The last of them, for a reader of stored or sent bytes to bound by.
+inline constexpr Error error_last = Error::no_address;
 
 // "none", "no_entry", "exists", and so on: the enumerator's name.
 const char* error_name(Error error) noexcept;
@@ -251,6 +254,20 @@ struct Appended {
   Bytes group;
 };
 
+// What a seek looks for (D.10): SEEK_DATA and SEEK_HOLE.
+enum class Seek : uint8_t { data, hole };
+
+// What a seek answers: where what it looks for begins, or, when it is not `found`, how far the file was
+// looked through, past the offset asked from. The caller asks again from there.
+struct Sought {
+  uint64_t offset = 0;
+  bool found = false;
+
+  bool operator==(const Sought&) const = default;
+};
+// The most extents one seek looks through.
+inline constexpr size_t seek_extents_max = 4096;
+
 // An engine's decision: done, with a value, or refused with an error.
 template <typename T = dannan::contract::Nothing>
 struct Reply {
@@ -323,6 +340,10 @@ class Metadata {
   // A regular file's size and its extents over [offset, offset + length), the length cut to
   // extents_range_max: a read's plan, in one snapshot however many extents the range holds.
   virtual void extents(InodeRef ino, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::ExtentRange> done) = 0;
+  // Where in a regular file data, or a hole, next begins at or after `offset` (D.10): a hole is a byte no
+  // piece holds, and the end of the file is one. Looks through at most seek_extents_max extents, in one
+  // snapshot. no_address at or past the end, and for data when none follows.
+  virtual void seek(InodeRef ino, uint64_t offset, Seek what, Deadline deadline, Executor executor, Answer<Sought> done) = 0;
   // Lays bytes of a piece already stored over the file (D.5, D.6): the commit of a write.
   // `first_sent` is given for a write whose answer was lost: what its writer had seen when it first sent
   // it. The bytes are then laid only where no change it had not seen stands; where nothing is left to lay,

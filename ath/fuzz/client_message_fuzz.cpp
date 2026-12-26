@@ -45,6 +45,8 @@ const dannan::fuzz::Registration client_message("client_message", decode_and_che
   out.push_back(client::encode(client::Request{8, 4, 1000, client::TakeOver{lock::Place({5, 6}), {}, 7, under}, {{6}}}));
   out.push_back(client::encode(client::Response{9, client::Fault::none, meta::Error::none, clock, under}));
   out.push_back(client::encode(client::Response{10, client::Fault::none, meta::Error::none, clock, client::TakenOver{under, {{}}}}));
+  out.push_back(client::encode(client::Request{11, 5, 1000, client::Seek{{5, 6}, 4096, meta::Seek::hole}, {{5}}}));
+  out.push_back(client::encode(client::Response{12, client::Fault::none, meta::Error::none, clock, meta::Sought{8192, true}}));
   return out;
 });
 

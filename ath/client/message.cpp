@@ -495,6 +495,18 @@ void carry(C& c, Of<C, NoteRead>& v) {
   carry(c, v.ino);
 }
 template <typename C>
+void carry(C& c, Of<C, Seek>& v) {
+  carry(c, v.ino);
+  c.number(v.offset);
+  c.kind(v.what, meta::Seek::data, meta::Seek::hole);
+}
+template <typename C>
+void carry(C& c, Of<C, meta::Sought>& v) {
+  c.number(v.offset);
+  c.require(v.offset <= data::max_file_size, "a place past the largest file");
+  c.flag(v.found);
+}
+template <typename C>
 void carry(C& c, Of<C, TakenOver>& v) {
   carry(c, v.under);
   std::optional<lock::Range> before;
@@ -614,6 +626,7 @@ struct NamedBy {
   Inodes operator()(Of<C, LockStands>& v) const { return {&v.file}; }
   Inodes operator()(Of<C, TakeOver>& v) const { return {&v.place.inode}; }
   Inodes operator()(Of<C, NoteRead>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Seek>& v) const { return {&v.ino}; }
 };
 
 // The attributes an answer gives, each named likewise.
@@ -638,6 +651,7 @@ struct GivenBy {
   Attributes operator()(const Tested&) const { return {}; }
   Attributes operator()(const ProvenLease&) const { return {}; }
   Attributes operator()(const TakenOver&) const { return {}; }
+  Attributes operator()(const meta::Sought&) const { return {}; }
 };
 
 template <typename C>
@@ -654,7 +668,7 @@ template <typename C>
 void carry(C& c, Of<C, Response>& v) {
   c.number(v.number);
   c.kind(v.fault, Fault::none, Fault::cancelled);
-  if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::Error::io);
+  if (v.fault == Fault::none) c.kind(v.error, meta::Error::none, meta::error_last);
   c.clock(v.seen);
   if (v.fault != Fault::none || v.error != meta::Error::none) return;
   c.either(v.result);

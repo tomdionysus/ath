@@ -241,6 +241,17 @@ TEST(ClientMessage, FileDataRequestsArriveWhole) {
 
 TEST(ClientMessage, AReadNotedArrivesWhole) { EXPECT_EQ(sent(NoteRead{{30, 31}}).ino, (meta::InodeRef{30, 31})); }
 
+TEST(ClientMessage, ASeekArrivesWhole) {
+  const auto seek = sent(Seek{{30, 31}, 32, meta::Seek::hole});
+  EXPECT_EQ(seek.ino, (meta::InodeRef{30, 31}));
+  EXPECT_EQ(seek.offset, 32u);
+  EXPECT_EQ(seek.what, meta::Seek::hole);
+  EXPECT_FALSE(taken(Seek{{30, 31}, 32, meta::Seek{2}}));
+  EXPECT_EQ(answered(meta::Sought{33, true}), (meta::Sought{33, true}));
+  EXPECT_EQ(answered(meta::Sought{data::max_file_size, false}), (meta::Sought{data::max_file_size, false}));
+  EXPECT_FALSE(decode_response(encode(Response{1, Fault::none, meta::Error::none, {}, meta::Sought{data::max_file_size + 1, true}})));
+}
+
 TEST(ClientMessage, LockRequestsArriveWhole) {
   const auto take = sent(TakeLock{want(), Waits::for_ever});
   expect_want(take.want);
@@ -433,9 +444,9 @@ TEST(ClientMessage, AValueOutsideItsKindIsRefused) {
   response.fault = Fault{static_cast<uint8_t>(static_cast<uint8_t>(Fault::cancelled) + 1)};
   EXPECT_FALSE(decode_response(encode(response)));
   response.fault = Fault::none;
-  response.error = meta::Error::io;
+  response.error = meta::error_last;
   EXPECT_TRUE(decode_response(encode(response)));
-  response.error = meta::Error{static_cast<uint8_t>(static_cast<uint8_t>(meta::Error::io) + 1)};
+  response.error = meta::Error{static_cast<uint8_t>(static_cast<uint8_t>(meta::error_last) + 1)};
   EXPECT_FALSE(decode_response(encode(response)));
 }
 

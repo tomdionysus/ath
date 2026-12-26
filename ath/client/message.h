@@ -274,10 +274,15 @@ struct TakeOver {
 struct NoteRead {
   meta::InodeRef ino;
 };
+struct Seek {
+  meta::InodeRef ino;
+  uint64_t offset = 0;
+  meta::Seek what = meta::Seek::data;
+};
 
 using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Readlink, Make, Link, Unlink, Rmdir, Rename, Setattr, Getxattr, Listxattr, Setxattr,
                                Removexattr, Hold, Release, Statfs, Extents, Get, Put, Unstage, Write, Append, Punch, TakeLock, InterruptLock, Unlock,
-                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver, NoteRead>;
+                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver, NoteRead, Seek>;
 // The inodes `operation` names, in the order declared.
 std::vector<meta::InodeRef> inodes_of(const Operation& operation);
 // The same where they stand in it, to be changed there.
@@ -314,7 +319,7 @@ struct TakenOver {
 };
 
 using Result = std::variant<Nothing, meta::Attr, meta::DirPage, std::string, data::Bytes, std::vector<std::string>, meta::StatFs, data::ExtentRange,
-                            meta::Appended, data::PieceRef, Tested, ProvenLease, TakenOver>;
+                            meta::Appended, data::PieceRef, Tested, ProvenLease, TakenOver, meta::Sought>;
 // The inodes whose attributes `result` gives, in order.
 std::vector<meta::InodeRef> inodes_of(const Result& result);
 // Those attributes where they stand in it, to be changed there.

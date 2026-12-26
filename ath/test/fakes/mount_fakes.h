@@ -27,7 +27,7 @@ namespace ath::test {
 
 class ReplyFake final : public mount::Reply {
  public:
-  enum class Kind { unanswered, error, entry, attr, open, create, written, data, link_target, usage, xattr_size, directory, lock, none };
+  enum class Kind { unanswered, error, entry, attr, open, create, written, data, link_target, usage, xattr_size, directory, lock, position, none };
 
   explicit ReplyFake(size_t fits = std::numeric_limits<size_t>::max()) : _fits(fits) {}
 
@@ -83,6 +83,10 @@ class ReplyFake final : public mount::Reply {
     answer(Kind::lock);
     conflict = value;
   }
+  void position(uint64_t value) override {
+    answer(Kind::position);
+    offset = value;
+  }
   void none() override { answer(Kind::none); }
   void on_interrupt(std::function<void()> interrupted) override {
     _interrupted = std::move(interrupted);
@@ -103,6 +107,7 @@ class ReplyFake final : public mount::Reply {
   meta::Attr attributes;
   uint64_t handle = 0;
   uint64_t count = 0;
+  uint64_t offset = 0;
   data::Bytes bytes;
   std::string target;
   mount::Usage stat;

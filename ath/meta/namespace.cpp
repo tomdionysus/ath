@@ -68,6 +68,8 @@ const char* error_name(Error error) noexcept {
       return "bad_handle";
     case Error::io:
       return "io";
+    case Error::no_address:
+      return "no_address";
   }
   return "unknown";
 }
@@ -482,6 +484,16 @@ Reply<data::ExtentRange> Namespace::extents(Ino ino, uint64_t offset, uint64_t l
   if (node->attr.type == Type::directory) return refuse(Error::is_directory);
   if (node->attr.type != Type::regular) return refuse(Error::invalid);
   return Reply<data::ExtentRange>::success(node->extents.range(offset, std::min(length, extents_range_max)));
+}
+
+Reply<Sought> Namespace::seek(Ino ino, uint64_t offset, Seek what) const {
+  const Node* node = find(ino);
+  if (node == nullptr) return refuse(Error::stale);
+  if (node->attr.type == Type::directory) return refuse(Error::is_directory);
+  if (node->attr.type != Type::regular) return refuse(Error::invalid);
+  const auto at = what == Seek::data ? node->extents.next_data(offset) : node->extents.next_hole(offset);
+  if (!at) return refuse(Error::no_address);
+  return Reply<Sought>::success({*at, true});
 }
 
 Reply<Attr> Namespace::write(Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller) {

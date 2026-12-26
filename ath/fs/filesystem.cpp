@@ -525,6 +525,43 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
   });
 }
 
+void Filesystem::seek(Handle handle, uint64_t offset, meta::Seek what, Deadline deadline, Executor executor, Answer<uint64_t> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<uint64_t>());
+  const Due due = due_in(deadline);
+  boost::asio::post(_strand, [this, handle, offset, what, due, executor = std::move(executor), done = std::move(done)]() mutable {
+    const auto open = _open.find(handle);
+    if (open == _open.end()) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
+    const meta::InodeRef ref = open->second.ref();
+    stand(handle, due, [this, ref, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
+      if (!went_well(stands)) return answer(executor, std::move(done), carry<uint64_t>(stands));
+      flush_inode(ref.ino, due,
+                  [this, ref, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+                    if (!went_well(flushed)) return answer(executor, std::move(done), carry<uint64_t>(flushed));
+                    seek_on(ref, offset, offset, what, due, std::move(executor), std::move(done));
+                  });
+    });
+  });
+}
+
+void Filesystem::seek_on(meta::InodeRef ref, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done) {
+  if (_stopped) return answer(executor, std::move(done), stopped<uint64_t>());
+  const auto rest = left(due);
+  if (!rest) return answer(executor, std::move(done), expired<uint64_t>());
+  _metadata.seek(ref, at, what, *rest, _strand,
+                 [this, ref, from, at, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Sought>> step) mutable {
+                   // The file was cut below what was looked through, so its end, a hole, may lie there.
+                   if (step.ok() && step.value.error == Error::no_address && at != from && what == meta::Seek::hole) {
+                     return seek_on(ref, from, from, what, due, std::move(executor), std::move(done));
+                   }
+                   if (!step.ok() || !step.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(step));
+                   const meta::Sought& reached = step.value.value;
+                   if (reached.found) return answer(executor, std::move(done), Outcome<Reply<uint64_t>>::success(Reply<uint64_t>::success(reached.offset)));
+                   // An engine's step always moves on; one that did not would be asked for ever.
+                   if (reached.offset <= at) return answer(executor, std::move(done), refused<uint64_t>(Error::io));
+                   seek_on(ref, from, reached.offset, what, due, std::move(executor), std::move(done));
+                 });
+}
+
 void Filesystem::read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
   // A part's plan is one extents answer, one snapshot (POSIX read atomicity, M.23).

@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## `lseek` finds data and holes (D.10, decision 108, 2026-12-26)
+
+On `feature/dagda-0.9`. `SEEK_DATA` and `SEEK_HOLE` are answered by the engine from the file's extents, by a new operation,
+`meta::Metadata::seek`, through the filesystem, the mount, and a client's store node (`Seek`).
+
+Red on stubs, 2026-12-25: 14 failed. Then on jupiter with Dannan 0.15.0 and Dagda 31dd64440: 104 of 104 named, 1096 of 1096
+once (1083 and these), `check` clean. `release` cannot run on this branch before Dagda's tag.
+
+- `MergedEditSeekTest.ALongSearchSaysHowFarItLooked` was first red by its own fault: it punched in the change that laid the
+  gaps, and holes side by side in one change are one entry.
+- Not seen red, as their code came first: `ClientMessage.ASeekArrivesWhole`, and the seek cases added to the capability,
+  handle and errno tests.
+
 ## A directory something is mounted on is busy (K.10, R.10, 2026-12-25)
 
 On `feature/dagda-0.9`. Linux answers `EBUSY` for a mount point removed, renamed or renamed over, so the mount has no code for

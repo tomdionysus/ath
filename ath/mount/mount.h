@@ -127,6 +127,8 @@ class Mount {
   void open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply);
   void create(meta::Ino parent, std::string name, uint32_t mode, uint32_t umask, int flags, meta::Caller caller, ReplyPtr reply);
   void read(fs::Handle handle, uint64_t offset, uint64_t size, ReplyPtr reply);
+  // lseek's SEEK_DATA and SEEK_HOLE.
+  void seek(fs::Handle handle, uint64_t offset, meta::Seek what, ReplyPtr reply);
   void write(fs::Handle handle, uint64_t offset, data::Bytes bytes, ReplyPtr reply);
   // fsync and fdatasync: the file's buffer is committed.
   void flush(fs::Handle handle, ReplyPtr reply);

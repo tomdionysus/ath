@@ -202,6 +202,10 @@ class Filesystem {
   // Up to `length` bytes (at most read_max) from `offset`, fewer only at the end of the file; holes
   // read as zeros (D.2, D.3). Each part of at most io_max sees a change whole or not at all (M.23).
   void read(Handle handle, uint64_t offset, uint64_t length, Deadline deadline, Executor executor, Answer<data::Bytes> done);
+  // The first byte at `offset` or after it that is data, or that is a hole, the file's end being one
+  // (D.10); no_address at or past the end, and for data when none follows. What the file has buffered is
+  // committed first. A long search is several looks at the file, not one snapshot.
+  void seek(Handle handle, uint64_t offset, meta::Seek what, Deadline deadline, Executor executor, Answer<uint64_t> done);
   // Buffers `bytes` (at most io_max) at `offset`, or with append to go at the end the file has when they
   // are committed (D.4, M.7b); answers the bytes taken. bad_handle unless open for writing; file_too_big past the largest size.
   void write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done);
@@ -404,6 +408,8 @@ class Filesystem {
   // At `offset`, or at the end with none.
   void write_when_room(Handle handle, std::optional<uint64_t> offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
   void place(Open& open, std::optional<uint64_t> offset, const data::Bytes& bytes, Executor executor, Answer<uint64_t> done);
+  // Asks the engine on from `at`, step by step, for a search that began at `from`.
+  void seek_on(meta::InodeRef ref, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done);
   // Reads [offset, offset + length) part by part onto `got`, answering when it is all read or the
   // file ends.
   void read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);

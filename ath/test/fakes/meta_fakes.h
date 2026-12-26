@@ -102,6 +102,17 @@ class MetadataFake final : public meta::Metadata {
   void extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadline, Executor executor, meta::Answer<data::ExtentRange> done) override {
     run(std::move(executor), std::move(done), [&] { return checked({ino}, [&] { return _space.extents(ino.ino, offset, length); }); });
   }
+  // Looks through seek_step bytes at a time when that is set, as an engine does through its most extents.
+  void seek(meta::InodeRef ino, uint64_t offset, meta::Seek what, Deadline, Executor executor, meta::Answer<meta::Sought> done) override {
+    seeks.push_back(offset);
+    run(std::move(executor), std::move(done), [&] {
+      return checked({ino}, [&]() -> meta::Reply<meta::Sought> {
+        const auto found = _space.seek(ino.ino, offset, what);
+        if (seek_step != 0 && found.ok() && found.value.offset > offset + seek_step) return meta::Reply<meta::Sought>::success({offset + seek_step, false});
+        return found;
+      });
+    });
+  }
   void write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
              std::optional<meta::Seen> first_sent, Deadline, Executor executor, meta::Answer<meta::Attr> done) override {
     run(std::move(executor), std::move(done), [&] {
@@ -184,6 +195,9 @@ class MetadataFake final : public meta::Metadata {
   std::vector<Append> appends;
   // The inode of each note_read, in order.
   std::vector<meta::Ino> reads_noted;
+  // Where each seek began, in order, and the most bytes one looks through (0: no bound).
+  std::vector<uint64_t> seeks;
+  uint64_t seek_step = 0;
   // What each write that named a file gave as first_sent, in order. The fake lays them all.
   std::vector<std::optional<meta::Seen>> writes_first_sent;
   // What seen() answers.

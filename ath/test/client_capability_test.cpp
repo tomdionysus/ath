@@ -83,6 +83,7 @@ std::vector<Operation> the_rest() {
           Release{3},
           Statfs{},
           Extents{3, 0, 1},
+          Seek{3, 0, meta::Seek::data},
           Get{3, 0, {1}, 0, 1},
           Unstage{{1}},
           TakeLock{want(meta::InodeRef{3}, lock::Kind::record, lock::Mode::read)},

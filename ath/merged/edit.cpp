@@ -396,6 +396,76 @@ Reply<data::ExtentRange> Edit::extents(meta::InodeRef ino_ref, uint64_t offset, 
   return Reply<data::ExtentRange>::success(std::move(out));
 }
 
+Reply<meta::Sought> Edit::seek(meta::InodeRef ino_ref, uint64_t offset, meta::Seek what) const {
+  const auto node = record(ino_ref);
+  if (!node) return refuse(Error::stale);
+  if (node->type == Type::directory) return refuse(Error::is_directory);
+  if (node->type != Type::regular) return refuse(Error::invalid);
+  const uint64_t size = node->size();
+  if (offset >= size) return refuse(Error::no_address);
+  const bool data = what == meta::Seek::data;
+  // Nothing sought lies between `offset` and `at`.
+  uint64_t at = offset;
+  std::optional<uint64_t> found;
+  // Whether the search ends at `range`. A punched range is a hole, as extents() reads it.
+  const auto ends = [&](const Range& range) {
+    if (range.end() <= at) return false;
+    if (range.piece && range.end() > size) throw dannan::net::DecodeError("merged edit: an extent entry past its file's size");
+    if (data && range.piece) found = std::max(at, range.offset);
+    if (!data && (!range.piece || range.offset > at)) found = at;
+    if (found) return true;
+    at = range.end();
+    return false;
+  };
+
+  bool over = false;
+  if (!node->keyed) {
+    for (const auto& range : node->extents.ranges()) {
+      if (ends(range)) break;
+    }
+  } else {
+    const std::string prefix = extent_prefix(ino_ref.ino);
+    // Keys are by an entry's end: this is the first that holds the byte at `offset` or a later one.
+    const std::string start = extent_key(ino_ref.ino, offset + 1);
+    size_t looked = 0;
+    const auto more = [&](const std::string& key, const Item& value) {
+      const auto* entry = std::get_if<ExtentEntry>(&value);
+      const auto key_at = extent_of_key(key);
+      if (entry == nullptr || !key_at) throw dannan::net::DecodeError("merged edit: an extent key holding something else");
+      if (looked == meta::seek_extents_max) {
+        over = true;
+        return false;
+      }
+      ++looked;
+      return !ends(range_of(key_at->second, *entry));
+    };
+    // The tree's entries and the change set's, together in key order.
+    auto changed = _changes.lower_bound(start);
+    const auto changed_before = [&](const std::string* key) {
+      for (; changed != _changes.end() && has_prefix(changed->first, prefix) && (key == nullptr || changed->first < *key); ++changed) {
+        if (changed->second && !more(changed->first, *changed->second)) return false;
+      }
+      return true;
+    };
+    bool going = true;
+    if (_root) {
+      _tree.walk_from(*_root, _store, start, [&](Tree::Item&& item) {
+        if (!has_prefix(item.first, prefix)) return false;
+        going = changed_before(&item.first);
+        // The change set's word on this key is taken with the next.
+        if (going && _changes.count(item.first) == 0) going = more(item.first, item.second);
+        return going;
+      });
+    }
+    if (going) changed_before(nullptr);
+  }
+  if (found) return Reply<meta::Sought>::success({*found, true});
+  if (over && at < size) return Reply<meta::Sought>::success({at, false});
+  // The end of the file is a hole.
+  if (data) return refuse(Error::no_address);
+  return Reply<meta::Sought>::success({std::min(at, size), true});
+}
+
 std::optional<std::map<std::string, ExtentEntry>> Edit::keyed_extents(Ino ino, uint64_t from, uint64_t to, size_t most, bool to_appends) const {
   const std::string prefix = extent_prefix(ino);
   const std::string start = extent_key(ino, from);

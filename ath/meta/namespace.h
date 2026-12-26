@@ -64,6 +64,7 @@ class Namespace {
   Reply<> removexattr(Ino ino, const std::string& name, const Caller& caller);
 
   Reply<data::ExtentRange> extents(Ino ino, uint64_t offset, uint64_t length) const;
+  Reply<Sought> seek(Ino ino, uint64_t offset, Seek what) const;
   Reply<Attr> write(Ino ino, uint64_t offset, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller);
   // At the file's end: write's rules there.
   Reply<Attr> append(Ino ino, const data::PieceRef& piece, uint64_t piece_offset, uint64_t length, const Caller& caller);

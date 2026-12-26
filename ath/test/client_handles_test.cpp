@@ -109,7 +109,8 @@ std::vector<Named> every_operation() {
           {ConfirmChange{lock::Place(a), holder}, {a}},
           {LockStands{a, holder}, {a}},
           {TakeOver{lock::Place(a), holder, 7, {}}, {a}},
-          {NoteRead{a}, {a}}};
+          {NoteRead{a}, {a}},
+          {Seek{a, 0, meta::Seek::data}, {a}}};
 }
 
 template <size_t Size>
@@ -139,6 +140,7 @@ TEST_F(HandlesTest, EveryInodeAnAnswerGivesIsKnown) {
   EXPECT_TRUE(inodes_of(Result{data::ExtentRange{}}).empty());
   EXPECT_TRUE(inodes_of(Result{ProvenLease{}}).empty());
   EXPECT_TRUE(inodes_of(Result{TakenOver{}}).empty());
+  EXPECT_TRUE(inodes_of(Result{meta::Sought{}}).empty());
 }
 
 TEST_F(HandlesTest, AnOperationIsTakenWithTheProofsOfItsInodesAndRefusedWithout) {

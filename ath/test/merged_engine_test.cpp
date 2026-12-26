@@ -574,6 +574,20 @@ TEST_F(MergedEngineTest, AHeldFileKeepsItsKeyedContentAfterItsLastNameGoes) {
   EXPECT_EQ(value.value.value, (Bytes{1, 2}));
 }
 
+TEST_F(MergedEngineTest, AFilesHolesAreSoughtHeldOrOnTheHead) {  // D.10
+  const Attr f = make(root_ino, "f").value;
+  ASSERT_TRUE(hold(f.ino, 7).ok());
+  ASSERT_TRUE(ask<Attr>([&](auto executor, auto done) { engine.write(f.ino, 4096, piece(5, 4096), 0, 4096, owner, {}, deadline, executor, done); }).value.ok());
+  const auto seek = [&](uint64_t offset, meta::Seek what) {
+    return ask<meta::Sought>([&](auto executor, auto done) { engine.seek(f.ino, offset, what, deadline, executor, done); }).value;
+  };
+  EXPECT_EQ(seek(0, meta::Seek::data).value, (meta::Sought{4096, true}));
+  EXPECT_EQ(seek(5000, meta::Seek::hole).value, (meta::Sought{8192, true}));
+  ASSERT_TRUE(unlink(root_ino, "f").ok());
+  EXPECT_EQ(seek(0, meta::Seek::data).value, (meta::Sought{4096, true}));
+  EXPECT_EQ(seek(8192, meta::Seek::hole).error, Error::no_address);
+}
+
 TEST_F(MergedEngineTest, AWriteSentAgainGoesOnlyOverWhatItsWriterHadSeen) {
   const Attr f = make(root_ino, "f").value;
   const auto write = [&](uint8_t tag, std::optional<meta::Seen> first_sent) {

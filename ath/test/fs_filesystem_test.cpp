@@ -716,6 +716,68 @@ TEST_F(FilesystemTest, APunchLandsAfterEarlierWrites) {  // D.9
   EXPECT_EQ(got.value.value, (data::Bytes{'a', 'b', 0, 0, 0, 'f', 'g', 'h'}));
 }
 
+class FilesystemSeekTest : public FilesystemTest {
+ protected:
+  Outcome<Reply<uint64_t>> seek(Handle handle, uint64_t offset, meta::Seek what) {
+    return await<uint64_t>([&](auto done) { filesystem.seek(handle, offset, what, deadline, io.get_executor(), done); });
+  }
+};
+
+TEST_F(FilesystemSeekTest, ASeekCountsWhatIsBuffered) {  // D.10
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 100, text("abc")).ok());
+  ASSERT_EQ(committed_size(ino), 0u);
+  EXPECT_EQ(seek(handle, 0, meta::Seek::data).value.value, 100u);
+  EXPECT_EQ(committed_size(ino), 103u);
+  EXPECT_EQ(seek(handle, 101, meta::Seek::hole).value.value, 103u);
+  EXPECT_EQ(seek(handle, 103, meta::Seek::data).value.error, Error::no_address);
+}
+
+TEST_F(FilesystemSeekTest, ASearchGoesOnFromWhereEachStepReached) {  // D.10
+  const Handle handle = opened(make("f"));
+  ASSERT_TRUE(write(handle, 25, text("abc")).ok());
+  metadata.seek_step = 10;
+  EXPECT_EQ(seek(handle, 0, meta::Seek::data).value.value, 25u);
+  EXPECT_EQ(metadata.seeks, (std::vector<uint64_t>{0, 10, 20}));
+}
+
+TEST_F(FilesystemSeekTest, AFileCutUnderASearchForAHoleIsSearchedAgain) {  // D.10
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, pattern(30, 1)).ok());
+  ASSERT_TRUE(flush(handle).ok());
+  metadata.seek_step = 10;
+  metadata.hold_answers(true);
+  std::optional<Outcome<Reply<uint64_t>>> out;
+  filesystem.seek(handle, 2, meta::Seek::hole, deadline, io.get_executor(), [&](Outcome<Reply<uint64_t>> answer) { out = std::move(answer); });
+  io.restart();
+  io.run();
+  // The first step has looked to 12; another node cuts the file to 5.
+  ASSERT_EQ(metadata.seeks, (std::vector<uint64_t>{2}));
+  ASSERT_EQ(metadata.held(), 1u);
+  metadata.hold_answers(false);
+  meta::SetAttr cut;
+  cut.size = 5;
+  metadata.setattr(ino, cut, alice, deadline, io.get_executor(), [](Outcome<Reply<meta::Attr>> answer) { EXPECT_TRUE(answer.ok() && answer.value.ok()); });
+  ASSERT_EQ(committed_size(ino), 5u);
+  metadata.release_answers();
+  io.restart();
+  io.run();
+  ASSERT_TRUE(out && out->ok() && out->value.ok());
+  EXPECT_EQ(out->value.value, 5u);
+  EXPECT_EQ(metadata.seeks, (std::vector<uint64_t>{2, 12, 2}));
+}
+
+TEST_F(FilesystemSeekTest, ASeekNeedsAnOpenFileAndAnswersItsFlushsFailure) {  // D.10
+  const Handle handle = opened(make("f"));
+  EXPECT_EQ(seek(handle + 1, 0, meta::Seek::data).value.error, Error::bad_handle);
+  ASSERT_TRUE(write(handle, 0, text("abc")).ok());
+  metadata.fail_next(Fault::unavailable, 1);
+  EXPECT_FALSE(seek(handle, 0, meta::Seek::data).ok());
+  EXPECT_TRUE(metadata.seeks.empty());
+}
+
 TEST_F(FilesystemTest, AppendWritesAtTheEnd) {  // D.4
   const meta::Ino ino = make("f");
   const Handle plain = opened(ino);

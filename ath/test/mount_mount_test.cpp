@@ -143,7 +143,8 @@ class MountBoundTest : public MountTest {
 
 TEST(MountErrno, EveryRefusalHasItsOwnErrno) {
   std::set<int> seen;
-  for (int i = static_cast<int>(Error::no_entry); i <= static_cast<int>(Error::bad_handle); ++i) {
+  for (int i = static_cast<int>(Error::no_entry); i <= static_cast<int>(meta::error_last); ++i) {
+    if (static_cast<Error>(i) == Error::io) continue;
     const int number = mount::errno_of(static_cast<Error>(i));
     EXPECT_NE(number, 0) << meta::error_name(static_cast<Error>(i));
     EXPECT_NE(number, EIO) << meta::error_name(static_cast<Error>(i));
@@ -153,6 +154,7 @@ TEST(MountErrno, EveryRefusalHasItsOwnErrno) {
   EXPECT_EQ(mount::errno_of(Error::too_many_files), ENFILE);
   EXPECT_EQ(mount::errno_of(Error::bad_handle), EBADF);
   EXPECT_EQ(mount::errno_of(Error::stale), ESTALE);
+  EXPECT_EQ(mount::errno_of(Error::no_address), ENXIO);
   // The one that says the write's fate is not known.
   EXPECT_EQ(mount::errno_of(Error::io), EIO);
   EXPECT_EQ(mount::errno_of(Error::none), EIO);
@@ -520,6 +522,17 @@ TEST_F(MountTest, FallocatePunchesZeroesAndRefusesAReservation) {  // D.9, decis
   EXPECT_EQ(reserved->errnum, EOPNOTSUPP);
   const auto empty = ask([&](auto r) { mount.fallocate(ino, mount::Allocate::punch, 0, 0, alice, r); });
   EXPECT_EQ(empty->errnum, EINVAL);
+}
+
+TEST_F(MountTest, DataAndHolesAreSoughtThroughAHandle) {  // D.10
+  const auto created = ask([&](auto r) { mount.create(root_ino, "f", S_IFREG | 0644, 0, O_RDWR, alice, r); });
+  ask([&](auto r) { mount.write(created->handle, 10, text("abc"), r); });
+  const auto data_at = ask([&](auto r) { mount.seek(created->handle, 0, meta::Seek::data, r); });
+  ASSERT_EQ(data_at->kind, Kind::position);
+  EXPECT_EQ(data_at->offset, 10u);
+  const auto hole_at = ask([&](auto r) { mount.seek(created->handle, 11, meta::Seek::hole, r); });
+  EXPECT_EQ(hole_at->offset, 13u);
+  EXPECT_EQ(ask([&](auto r) { mount.seek(created->handle, 13, meta::Seek::hole, r); })->errnum, ENXIO);
 }
 
 // The mount beside another node's, which asks for locks on the same files.

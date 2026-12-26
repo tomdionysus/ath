@@ -126,6 +126,7 @@ struct Session::Run {
   void operator()(const ConfirmChange& o) const { locks().confirm(o.place, o.holder, within, to._strand, to.relay_done(asked)); }
   void operator()(const LockStands& o) const { locks().stands(o.file, o.holder, within, to._strand, to.relay_done(asked)); }
   void operator()(const NoteRead& o) const { metadata().note_read(o.ino, within, to._strand, relay<Nothing>()); }
+  void operator()(const Seek& o) const { metadata().seek(o.ino, o.offset, o.what, within, to._strand, relay<meta::Sought>()); }
 };
 
 Session::Session(meta::SessionId id, Capability capability, Services services, Executor strand)

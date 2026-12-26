@@ -169,6 +169,9 @@ TEST_F(ClientRemoteMetadataTest, BytesAreLaidAppendedAndPunched) {
   const auto range = value<data::ExtentRange>([&](auto done) { client->extents(file, 0, 200, 5s, on, done); });
   ASSERT_EQ(range.extents.size(), 1u);
   EXPECT_EQ(range.extents.front().offset, 100u);
+  EXPECT_EQ(value<meta::Sought>([&](auto done) { client->seek(file, 0, meta::Seek::data, 5s, on, done); }), (meta::Sought{100, true}));
+  EXPECT_EQ(value<meta::Sought>([&](auto done) { client->seek(file, 100, meta::Seek::hole, 5s, on, done); }), (meta::Sought{200, true}));
+  EXPECT_EQ(ask<meta::Sought>([&](auto done) { client->seek(file, 200, meta::Seek::hole, 5s, on, done); }).value.error, Error::no_address);
   EXPECT_TRUE(put_again.empty());
 }
 

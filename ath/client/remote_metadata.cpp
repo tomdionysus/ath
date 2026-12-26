@@ -154,6 +154,10 @@ void RemoteMetadata::extents(InodeRef ino, uint64_t offset, uint64_t length, Dea
   ask<data::ExtentRange>(Extents{ino, offset, length}, deadline, std::move(executor), std::move(done));
 }
 
+void RemoteMetadata::seek(InodeRef ino, uint64_t offset, meta::Seek what, Deadline deadline, Executor executor, meta::Answer<meta::Sought> done) {
+  ask<meta::Sought>(Seek{ino, offset, what}, deadline, std::move(executor), std::move(done));
+}
+
 void RemoteMetadata::write(InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
                            std::optional<meta::Seen> first_sent, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   lay<meta::Attr>(Write{ino, offset, std::move(piece), piece_offset, length, std::move(caller), std::move(first_sent)}, _time.now() + deadline,

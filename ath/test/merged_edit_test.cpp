@@ -1277,6 +1277,121 @@ TEST_F(MergedEditKeyedTest, AFileKeysItsExtentsPastTheHeldBound) {
   EXPECT_EQ(edit().statfs().bytes, held_extents_max + 1);
 }
 
+// D.10, from its rule: a byte is data when a piece holds it, and the file's end is a hole.
+class MergedEditSeekTest : public MergedEditKeyedTest {
+ protected:
+  // The answer, asked on from where each step had looked to; nothing for no_address.
+  static std::optional<uint64_t> sought(const Edit& in, Ino ino, uint64_t from, meta::Seek what) {
+    for (uint64_t at = from;;) {
+      const auto step = in.seek(ino, at, what);
+      if (!step.ok()) {
+        EXPECT_EQ(step.error, Error::no_address) << from;
+        return std::nullopt;
+      }
+      if (step.value.found) return step.value.offset;
+      if (step.value.offset <= at) {
+        ADD_FAILURE() << "a step that did not move on, from " << at;
+        return std::nullopt;
+      }
+      at = step.value.offset;
+    }
+  }
+
+  static void expect_sought(const Edit& in, Ino ino, const data::ExtentMap& model) {
+    std::vector<bool> held(model.size(), false);
+    for (const auto& extent : model.extents()) std::fill_n(held.begin() + static_cast<std::ptrdiff_t>(extent.offset), extent.length, true);
+    for (uint64_t from = 0; from <= held.size() + 1; ++from) {
+      std::optional<uint64_t> data_at;
+      std::optional<uint64_t> hole_at;
+      if (from < held.size()) hole_at = held.size();
+      for (uint64_t at = held.size(); at-- > from;) (held.at(at) ? data_at : hole_at) = at;
+      EXPECT_EQ(sought(in, ino, from, meta::Seek::data), data_at) << from;
+      EXPECT_EQ(sought(in, ino, from, meta::Seek::hole), hole_at) << from;
+    }
+  }
+};
+
+TEST_F(MergedEditSeekTest, AHeldFilesDataAndHolesAreFound) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  expect_sought(edit(), f.ino, model);
+  Edit change = edit();
+  for (const uint64_t at : {10u, 20u, 50u}) {
+    const auto tag = static_cast<uint8_t>(at);
+    ASSERT_TRUE(change.write(f.ino, at, piece(tag, 10), 0, 10, owner).ok());
+    ASSERT_TRUE(model.write(at, piece(tag, 10), 0, 10));
+  }
+  ASSERT_TRUE(change.punch(f.ino, 52, 3, owner).ok());
+  ASSERT_TRUE(model.punch(52, 3));
+  // Data reaches the size here, and a hole does once it has grown.
+  expect_sought(change, f.ino, model);
+  ASSERT_TRUE(change.setattr(f.ino, set_size(100), owner).ok());
+  ASSERT_TRUE(model.truncate(100));
+  keep(change);
+  expect_sought(edit(), f.ino, model);
+}
+
+TEST_F(MergedEditSeekTest, AKeyedFilesDataAndHolesAreFound) {
+  const Attr f = make(root_ino, "f", regular());
+  data::ExtentMap model;
+  scatter(f.ino, held_extents_max + 5, model);
+  ASSERT_TRUE(record(f.ino).keyed);
+  expect_sought(edit(), f.ino, model);
+
+  // Over the tree: an entry replaced, some gone, one between, one past the last, and a punched range.
+  Edit change = edit();
+  const auto lay = [&](uint64_t at, uint8_t tag, uint64_t length) {
+    ASSERT_TRUE(change.write(f.ino, at, piece(tag, 1000), 0, length, owner).ok());
+    ASSERT_TRUE(model.write(at, piece(tag, 1000), 0, length));
+  };
+  lay(100, 2, 25);
+  lay(200, 3, 1);
+  lay(205, 4, 2);
+  lay(10 * (held_extents_max + 6), 5, 7);
+  ASSERT_TRUE(change.punch(f.ino, 300, 35, owner).ok());
+  ASSERT_TRUE(model.punch(300, 35));
+  expect_sought(change, f.ino, model);
+  keep(change);
+  expect_sought(edit(), f.ino, model);
+  ASSERT_TRUE(run([&](Edit& e) { return e.setattr(f.ino, set_size(1005), owner); }).ok());
+  ASSERT_TRUE(model.truncate(1005));
+  expect_sought(edit(), f.ino, model);
+}
+
+TEST_F(MergedEditSeekTest, ALongSearchSaysHowFarItLooked) {
+  const Attr f = make(root_ino, "f", regular());
+  Edit change = edit();
+  // Side by side and none joined: one more than a step looks at.
+  for (uint64_t i = 0; i <= meta::seek_extents_max; ++i) ASSERT_TRUE(change.write(f.ino, i, piece(1, 1 << 20), 2 * i, 1, owner).ok()) << i;
+  keep(change);
+  EXPECT_EQ(edit().seek(f.ino, 0, meta::Seek::hole).value, (meta::Sought{meta::seek_extents_max, false}));
+  EXPECT_EQ(edit().seek(f.ino, meta::seek_extents_max, meta::Seek::hole).value, (meta::Sought{meta::seek_extents_max + 1, true}));
+  // The last one looked at ends at the size, which is a hole.
+  EXPECT_EQ(edit().seek(f.ino, 1, meta::Seek::hole).value, (meta::Sought{meta::seek_extents_max + 1, true}));
+  EXPECT_EQ(edit().seek(f.ino, 1, meta::Seek::data).value, (meta::Sought{1, true}));
+
+  // Punched ranges are entries looked at too. The gaps between the writes are holes the shrink laid, so the
+  // punches are another change's: one change's holes side by side are one entry.
+  Edit writes = edit();
+  ASSERT_TRUE(writes.setattr(f.ino, set_size(0), owner).ok());
+  const uint64_t last = 10 * (meta::seek_extents_max + 1);
+  for (uint64_t i = 0; i <= meta::seek_extents_max + 1; ++i) ASSERT_TRUE(writes.write(f.ino, 10 * i, piece(1, 1 << 20), 2 * i, 1, owner).ok()) << i;
+  keep(writes);
+  Edit punches = edit();
+  for (uint64_t i = 0; i <= meta::seek_extents_max; ++i) ASSERT_TRUE(punches.punch(f.ino, 10 * i, 1, owner).ok()) << i;
+  keep(punches);
+  EXPECT_EQ(edit().seek(f.ino, 0, meta::Seek::data).value, (meta::Sought{10 * (meta::seek_extents_max / 2), false}));
+  EXPECT_EQ(sought(edit(), f.ino, 0, meta::Seek::data), last);
+  EXPECT_EQ(edit().seek(f.ino, 0, meta::Seek::hole).value, (meta::Sought{0, true}));
+}
+
+TEST_F(MergedEditSeekTest, OnlyAFileIsSought) {
+  EXPECT_EQ(edit().seek(root_ino, 0, meta::Seek::data).error, Error::is_directory);
+  EXPECT_EQ(edit().seek(make_ino(1, 99), 0, meta::Seek::data).error, Error::stale);
+  const Attr pipe = make(root_ino, "p", {Type::fifo, 0644, 0, ""});
+  EXPECT_EQ(edit().seek(pipe.ino, 0, meta::Seek::hole).error, Error::invalid);
+}
+
 TEST_F(MergedEditKeyedTest, AKeyedChangeTouchesOnlyItsRange) {
   const Attr f = make(root_ino, "f", regular());
   data::ExtentMap model;

@@ -133,7 +133,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | D.7 | flush | Called at each close; reports errors under A.6. It does not by itself make data durable. |
 | D.8 | release | Has no error to report. The last release of an unlinked file frees it (K.9). |
 | D.9 | fallocate | Mode 0 extends the size unless `FALLOC_FL_KEEP_SIZE` is set, and reserves both quota and stored space for the range, so later writes in it never give `EDQUOT` or `ENOSPC`. `FALLOC_FL_PUNCH_HOLE` (with `KEEP_SIZE`) and `FALLOC_FL_ZERO_RANGE` leave the range reading as zeros. Every other mode gives `EOPNOTSUPP`. |
-| D.10 | lseek | `SEEK_DATA` and `SEEK_HOLE` report holes at least wherever no piece is stored; the end of the file is a hole. An offset at or past the end gives `ENXIO`. |
+| D.10 | lseek | `SEEK_DATA` and `SEEK_HOLE` report holes at least wherever no piece is stored; the end of the file is a hole. An offset at or past the end gives `ENXIO`, as does `SEEK_DATA` with no data after the offset. The bytes this node has buffered for the file are committed first, so the answer counts them, and their failure is the answer. A search through very many extents is done in several steps, so it is not one snapshot of a file that others change meanwhile. |
 | D.11 | copy_file_range | Within one filesystem, the destination range reads as the source range did. Pieces are shared rather than copied where they can be. Overlapping ranges in one file give `EINVAL`. Another filesystem gives `EXDEV`, and the kernel falls back to copying. |
 | D.12 | (shared mmap) | A shared writable mapping's changes reach the file through the kernel's write-back, under A.6, and `msync` gives A.4. |
 

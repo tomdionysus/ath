@@ -37,7 +37,9 @@ using meta::Ino;
 using meta::NewNode;
 using meta::RenameFlag;
 using meta::root_ino;
+using meta::Seek;
 using meta::SetAttr;
+using meta::Sought;
 using meta::TimeSet;
 using meta::Type;
 using meta::XattrFlag;
@@ -733,6 +735,26 @@ TEST_F(NamespaceTest, ExtentsAnswerTheRangeAskedCutToTheLongestAnswer) {
   EXPECT_EQ(space.extents(f, 0, uint64_t{1} << 40).value.extents.size(), 2u);
   EXPECT_EQ(space.extents(f, extents_range_max, 100).value.extents.size(), 1u);
   EXPECT_EQ(space.extents(root_ino, 0, 1).error, Error::is_directory);
+}
+
+TEST_F(NamespaceTest, DataAndHolesAreSought) {  // D.10
+  const Ino f = make(root_ino, "f", file());
+  EXPECT_EQ(space.seek(f, 0, Seek::hole).error, Error::no_address);
+  ASSERT_TRUE(space.write(f, 10, piece(100), 0, 10, alice).ok());
+  ASSERT_TRUE(space.write(f, 20, piece(100, 2), 0, 10, alice).ok());
+  EXPECT_EQ(space.seek(f, 0, Seek::data).value, (Sought{10, true}));
+  EXPECT_EQ(space.seek(f, 15, Seek::data).value, (Sought{15, true}));
+  EXPECT_EQ(space.seek(f, 0, Seek::hole).value, (Sought{0, true}));
+  EXPECT_EQ(space.seek(f, 10, Seek::hole).value, (Sought{30, true}));
+  EXPECT_EQ(space.seek(f, 30, Seek::data).error, Error::no_address);
+  EXPECT_EQ(space.seek(f, 30, Seek::hole).error, Error::no_address);
+  SetAttr longer;
+  longer.size = 40;
+  ASSERT_TRUE(space.setattr(f, longer, alice).ok());
+  EXPECT_EQ(space.seek(f, 30, Seek::data).error, Error::no_address);
+  EXPECT_EQ(space.seek(f, 35, Seek::hole).value, (Sought{35, true}));
+  EXPECT_EQ(space.seek(root_ino, 0, Seek::data).error, Error::is_directory);
+  EXPECT_EQ(space.seek(999, 0, Seek::data).error, Error::stale);
 }
 
 TEST_F(NamespaceTest, StatfsCountsInodesAndStoredBytes) {  // F.1

@@ -290,6 +290,11 @@ void Engine::extents(meta::InodeRef ino, uint64_t offset, uint64_t length, Deadl
   });
 }
 
+void Engine::seek(meta::InodeRef ino, uint64_t offset, meta::Seek what, Deadline deadline, Executor executor, meta::Answer<meta::Sought> done) {
+  run<meta::Sought>(deadline, std::move(executor), std::move(done),
+                    [this, ino, offset, what] { return on_inode<meta::Sought>(ino.ino, false, [&](Edit& e) { return e.seek(ino, offset, what); }); });
+}
+
 void Engine::write(meta::InodeRef ino, uint64_t offset, data::PieceRef piece, uint64_t piece_offset, uint64_t length, meta::Caller caller,
                    std::optional<meta::Seen> first_sent, Deadline deadline, Executor executor, meta::Answer<meta::Attr> done) {
   run<meta::Attr>(deadline, std::move(executor), std::move(done),

@@ -125,6 +125,8 @@ class Edit {
   // The size and the extents over [offset, offset + length), the length cut to
   // meta::extents_range_max; for a keyed file one scan of its entries from offset + 1.
   meta::Reply<data::ExtentRange> extents(meta::InodeRef ino, uint64_t offset, uint64_t length) const;
+  // D.10, as the port says: for a keyed file one scan of its entries from offset + 1.
+  meta::Reply<meta::Sought> seek(meta::InodeRef ino, uint64_t offset, meta::Seek what) const;
   // The piece's object id must be the store's (object_id_size bytes). `first_sent` as the port says; a
   // file kept past its last name (K.9) has changes no clock counts, so one the writer may not have seen
   // among them is io too.

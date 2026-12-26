@@ -77,6 +77,8 @@ int errno_of(meta::Error error) noexcept {
       return EBADF;
     case Error::io:
       return EIO;
+    case Error::no_address:
+      return ENXIO;
   }
   return EIO;
 }
