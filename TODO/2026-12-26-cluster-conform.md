@@ -141,6 +141,8 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
 - Entries 115 to 119, at sha256 cbe832b1 (2026-12-26): no objection. Reading 118 showed the fault now under piece 6.
 - Entries 120 to 125, at sha256 19a0ca64 (2026-12-26): no objection. 125 is Ath's own request, used under piece 6. HOLD from
   Dannan: no change over several keys or several sets is built until 4.7 passes its model; Ath uses none.
+- Entries 126 and 127, at sha256 bd7fcb47 (2026-12-26): no objection. For piece 7: a set opened with no store after a founding
+  again says so by a mark and `set_reformed`; if it held a volume's counter of inode prefixes, that counter starts again.
 - From the round on entries 89 to 114: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
   know, since its entry may not have arrived. In 1c's code and tests; not yet run.
 

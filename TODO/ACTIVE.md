@@ -33,9 +33,11 @@ Baseline on `feature/dagda-0.9`: 1096 of 1096 on jupiter, `check` clean.
 IN PROGRESS: conforming to the cluster design, draft 4g (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
 order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-conform.md`. Questions go to LDC.
   Piece 1, volume identity, in the worktree `build/wt-conform`, branch `feature/cluster-conform`, rebased on `lseek`. 1a and 1b
-  are one local commit, not pushed; 1c is in its tree, uncommitted. QUEUED: `build/conform/queue.zsh` waits for two cores (claim
-  `conform`), runs `build/conform/acts.zsh` and releases them: the acts red on stubs, then written, the named tests, the suite
-  once, `check`. Results: `build/conform/acts-{red,green,suite,check}.out`. Until it ends, nothing in the worktree is edited.
+  are one local commit, not pushed; 1c is in its tree, uncommitted. RUNNING on saturn since
+  2026-12-26 18:10Z (claim `conform`, which `build/conform/queue.zsh` releases): `build/conform/acts.zsh`, the acts red on
+  stubs, then written, the named tests, the suite once, `check`. Results: `build/conform/acts-{red,green,suite,check}.out`.
+  Until it ends, nothing in the worktree is edited. An earlier run failed on a shadowed name in a test, since mended; `create
+  --id` and `end` now answer `unavailable` for a volume not known here.
     1a. `volume/catalogue.h` and `volume/choose`: nine tests seen red on a stub, then green (jupiter, 2026-12-26).
     1b. One maker in place of founders, the space named by the identity, the settings for making gone. 102 of 103 named, 2026-12-26.
         The one red, `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp`, was the code's fault: Dagda's
@@ -44,12 +46,15 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
     1c. The acts `create` and `end` (`node/create`, `node/end`, `adapters/making_marks`, `test/fakes/volume_fakes.h`), behind
         ports with fakes. Still to write: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
         piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
-  Then: record in COMPLETED, commit, push, tell LDC the counts.
+  Then: record in COMPLETED, commit (1b's commit gets a body, 1c is its own), push, tell LDC the counts.
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
   `build/wt-hello`, branch `feature/client-identity` off 1b's commit, local commits, not compiled, not pushed: 2a and 2b (one
   commit), and 2e's door (`ClientDoor` asks a function for each volume; the root's list behind it is to be written).
   Next for them: rebase on 1c once it is committed, then `build/conform/hello.zsh <ip> <jobs>` on claimed cores (reds first,
   from `build/conform/2/broken/`, then green, the suite once, `check`).
+  Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
+  decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
+  Dannan, to be corrected if wrong. HOLD from Dannan: no change over several keys or several sets; Ath uses none.
   Hosts ship once, on contract 2: Dannan's and Dagda's 4g line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
   relayed by LDC). Where this plan waits for either tag, read: for the 4g line's release. Dagda's and Tom's other answers of
   that day are in the conforming paper, "Answered".
@@ -1132,3 +1137,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      Reason: maintenance founds a space only on the lowest node id present, which suited founders that all built one commit.
      With one maker of any id it would never happen. The call waits a bounded time for the peers present and needs none of
      them, so a node cut off still makes a volume.
+115. **A mount's lock lease becomes a Dannan register lease, and a holder writes its locks back after a loss (Ath, 2026-12-26).**
+     The lease is now a count in an ordinary register, which the cluster's lease wait does not cover, and a period's wait of
+     Ath's own is not enough: a holder whose table record alone was lost goes on renewing. Leases and tables share one space.
+     While its set's lease wait runs no new lock is granted, and a holder has one term to put its locks back or lose them (EIO).
