@@ -58,14 +58,21 @@ Each is a forced test seen red, then green; the suite once; `check`.
 
 6. **Locks.** `lease_wait` is told apart from "held by another". Held locks are read again at `set_reformed`. A former
    member's locks end with EIO. The registers live in the volume's own domain, in a decided space.
-   **A set re-formed with a loss must not free a held lock.** A mount's lease is a count in an ordinary decided register, not one
-   of Dannan's register leases, so the design's lease wait (4.6) does not cover it. After a loss a lease or a lock's record
-   may be missing, or back at an older count. `RegisterLocks::look_at` reads a missing lease as ended at once, and an older
-   count it had seen before as one long unrenewed: a second node could be given a lock its holder still counts as held. The mend:
-   from a formation change that may have lost decisions, no lock is granted and no lease ended until the period and margin have
-   passed, and the counts seen are forgotten. It goes by the formation number each answer carries, not by `set_reformed` alone.
-   Open: how a node that restarts within that wait knows of it; first candidate, the set's own `lease_wait`. The floor
-   (M.16) may be lost too, so the next holder may miss waiting for a write: to be said in M.16.
+   **A set re-formed with a loss must not free a held lock.** Today a mount's lease is a count in an ordinary decided register,
+   not one of Dannan's register leases, so the design's lease wait (4.6) does not cover it. After a loss a lease or a lock's
+   record may be missing, or back at an older count. `RegisterLocks::look_at` reads a missing lease as ended at once, and an
+   older count it had seen before as one long unrenewed: a second node could be given a lock its holder still counts as held.
+   Waiting out a period is not enough: the lease and the table may be in different sets, so a holder whose table record is
+   lost still renews, and still counts the lock as held when the wait ends. The mend, proposed and not built:
+   - A mount's lease becomes a Dannan register lease (`Registers::lease`, `renew`, `give_up`). Another mount ends it by being
+     granted it, which Dannan refuses while it runs or while `lease_wait` does, over a restart too. `Seen` and Ath's timing go.
+   - While a table's set is in its lease wait, no new lock is granted from that table. A holder told of the loss reads its
+     tables there again and writes back what is missing, under its live lease; where another has it, or it cannot do so before
+     the wait can end, its lock is lost (EIO).
+   - Asked of Dannan, through LDC (2026-12-26): (1) an ordinary decided answer tells the time left of its set's lease wait; (2) a
+     member that still holds the list's lease is told `set_reformed` within a stated bound, shorter than the wait, and can
+     tell which registers it touches, also after a restart. No code before the answer.
+   The floor (M.16) may be lost too, so the next holder may miss waiting for a write: to be said in M.16.
 7. **Late data and brought volumes.** What a returning node holds of a volume that ended, or that the catalogue does not
    know, is kept and listed until answered: `ath volume keep` (4f's "decide this entry", the same identity) or
    `ath volume end`. The volume stays readable and writable on that node until then. The listing says it may have been ended.
