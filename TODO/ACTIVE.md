@@ -43,7 +43,7 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   forms in `build/conform/3/broken/`, green, the suite once, `check`; a claim is waited for); its count in `TODO/COMPLETED.md`; push;
   tell LDC. Of 2d, `OpenSessions::founded` is written with its test (5ff1222) and is in the same run. The rest of 2d, what a node keeps of a
   volume, is listed in the paper; the engine's part waits for Dagda's answer, asked through LDC, on what an open space does at a new
-  founding. Meanwhile: `merged::Usage`, `lock::RegisterLocks`, `lock::Walk`, `adapters::AgreedLockRegisters`; then the root's list of volumes.
+  founding. Meanwhile: `lock::RegisterLocks`, `adapters::AgreedLockRegisters`; then the root's list of volumes.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to

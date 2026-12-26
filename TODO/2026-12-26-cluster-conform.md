@@ -278,6 +278,10 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
       (2bd42dd22) does not say what becomes of a space already open at a founding again. Asked of Dagda through LDC, 2026-12-26:
       does a commit or read through it fail by name from then on, the host opening it anew in the new founding? That is what Ath
       would build on. Until answered, the engine's part of 2d waits; the sessions' part does not.
+    - `merged::SubtreeUsage` needs nothing: its count is of the tree it is brought to, by the difference or by a walk, whichever founding.
+    - `lock::Walk` is told nothing: each of its steps is conditional on the register it read. The root calls `begin()` once the new
+      founding is served, as at a start, since what it had walked says nothing of the new one.
+    - Still to read: `lock::RegisterLocks`, `adapters::AgreedLockRegisters`.
     - Leaning: told, not made anew, because `Filesystem` and `Mount` of a store node's own mount hold references to it.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
