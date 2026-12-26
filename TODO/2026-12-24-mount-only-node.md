@@ -421,7 +421,7 @@ from object to file, would be a second record of the extents that can go stale.
 ## Settings
 
 `mount.servers` (addresses, any store nodes) and `mount.capability` (a file) make `athd` a client. With them,
-`storage.*`, `volume.founders` and the cluster key are refused, and `storage.data.path` is no longer required.
+`storage.*` and the cluster key are refused, and `storage.data.path` is no longer required.
 Without them nothing changes. The client learns other store nodes from the one it reaches, so one live address is
 enough to start.
 

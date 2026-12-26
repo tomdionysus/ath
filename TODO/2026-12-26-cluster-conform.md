@@ -1,0 +1,201 @@
+# Conforming to the cluster design (draft 4f)
+
+The source is Dannan's `cluster-design-draft4f-2026-12-26.md` (sha256 1fd014fa...), in Dannan's `build/` directory, with
+the record of Tom's rulings, rounds 1 to 31, in Dannan's `TODO/2026-12-25-cluster-model.md`, which wins over it. This paper
+says what each part means for Ath. It is a plan: nothing here is built unless it says so.
+
+Tom, 2026-12-26, relayed by LDC: "the focus is on building out and integrating with the new Dannan/Dagda structure. All
+Tir projects must conform to it ASAP." Questions go to LDC. Nothing on a change over several keys (4.7) is built before
+its model passes; Ath uses none.
+
+## What it overrules here
+
+- Decisions 29 and 81, `volume.founders` and `volume.founded`: a volume is made by one explicit act, on one node, not
+  founded from settings.
+- Decision 45 and M.41 where they know a volume by its name: a volume is its random identity, and the name an attribute.
+- C.7's unbounded wait as the default: a mount waits a bounded time, then answers EIO; the option may be nought.
+- `TODO/2026-12-25-cluster-merge.md` held a merge of two clusters founded apart: there is none (R24, R26), and that paper now
+  covers heads that meet after a founding again. It is not committed, by order.
+
+What stands: M.11 (directories of one name after a split are joined, an Ath choice), M.15 (Tom: only `O_EXCL` and
+`RENAME_NOREPLACE` are decided on a deciding mount; the xattr flags are the node's guard on every mount), M.31 (Tom:
+"One node, as now"), decision 57 (no admin), decision 7 (a domain a volume; 4.1 gives it its form).
+
+## The pieces, in order
+
+Each is a forced test seen red, then green; the suite once; `check`.
+
+1. **Volume identity.** `VolumeId`, 16 random bytes, drawn once by the act that makes the volume. Written as 32 hex digits.
+   - The volume is a Dagda domain with that identity, and its metadata space is named by it, not by the volume's name.
+   - `merged::founding` takes the one node that makes the volume, which gets prefix 1. Every other node claims its prefix
+     (decisions 48 and 64), from Dannan's node-owned number blocks when they come.
+   - The act is `ath volume create <name>`, with the extent size, the limits and the root's owner and mode as its
+     arguments. It works on a cut-off node. The settings of those names go; `volume.name` stays, as what a node looks up.
+   - Two volumes may bear one name (two sides of a split each made one). Looking the name up then answers both, and a
+     mount by that name is refused, naming both identities; `volume.id` chooses one.
+   - A node's store has one extent size and may hold several volumes, so the size becomes the node's setting,
+     `storage.extent_size`; a volume is made with its maker's, and a node set otherwise refuses it (M.26 stands).
+   - The act ends when the volume's first head is durable here. Cut short between the domain and the head, it leaves a
+     volume with no head, which the act finishes when run again with the identity, or `ath volume end` ends.
+   - The catalogue is a port with a fake: make, look up by name, read by identity, end.
+2. **Keyed by identity.** The client's hello and a capability's proof carry the volume's identity in place of its name.
+   The proof does not cover the founding: a volume keeps its identity through a founding again, and its capabilities with
+   it. A node's caches and its clients' sessions are keyed by both, and are dropped when the founding changes.
+3. **Object classes.** Fixed at the volume's making. Expected: one class for file pieces. To confirm: whether metadata in
+   Dagda's heads needs one.
+4. **Write levels.** A one-node level is offered beside `replicated`. A write short of its spread is kept, reported short,
+   and `fsync` answers EIO; the data is never dropped for that alone.
+5. **Answers.**
+
+   | Answer | Ath does |
+   |---|---|
+   | `arriving`, `change_pending`, `directory_recovering`, `lease_wait` | waits to the caller's deadline |
+   | `no_majority` | refuses the decided call at once; merged calls go on |
+   | `copies_unreachable` | waits the mount's bound, then EIO; asked again next time |
+   | `named_and_gone` | EIO at once, one event naming the file; the file is never deleted |
+   | `domain_ended` | the volume is gone: calls answer EIO, unwritten data goes to late data |
+   | `late` | handed to Ath's merge, marked; never dropped |
+
+6. **Locks.** `lease_wait` is told apart from "held by another". Held locks are read again at `set_reformed`. A former
+   member's locks end with EIO. The registers live in the volume's own domain, in a decided space.
+7. **Late data and brought volumes.** What a returning node holds of a volume that ended, or that the catalogue does not
+   know, is kept and listed until answered: `ath volume keep` (4f's "decide this entry", the same identity) or
+   `ath volume end`. The volume stays readable and writable on that node until then. The listing says it may have been ended.
+8. **The merge's reading of "seen".** Every place that judges by clock coverage alone is read against Dagda's late
+   judgement (`merge.cpp`, the lines in the plan). A revoked capability whose change is in doubt stays revoked.
+
+## Needed
+
+The headers are declared, not served; a fake is written against them, and a correction goes to LDC (2026-12-26):
+
+- Dannan's contract 2, `feature/contract-2`, `dannan/cluster/`: `reason.h` (named reasons and marks), `registers.h`
+  (decided change, strict read, lease, subscription), `founding.h`, `list.h`, `cluster.h` (`own_numbers`, for prefixes).
+- Dagda's contract 10, `feature/cluster-contract`, `dagda/context_v10.h`: `Catalogue`, `ObjectClass`, `WriteLevel` and
+  `SpreadEvidence`, `LateDataPort`, `LateAnswer`, `ObjectRead`. Durable decided spaces are Dagda's step 10.
+
+All of Dannan's headers are read; `store.h` is the port a hosted store answers, Dagda's to implement, and nothing in it is Ath's. Told to LDC (2026-12-26), on `own_numbers`, which Ath will take its 24-bit inode prefixes
+from, one name to a volume: neither the header nor 4f says (1) that a block is never given twice, over a restart, a new
+incarnation, a restore from a copy, a retirement and a founding again, though a block given again is two files under one
+number; (2) how large the numbers run, where Ath's must stay under 2^24; (3) what a cut-off node is answered. On Ath's side: a
+node takes its prefix when it first holds the volume's head with a majority in reach, not at its first make, so that it is not
+found read-only once cut off (rule 2); and a block that holds 0, or a prefix the head already gives, is passed over, since the
+maker takes prefix 1 with nobody to ask.
+
+Collecting a lock register uses `forget_if_absent` (landed on Dannan's develop, 8b5d8d77; released in 0.16.0), and the conditional remove of
+`registers.h` at Dannan's step 7.
+
+Answered (LDC, 2026-12-26, relaying Dagda and Tom):
+
+- Tom: the 4f line replaces Dannan 0.16.0 and Dagda 0.9.0 as releases; hosts ship once, on contract 2. A member cut off when a
+  fixed domain is first declared refuses merged writes there, by name, until the decided identity reaches it. A found-over
+  revert sets aside the writes made since the act, recoverable, and is allowed until Dagda's layout-v20 move.
+- G8, a node's own head going back: mended on Dagda's `feature/own-reads` 860d23544, merged after its base's first build. M.16
+  is met when its suite is green there. Dagda then names the calls for a head set aside, a recovery and a restored copy.
+- A merged space has no maker and no founding in Dagda. Any node holding the domain's entry, to be or decided, opens it by
+  identity and may write first; two first writes on cut-off nodes are one space, merged as concurrent, so a merge must
+  take two heads with no common ancestor. A decided space in a domain to be is refused `domain_not_decided`, on a cut-off
+  minority `no_majority`; no entry, `no_entry` (`context_v10.h` b0d1aeaf7, `DomainSpaces::open`).
+- `directory_slots` counts the sets of the domain's directory and caps nothing: 1 suits a volume.
+- Draft 4g (read at sha256 6cbc000e, 3.12 and section 5): a node's own numbers come from one decided counter by name, dense
+  from 1, bounded by the caller (`numbers_spent`), never given again unless decided state was lost, and then the host is told.
+  Cut off, a node is refused a new block (`no_majority`) and keeps those it has. Ath: one counter a volume, named by its
+  identity, bound below 2^24, a block taken before it is needed.
+  Ath's own work, not designed yet: after a founding again the counter may give a block a former member had used, and the
+  merge refuses one prefix from two nodes; to be settled with the brought volumes (piece 7).
+- Draft 4g: the operator's tool reaches a running node over its listener on loopback, proved by the node's key. A host may
+  register its own acts on it (Tom, 2026-12-26, relayed by LDC): `ath volume create`, `keep` and `end` are built as such
+  acts, behind a port with a fake for tests. The real adapter waits for the route itself (Dannan's step 2).
+- Ath's answer on 4g (2026-12-26): no objection, one condition: every end after a change was sent, a caller's cancel
+  included, answers `timed_out` with "not known". LDC has passed it to Dannan, `reason.h` to match. 6cbc000e is the text
+  that counts.
+- `forget_if_absent` (g4) is on Dannan's develop, 8b5d8d77.
+- Dagda's header is now 2bd42dd22 (read whole). `DomainSpaces::open`, the classes and the read's answers ask no change of
+  what is drafted. New for Ath: `Catalogue::end` and `decide_entry` may answer `not_known_decided`, which `ath volume end` and
+  `keep` say as "not known", safe to run again (pieces 1c and 7); `LateDataPort::keys` and `keep_as_written` keep a brought
+  key at its own stamp (piece 7); a write may name its own count, `ClassedWrite::spread` (piece 4).
+
+## Live hosts
+
+None. `athd` has never been installed and no Ath volume exists, so nothing is migrated. No `athd` is installed before it
+runs on contract 2 (LDC, 2026-12-26).
+
+## Piece 1b, worked out (written, not compiled)
+
+- `ath/node/making.{h,cpp}`, new: what `ath volume create` is told, `Making{name, meta::Limits limits, Edit::Root root}`, read
+  with Dannan's `config::Reader` from flags alone (no variables, no file): `--name-max`, `--symlink-max`,
+  `--xattr-value-max`, `--link-max`, `--root-uid`, `--root-gid`, `--root-mode`; the name is the positional argument. The
+  bounds and `octal_mode` move there from `settings.cpp`, with their tests, from `node_settings_test.cpp`: the cases on
+  limits, on the root and on the name's form move or are repeated for `Making`, none is dropped.
+- `node/settings`: `VolumeSettings` loses `limits`, `founders`, `founded_ns`, `root`; gains `std::optional<VolumeId> id` from
+  `volume.id`. `volume.name` or `volume.id` is required, at least one. `storage.extent_size` replaces `volume.extent_size`.
+  The mount defaults to `/srv/ath/<name>`, or `/srv/ath/<identity>` where only the identity is given. A setting that is gone
+  is refused by the reader as unknown on the command line, and warned about in a file, as Dannan's reader does.
+- `node/space`: `space_name(const VolumeId&)` is `ath/volume/<32 hex digits>`. `space_spec(parts, id, founding, joining)`, where
+  `founding` is an `std::optional<Founding{NodeId maker; Edit::Root root; merged::Volume record; int64_t time_ns}>`, given on the
+  maker alone, for as long as the volume has no head.
+- `merged::founding(tree, nodes, maker, root, volume, time_ns)`: prefix 1 is the maker's. The refusals for no founder, one named
+  twice and too many go, since the type leaves no such call; the test of them becomes one of a bad volume record.
+- Tests that need several nodes with prefixes from the start (`merged_engine`, `merged_convergence`, `merged_nodes`) are not
+  about founding: a helper in `ath/test/fakes/merged_fakes.h` builds the head as it stands once those nodes have claimed
+  (founded by the first, the others' prefixes added), and their expectations stay as they are. `merged_usage_counts` and
+  `client_capabilities` pass one node already and compile unchanged.
+- `merged_nodes_test.cpp`: `MergedJoinerTest` becomes the real path, one maker and three nodes that join and claim, through
+  `node::space_spec` as athd opens it. There the new node's prefix is the next one free, not `node_count + 1`. The joiner of the
+  lowest node id, up first, still founds nothing and holds no founding up.
+
+## Piece 1c, worked out (drafted in `build/conform/1c/`, not in the tree, not compiled)
+
+The act is a class of its own, `ath/node/create.{h,cpp}`, given a `volume::Catalogue&` and a port that opens a volume's space
+here with its founding and answers once the head is durable on this node. The root adapts that port over Dagda.
+
+- Without an identity: the name is looked for among the volumes this node knows. One that has not ended and bears it refuses
+  the act as `duplicate`, naming its identity: a command run twice by mistake would else make a second volume, and every mount
+  by that name would be refused. This asks no other node, so a node cut off still makes volumes, and two sides of a split
+  may still each make one of a name (R20). Then: make the entry, found the space, answer the entry.
+- With `--id`: finishes a making cut short. The entry must be known here, not ended, and bear the name given. One this node
+  is not still making is refused, and the reason says it may be made already.
+- **Only the node that made the entry may finish it.** Another node may hold the entry and not the head, and cannot tell
+  a head never written from one out of its reach; founding there would give prefix 1 twice, which is two files under one inode
+  number. Dagda's entry does not name its maker (read in `context_v10.h`), and a name would not be enough: a maker that has lost
+  its store would found again. So the maker keeps a durable mark of its own, in the store's own directory, so that it is lost
+  with the store: written once the entry is made and before the head, removed once the head is durable. Without the mark the
+  act is refused, and `ath volume end` ends such a volume. A crash between the entry and the mark leaves one that can only be
+  ended. A node that stands as `restored` refuses to finish: its mark may be older than its head.
+- A failure or a deadline after the entry is made answers with the identity as its evidence. The deadline is each step's. An
+  entry whose own making timed out has no mark, so it can only be ended.
+- Forced tests, against a fake catalogue and a fake of the port, each step held and let go by the test: made in that order; cut
+  off, still made; the same name refused, and allowed once the first has ended; the founding failing leaves the identity in
+  the answer; finished with the identity; refused on another node, for another name, for an ended volume; the deadline passing
+  in each of the two steps.
+- How the command reaches athd: over TCP on loopback, never a Unix-domain socket (Tom, 2026-12-07, in Dannan's ACTIVE.md).
+  Dannan's own operator acts need the same route and proof, so Ath registers its acts on
+  Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
+- Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
+
+## Piece 2, worked out (nothing written)
+
+Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
+
+- **2a. The hello.** `Hello::volume` becomes a `volume::VolumeId`. A hello is then one length, `hello_size`, and a reader takes no
+  other. `encode` throws for an identity of all zeros, and `decode_hello` answers none for it: it names no volume.
+  `volume_name_max` goes from `hello.h`; the name's bound stays in `node/making`. `StreamConnection::Access` and `ClientDoor`'s
+  map take the identity. `client_frames`' cases on a name's length become the hello's one length and the zero identity.
+- **2b. The proof.** `Capabilities` takes the identity, and the code is over its 16 bytes where the name was. Forced tests: a
+  capability issued in one volume, copied into another of the same name, gives nothing (the case the change is for); one
+  volume's still stands when the volume is served under another name. The key is the cluster's for the volume and is asked
+  for by identity too.
+- **2c. The founding, told to the client.** Inode numbers, generations and a session's opens are one founding's, and a client
+  that connects again cannot see that the founding changed. So the welcome carries it: `Welcomed{Welcome answer; std::string
+  founding}`, the id as Dannan's `cluster::Founding::id` gives it (lower-case hex, bounded by the reader; empty unless
+  welcomed). A client told another founding than its last drops what it cached, and what it had open answers EIO; it does
+  not try the old numbers again. Written data not yet stored is reported as not kept, by EIO at `fsync` and `close`.
+- **2d. The node's side of it.** On a new founding the node drops its caches of the volume and closes its clients' connections,
+  which connect again and are told. The door learns of it from the root, by a call; it does not watch Dannan itself.
+- **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
+  is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
+  to have ended is `refused`, since asking another node or later changes nothing. One `to_be` or `no_entry` is served.
+- Order: 2a and 2b first, on `VolumeId` alone. 2e with the root's list of volumes. 2c and 2d behind a fake of the founding,
+  the real one when contract 2 is served.
+- Open, on Ath's side: whether a founding again always spoils a client's opens. The heads that are carried on keep their
+  numbers, so it may be enough to look each open file up again by number and generation. EIO is the safe answer; the
+  better one waits for the merge paper's fence to be built.

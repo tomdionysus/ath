@@ -26,17 +26,56 @@ forced test, seen red before its code and green after; the gate is `check` and `
 
 Done on `feature/dagda-0.9` and accepted by LDC (`TODO/COMPLETED.md`): POSIX ACLs (decision 102), the stored atime (103),
 write-back by age (105), a walk begun when the collector is full (106), relatime (107), rmdir of a mount point (no code:
-Linux refuses it itself).
+Linux refuses it itself), `lseek`'s data and holes (108).
 
-Baseline on `feature/dagda-0.9`: 1083 of 1083 on neptune, `check` clean.
+Baseline on `feature/dagda-0.9`: 1096 of 1096 on jupiter, `check` clean.
 
-IN PROGRESS: 3c-2, ordered by LDC (2026-12-25), each piece red first, in this order:
-  a. `lseek` `SEEK_DATA` and `SEEK_HOLE` (D.10, decision 108): designed, the source read, no code yet.
-  b. `copy_file_range` on extents (D.11; the design's lines on shared pieces).
+IN PROGRESS: conforming to the cluster design, draft 4f (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
+order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-conform.md`. Questions go to LDC.
+  Piece 1, volume identity, in the worktree `build/wt-conform`, branch `feature/cluster-conform` off
+  `feature/dagda-0.9` at 1b1dcd1, nothing committed; 1a and 1b compile:
+    1a. `ath/volume/catalogue.h` (the port; `VolumeId` is Dagda's `DomainId`), `ath/volume/choose.{h,cpp}` and
+        `ath/test/volume_choose_test.cpp`: nine tests seen red on a stub, then green (jupiter, 2026-12-26).
+    1b. One maker in place of founders, the space named by the identity, the settings for making gone (the conforming
+        paper, "Piece 1b"): library, tests, `LLMS.yaml` and M.26 written and formatted. Named tests, 2026-12-26: 102 of 103. RED:
+        `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp` (`merged_nodes_test.cpp:1069`): once the
+        maker is up, the volume is never founded, or never reaches every node. To be found: the test's or the code's. The
+        suite and `check` have not run on this branch. `build/conform/{red,green}.out`.
+    1c. The act: a fake of the catalogue, and `ath volume create`.
+        Worked out in the conforming paper, "Piece 1c", drafted in `build/conform/1c/`, not compiled. `ath volume end` is
+        drafted beside it the same day (`end.*`, `node_end_test.cpp`, 5 cases, `stub/end.cpp`; `FakeUnfinished` moved to
+        `volume_fakes.h`): asked for by identity and name together, since the files go with it. Into the tree once
+        the queued job ends; still to write: the CMake lines, the root's `Founder`.
+        Where they go: `create.*` in `ath/node/`, `making_marks.*` in `ath/adapters/`, `volume_fakes.h` in `ath/test/fakes/`,
+        the tests in `ath/test/`; `making.*` and its test replace the branch's. `stub/` holds what to see the tests red on.
+        Draft 4g answers `own_numbers` and the operator's route (the paper's "Answered"). Tom has ruled that a
+        host may register its own acts on that route: create, keep and end are built so (decision 113). Ath's one
+        condition on 4g (a cancelled call is "not known") is with Dannan.
+  Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. 2a and 2b wait on
+  nobody and come straight after 1c. Drafted whole in `build/conform/2/`, not compiled nor formatted: 15 files that replace
+  their namesakes in `ath/client/`, `ath/adapters/`, `ath/fuzz/` and `ath/test/`. To be seen red: `proved()` without the
+  volume, and `decode_hello` taking the zero identity. Still to do with them: any `CMakeLists.txt` line the include of
+  `ath/volume/catalogue.h` needs.
+  Hosts ship once, on contract 2: Dannan's and Dagda's 4f line replaces 0.16.0 and 0.9.0 as releases (Tom, 2026-12-26,
+  relayed by LDC). Where this plan waits for either tag, read: for the 4f line's release. Dagda's and Tom's other answers of
+  that day are in the conforming paper, "Answered".
+  The branch is to be rebased on `lseek`'s commit.
+
+Behind it: the rest of 3c-2, ordered by LDC (2026-12-25), each piece red first, in this order:
+  a. `lseek`: done (`TODO/COMPLETED.md`).
+  b. `copy_file_range` on extents (D.11; the design's lines on shared pieces). Nothing written yet. Shape to work from:
+     one new `meta::Metadata` operation, one commit, which reads the source's extents and lays the same pieces in the
+     destination's range (a hole becomes a hole). A piece lives while any extent names it, so sharing needs no count.
+     To settle in it: both files' buffered bytes committed first; a bound on the extents of one commit, answered as a
+     short copy; and a request sent again, which must not go over later writes, as `write`'s `first_sent` guards.
   c. The read observer, the hint and `idle_for`: the background part on the port there is now, its shares wired at the
      Dannan 0.16.0 repin (decision 104). `idle_for` may only speed work up. Read-ahead is not background work.
-Waiting: Dagda (the heads mend, then the 0.9.0 tag; LDC tells), Dannan (the 0.16.0 tag), Tom through LDC's round
-(audit A and E). No question of Ath's own is open.
+After a, before b: two forced tests in `adapters_client_tls_test.cpp` (LDC's P0 check, 2026-12-25): a peer that does
+X25519MLKEM768 but holds a classical certificate, as the server (refused) and as the client (handed up with none, so the
+door turns it away). For the root: give both ends the Suite's own `tls` algorithms, and refuse at start a store node's or
+client's certificate that is not ML-DSA. Ath makes no outgoing HTTPS call, so Dannan's `ClientTrust` is not needed.
+Waiting: Dagda (the heads mend, then the 0.9.0 tag; LDC tells), Dannan (the 0.16.0 tag), and the calls listed in the
+conforming paper, whose headers are declared. No `athd` is installed before contract 2 (LDC, 2026-12-26).
 
 Next, in order:
   1. Fencing locks (M.16, decision 61), then cluster-wide `O_EXCL` and `RENAME_NOREPLACE` as a mount option (M.15).
@@ -64,11 +103,12 @@ Next, in order:
      its `released` to each `RegisterLocks` and its `collect` to one `lock::Walk` over `adapters::StoredLockNames` on
      the registers' DurableStore; begin the walk at start and after a member is retired. Stop the locks, then the walk,
      then the collector, and the store's completion executor before the store goes.
-     Dannan's conditional forget is ruled into 0.16.0 (2026-12-25), on a branch of its own, not landed:
+     Dannan's conditional forget is on its develop, 8b5d8d77 (2026-12-26), and ships in 0.16.0 on contract 2:
      `agree::Registers::forget_if_absent(Name, deadline, executor, done)` (and `RegisterOp::forget_if_absent`). It
      deletes the name only when it holds no value; otherwise `committed` is false, `declined` true and `values[0]` what
      stands. The collector's use: the clear, then this; a decline means a table is in use again, and stays.
-     Until the 0.16.0 tag, clear a table and do not forget it.
+     Until the 0.16.0 tag, clear a table and do not forget it. The private prefix (01acfe945) does not have it: the
+     collector's change is built on a feature branch once the prefix is moved, and merged after the tag.
      LLMS.yaml says locks are local today: change it when they are not.
      Cluster-wide `O_EXCL` and `RENAME_NOREPLACE` (M.15, decision 76): done, `release` 568 of 568 (`TODO/COMPLETED.md`),
      as `mount::Options::cluster_exclusive`, off by default. Left is the root's: it reads the option from the
@@ -604,6 +644,9 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 57. Ath has no admin module (Tom, through the coordinator, 2026-12-13, following his ruling for Dagda): each host
     shows its own store in its own plugin. If Ath ever serves an admin API, it is built with Dannan's kit to the
     stack's common shape, set out in the cluster coordinator's admin-plugins note of 2026-12-13.
+    Tom's ruling on that shape (2026-12-25, through the coordinator): an admin is a plugin, its standalone page only a
+    thin shell around the same plugin; it does not care what host name it is served under; and it uses the common
+    component library, so that no system's admin looks different.
 57a. Pins moved to Dannan 0.14.2 and Dagda 0.8.5 (2026-12-13): 0.14.2 mends the HTTP server's lost in-flight
     places; 0.8.5 is Dagda's current release (never 0.8.4). The build node's tree is rebuilt whenever a pin changes.
 58. Post-quantum only where both ends are Ath's, from the first release that can carry it (Tom, through the
@@ -1073,3 +1116,22 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      a large sparse file through it would take round trips without bound. The file's buffered bytes are committed
      first, as `punch` does, so that the answer counts them. The price: a search of several steps is not one snapshot.
      `ENXIO` is a new `meta::Error`, added last.
+109. **Ath conforms to the cluster design, draft 4f, before its other work (Tom, 2026-12-26, relayed by LDC).** It
+     overrules decisions 29 and 81 on founders, and 45 where a volume is known by its name: a volume is made by one
+     explicit act under a random identity, and its name is an attribute (R20, R24, R26). Reason: two volumes of one name
+     must never merge by accident, and a volume must be makeable on a node cut off from the rest. The paper is
+     `TODO/2026-12-26-cluster-conform.md`.
+110. **A capability's proof covers the volume's identity and not the founding (Ath, 2026-12-26).** Reason: a volume keeps
+     its identity through a founding again, so its clients need no new capability. Caches and sessions key on both.
+111. **A making of a volume is finished only on the node that began it, by a mark kept with its store (Ath, 2026-12-26).**
+     Reason: another node cannot tell a head never written from one out of its reach, and founding twice gives two nodes
+     the inode prefix 1. A name borne by a volume the node knows is refused at making, so a command run twice makes one.
+112. **A node that holds a volume's entry and no head founds nothing, though Dagda would let it write first (Ath, 2026-12-26).**
+     Dagda's merged spaces have no maker: any node with the entry may write first, and two first writes merge. Ath keeps decision
+     111's rule above that. Reasons: two foundings give prefix 1 twice, which the merge refuses; and an empty root shown for a
+     volume whose files are out of reach would be false. The cost: a node cut off after the entry reached it and before any
+     head did cannot use that volume until it reaches a node with the head. It could make no file there in any case, holding no
+     prefix (M.18). It stands under draft 4g: `own_numbers` refuses a cut-off node a new block. Accepted by
+     LDC the same day; the cost is written in M.26 on `feature/cluster-conform`.
+113. **`ath volume create`, `keep` and `end` are host acts on Dannan's operator route (Tom, 2026-12-26, relayed by LDC).**
+     Reason: one way in for an operator, over loopback and proved by the node's key, and none of Ath's own beside it.
