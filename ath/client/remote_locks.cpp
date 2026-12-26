@@ -275,7 +275,11 @@ void RemoteLocks::gave(const RequestPtr& request, const std::optional<Response>&
   if (fault == Fault::timed_out || fault == Fault::unavailable || fault == Fault::conflict) {
     const auto wait = request->wait;
     request->wait = std::min(wait * 2, longest_wait);
-    return later(wait, [this, request] { run_give(request); });
+    return later(wait, [this, request] {
+      if (!behind(_lines.at(request->key))) return run_give(request);
+      answer(request, told(Fault::none));
+      leave(request);
+    });
   }
   if (fault == Fault::none) {
     held = after(held, request->gives.front());

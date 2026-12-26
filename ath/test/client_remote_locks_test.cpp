@@ -8,7 +8,9 @@
 // A client's locks against real sessions on two store nodes, which run the real locks over one cluster's
 // registers. Every operation of lock::Locks does there what it says (P.1 to P.5, M.16); one holder's
 // requests at one place go in order, one at a time; and what a caller was told is made true: a lock
-// granted late is given back, and one given up late is given up (decisions 91 and 94).
+// granted late is given back, and one given up late is given up (decisions 91 and 94). In another founding
+// of the cluster no holder has a lock of the last: giving one up is made without asking, none is given back
+// there, and a holder locks anew once the client has been given the inode again (decision 109).
 
 #include <gtest/gtest.h>
 
@@ -39,7 +41,17 @@ class ClientRemoteLocksTest : public test::ClientNodes {
     start();
     volume = std::make_unique<RemoteVolume>(*remote, *beginning, proofs);
     client = std::make_unique<RemoteLocks>(*volume, time, tasks.schedule(), on);
+    remote->watch([this](const Response& begun, uint64_t founding) {
+      volume->founded(begun, founding);
+      client->founded();
+    });
     look("f");
+  }
+  // The client finds the cluster founded again.
+  void found(const std::string& founding) {
+    cut();
+    found_again(founding);
+    move();
   }
   // Has the client given an inode's proof, as every inode it names was.
   void look(const std::string& name) {
@@ -144,6 +156,63 @@ TEST_F(ClientRemoteLocksTest, ALockIsTakenTestedAndGivenUp) {  // P.1, P.3
   EXPECT_TRUE(held(1).empty());
   EXPECT_EQ(other_takes({5, 5, Mode::read}), Fault::none);
   EXPECT_EQ(only(try_lock(1, {0, 9, Mode::write})), Fault::conflict);
+}
+
+TEST_F(ClientRemoteLocksTest, NoLockOfTheLastFoundingIsHeldInAnother) {  // decision 109
+  begin();
+  ASSERT_EQ(only(try_lock(1, {0, 9, Mode::write})), Fault::none);
+  ASSERT_EQ(only(try_lock(2, {40, 49, Mode::write})), Fault::none);
+  found("two");
+  EXPECT_EQ(only(unlock(1, 0, 9)), Fault::none);
+  EXPECT_EQ(only(forget(2)), Fault::none);
+  EXPECT_TRUE(connection.sent_of<Unlock>().empty());
+  EXPECT_TRUE(connection.sent_of<ForgetHolder>().empty());
+}
+
+TEST_F(ClientRemoteLocksTest, AHolderLocksAnewInAnotherFoundingOnceTheInodeIsGivenAgain) {  // decision 109
+  made("g", meta::Type::regular);
+  begin(1);
+  ASSERT_EQ(only(try_lock(1, {0, 9, Mode::write})), Fault::none);
+  found("two");
+  EXPECT_EQ(only(try_lock(1, {20, 29, Mode::write})), Fault::refused);
+  EXPECT_EQ(connection.sent_of<TakeLock>().size(), 1u);
+  look("f");
+  EXPECT_EQ(only(try_lock(1, {20, 29, Mode::write})), Fault::none);
+  // The one proof kept is now another's, but for the lock's own hold on it.
+  look("g");
+  EXPECT_EQ(only(unlock(1, 20, 29)), Fault::none);
+  EXPECT_EQ(connection.sent_of<Unlock>().size(), 1u);
+  // The last founding's lock, which nobody gave up, stands in this fake alone.
+  EXPECT_EQ(held(1), (Ranges{{0, 9, Mode::write}}));
+}
+
+TEST_F(ClientRemoteLocksTest, ALockAskedForInTheLastFoundingIsNotGrantedNorGivenBack) {  // decision 109
+  begin();
+  ASSERT_EQ(other_takes({0, 9, Mode::write}), Fault::none);
+  const Told waits = lock_by(1, {0, 9, Mode::write});
+  const Told queued = lock_by(1, {20, 29, Mode::write});
+  found("two");
+  ASSERT_EQ(waits->size(), 1u);
+  EXPECT_NE(only(waits), Fault::none);
+  EXPECT_EQ(only(queued), Fault::refused);
+  EXPECT_EQ(connection.sent_of<TakeLock>().size(), 1u);
+  EXPECT_TRUE(connection.sent_of<ForgetHolder>().empty());
+}
+
+TEST_F(ClientRemoteLocksTest, AnUnlockNotYetMadeIsOverInAnotherFounding) {  // decision 109
+  begin();
+  ASSERT_EQ(only(try_lock(1, {0, 9, Mode::write})), Fault::none);
+  cut();
+  const Told under_way = unlock(1, 0, 4);
+  const Told queued = unlock(1, 5, 9);
+  EXPECT_TRUE(under_way->empty() && queued->empty());
+  found_again("two");
+  move();
+  // One that waits to be tried again finds the founding gone when it wakes.
+  tasks.pass(2s);
+  EXPECT_EQ(only(under_way), Fault::none);
+  EXPECT_EQ(only(queued), Fault::none);
+  EXPECT_TRUE(connection.sent_of<Unlock>().empty());
 }
 
 TEST_F(ClientRemoteLocksTest, ATryOutOfTimeIsAConflict) {  // M.16
