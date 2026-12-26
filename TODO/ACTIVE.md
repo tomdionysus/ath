@@ -48,8 +48,8 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   written on the same branch, not compiled, and proved by the same run. In hand: piece 4b, the write levels
   (decision 117; the paper's end), in worktree `build/wt-served`, branch `feature/bounded-wait`, not pushed and NOT COMPILED. Written:
   M.4, M.31 and D.7, `PieceStore::spread` in all its stores, `Filesystem`'s part, the `Spread` message with `Session` and
-  `RemotePieces`, `ObjectPieceStore::put` at one node, and the forced tests of each. Next, in order: the red
-  forms in `build/conform/4/broken/` and `build/conform/served.zsh`; its own run, after the founding one. `ObjectPieceStore::spread`
+  `RemotePieces`, `ObjectPieceStore::put` at one node, and the forced tests of each. Next: its own run,
+  after the founding one, `zsh build/conform/served.zsh <ip> 2` (red with the forms in `build/conform/4/broken/`). `ObjectPieceStore::spread`
   answers `unavailable` until Dagda's answer, asked through LDC (a wait for an object's spread by its id), so with the default
   level every `fsync` on the real store fails until then: the branch is not merged before it.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
