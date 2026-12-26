@@ -151,6 +151,11 @@ struct Mount::Pending {
   bool takes_lock = false;
   // The wait for a lock under way.
   std::optional<fs::Filesystem::Ticket> ticket;
+  // The inodes it names, as the kernel knows them.
+  std::vector<meta::Ino> names;
+  // The founding its last call was made in, and the only one its next may be made in.
+  uint64_t founding = 0;
+  std::optional<uint64_t> only_in;
   // The next attempt, while waiting; it holds the request only weakly.
   std::function<void()> retry;
 };
@@ -198,6 +203,9 @@ void Mount::attempt(PendingPtr pending, Call call, Decided decided) {
 template <typename T, typename Call, typename Decided>
 void Mount::try_once(PendingPtr pending, Call call, Decided decided) {
   if (pending->answered) return;
+  if (pending->only_in && *pending->only_in != _founding) return pending->fail(EIO);
+  if (std::any_of(pending->names.begin(), pending->names.end(), [this](meta::Ino ino) { return left_behind(ino); })) return pending->fail(ESTALE);
+  pending->founding = _founding;
   call(_options.deadline, _strand, [this, pending, call, decided](Outcome<meta::Reply<T>> out) mutable {
     pending->ticket.reset();
     if (pending->answered) return;
@@ -274,12 +282,31 @@ void Mount::stop() {
 
 // Lookup counts.
 
-void Mount::raise(const meta::Attr& attr, uint64_t count) {
+void Mount::raise(const meta::Attr& attr, uint64_t count, uint64_t founding) {
   Known& known = _known[attr.ino];
   known.count += count;
-  // The kernel's entry names this file from now on (decision 52).
-  known.generation = attr.generation;
+  // The kernel's entry names this file from now on (decision 52), unless it came late from an earlier founding.
+  if (founding >= known.founding) {
+    known.founding = founding;
+    known.generation = attr.generation;
+  }
   settle(attr.ino);
+}
+
+bool Mount::left_behind(meta::Ino ino) const {
+  const auto it = _known.find(ino);
+  return ino != meta::root_ino && it != _known.end() && it->second.founding != _founding;
+}
+
+void Mount::founded() {
+  boost::asio::post(_strand, [this] {
+    ++_founding;
+    std::vector<meta::Ino> held;
+    for (const auto& [ino, known] : _known) {
+      if (known.held) held.push_back(ino);
+    }
+    for (const meta::Ino ino : held) settle(ino);
+  });
 }
 
 meta::InodeRef Mount::known_ref(meta::Ino ino) const {
@@ -300,14 +327,16 @@ void Mount::settle(meta::Ino ino) {
   const auto it = _known.find(ino);
   if (it == _known.end() || it->second.busy) return;
   Known& known = it->second;
-  const bool want = known.count > 0;
+  // A hold of an earlier founding is let go before one of this is taken.
+  const bool want = known.count > 0 && !left_behind(ino) && (!known.held || known.held_in == _founding);
   if (want == known.held) {
-    if (!want) _known.erase(it);
+    if (known.count == 0) _known.erase(it);
     return;
   }
   if (_stopped) return;
   known.busy = true;
-  auto settled = [this, ino, want](Outcome<meta::Reply<Nothing>> out) {
+  if (want) known.held_as = known.generation;
+  auto settled = [this, ino, want, founding = _founding](Outcome<meta::Reply<Nothing>> out) {
     auto& entry = _known[ino];
     entry.busy = false;
     if (!out.ok()) {
@@ -322,7 +351,8 @@ void Mount::settle(meta::Ino ino) {
     // A refused hold is an inode the filesystem no longer has (stale), and a refused let-go one the
     // session did not hold: either way, the session holds nothing.
     entry.held = want && out.value.ok();
-    if (want && !entry.held) {
+    entry.held_in = founding;
+    if (want && !entry.held && founding == _founding) {
       _log.debug("the kernel knows an inode the filesystem no longer has: " + std::to_string(ino));
       return;
     }
@@ -331,7 +361,7 @@ void Mount::settle(meta::Ino ino) {
   if (want) {
     _filesystem.hold(known_ref(ino), _options.deadline, _strand, std::move(settled));
   } else {
-    _filesystem.let_go(known_ref(ino), _options.deadline, _strand, std::move(settled));
+    _filesystem.let_go({ino, known.held_as}, _options.deadline, _strand, std::move(settled));
   }
 }
 
@@ -350,13 +380,14 @@ bool Mount::held(meta::Ino ino) const {
 void Mount::lookup(meta::Ino parent, std::string name, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {parent};
   attempt<meta::Attr>(
       std::move(request),
       [this, parent, name](Deadline deadline, Executor executor, auto done) {
         _filesystem.lookup(known_ref(parent), name, deadline, executor, std::move(done));
       },
       [this](const PendingPtr& pending, meta::Attr attr) {
-        raise(attr, 1);
+        raise(attr, 1, pending->founding);
         pending->answer().entry(attr);
       });
 }
@@ -364,6 +395,7 @@ void Mount::lookup(meta::Ino parent, std::string name, ReplyPtr reply) {
 void Mount::getattr(meta::Ino ino, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   attempt<meta::Attr>(
       std::move(request),
       [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(known_ref(ino), deadline, executor, std::move(done)); },
@@ -373,6 +405,7 @@ void Mount::getattr(meta::Ino ino, ReplyPtr reply) {
 void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, ReplyPtr reply, std::optional<fs::Handle> through) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino};
   auto change = [this, ino, set, caller](PendingPtr pending) {
     attempt<meta::Attr>(
         std::move(pending),
@@ -391,6 +424,7 @@ void Mount::setattr(meta::Ino ino, meta::SetAttr set, meta::Caller caller, Reply
 void Mount::readlink(meta::Ino ino, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   attempt<std::string>(
       std::move(request),
       [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.readlink(known_ref(ino), deadline, executor, std::move(done)); },
@@ -400,13 +434,14 @@ void Mount::readlink(meta::Ino ino, ReplyPtr reply) {
 void Mount::make(meta::Ino parent, std::string name, meta::NewNode node, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {parent};
   attempt<meta::Attr>(
       std::move(request),
       [this, parent, name, node, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.make(known_ref(parent), name, node, caller, deadline, executor, std::move(done));
       },
       [this](const PendingPtr& pending, meta::Attr attr) {
-        raise(attr, 1);
+        raise(attr, 1, pending->founding);
         pending->answer().entry(attr);
       });
 }
@@ -414,13 +449,14 @@ void Mount::make(meta::Ino parent, std::string name, meta::NewNode node, meta::C
 void Mount::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino, parent};
   attempt<meta::Attr>(
       std::move(request),
       [this, ino, parent, name, caller](Deadline deadline, Executor executor, auto done) {
         _filesystem.link(known_ref(ino), known_ref(parent), name, caller, deadline, executor, std::move(done));
       },
       [this](const PendingPtr& pending, meta::Attr attr) {
-        raise(attr, 1);
+        raise(attr, 1, pending->founding);
         pending->answer().entry(attr);
       });
 }
@@ -428,6 +464,7 @@ void Mount::link(meta::Ino ino, meta::Ino parent, std::string name, meta::Caller
 void Mount::unlink(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {parent};
   attempt<Nothing>(
       std::move(request),
       [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
@@ -439,6 +476,7 @@ void Mount::unlink(meta::Ino parent, std::string name, meta::Caller caller, Repl
 void Mount::rmdir(meta::Ino parent, std::string name, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {parent};
   attempt<Nothing>(
       std::move(request),
       [this, parent, name, caller](Deadline deadline, Executor executor, auto done) {
@@ -450,6 +488,7 @@ void Mount::rmdir(meta::Ino parent, std::string name, meta::Caller caller, Reply
 void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std::string new_name, meta::RenameFlag flag, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {parent, new_parent};
   const fs::Decided decided = _options.cluster_exclusive && flag == meta::RenameFlag::noreplace ? fs::Decided::by_cluster : fs::Decided::here;
   attempt<Nothing>(
       std::move(request),
@@ -464,6 +503,7 @@ void Mount::rename(meta::Ino parent, std::string name, meta::Ino new_parent, std
 void Mount::open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino};
   const fs::OpenFlags how = open_flags(flags);
   attempt<fs::Handle>(
       std::move(request),
@@ -476,6 +516,7 @@ void Mount::open(meta::Ino ino, int flags, meta::Caller caller, ReplyPtr reply) 
 void Mount::create(meta::Ino parent, std::string name, uint32_t mode, uint32_t umask, int flags, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {parent};
   const meta::NewNode node{meta::Type::regular, mode & meta::mode_bits, 0, {}, umask};
   const fs::OpenFlags how = open_flags(flags);
   const fs::Decided decided = _options.cluster_exclusive && (flags & O_EXCL) != 0 ? fs::Decided::by_cluster : fs::Decided::here;
@@ -485,13 +526,15 @@ void Mount::create(meta::Ino parent, std::string name, uint32_t mode, uint32_t u
         _filesystem.make(known_ref(parent), name, node, caller, deadline, executor, std::move(done), decided);
       },
       [this, how, caller](const PendingPtr& pending, meta::Attr attr) {
+        pending->names.clear();
+        pending->only_in = pending->founding;
         attempt<fs::Handle>(
             pending,
             [this, ino = meta::InodeRef{attr.ino, attr.generation}, how, caller](Deadline deadline, Executor executor, auto done) {
               _filesystem.open(ino, how, caller, deadline, executor, std::move(done));
             },
             [this, attr](const PendingPtr& opened, fs::Handle handle) {
-              raise(attr, 1);
+              raise(attr, 1, opened->founding);
               opened->answer().create(attr, handle);
             });
       });
@@ -562,6 +605,7 @@ void Mount::fallocate(meta::Ino ino, Allocate mode, uint64_t offset, uint64_t le
   if (offset > data::max_file_size || length > data::max_file_size - offset) return reply->error(EFBIG);
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino};
   auto change = [this, ino, mode, offset, length, caller](PendingPtr allowed) {
     attempt<meta::Attr>(
         std::move(allowed),
@@ -635,6 +679,7 @@ void Mount::drop_lock(fs::Handle handle, lock::Holder holder, uint64_t first, ui
 void Mount::opendir(meta::Ino ino, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   attempt<meta::Attr>(
       std::move(request),
       [this, ino](Deadline deadline, Executor executor, auto done) { _filesystem.getattr(known_ref(ino), deadline, executor, std::move(done)); },
@@ -647,6 +692,7 @@ void Mount::opendir(meta::Ino ino, ReplyPtr reply) {
 void Mount::readdir(meta::Ino ino, uint64_t offset, size_t size, bool plus, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   // An entry takes at least 32 bytes of the kernel's buffer; the reply sends as many as fit.
   const size_t max = std::clamp<size_t>(size / 32, 1, meta::readdir_page_max);
   attempt<meta::DirPage>(
@@ -659,7 +705,7 @@ void Mount::readdir(meta::Ino ino, uint64_t offset, size_t size, bool plus, Repl
         if (!plus) return;
         for (size_t i = 0; i < sent && i < page.entries.size(); ++i) {
           const auto& entry = page.entries[i];
-          if (entry.name != "." && entry.name != "..") raise(entry.attr, 1);
+          if (entry.name != "." && entry.name != "..") raise(entry.attr, 1, pending->founding);
         }
       });
 }
@@ -691,6 +737,7 @@ void Mount::statfs(ReplyPtr reply) {
 void Mount::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::XattrFlag flag, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino};
   attempt<Nothing>(
       std::move(request),
       [this, ino, name, value = std::move(value), flag, caller](Deadline deadline, Executor executor, auto done) {
@@ -702,6 +749,7 @@ void Mount::setxattr(meta::Ino ino, std::string name, data::Bytes value, meta::X
 void Mount::getxattr(meta::Ino ino, std::string name, size_t size, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   attempt<data::Bytes>(
       std::move(request),
       [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {
@@ -713,6 +761,7 @@ void Mount::getxattr(meta::Ino ino, std::string name, size_t size, meta::Caller 
 void Mount::listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), false);
   if (!request) return;
+  request->names = {ino};
   attempt<std::vector<std::string>>(
       std::move(request),
       [this, ino, caller](Deadline deadline, Executor executor, auto done) {
@@ -724,6 +773,7 @@ void Mount::listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr 
 void Mount::removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply) {
   auto request = admit(std::move(reply), true);
   if (!request) return;
+  request->names = {ino};
   attempt<Nothing>(
       std::move(request),
       [this, ino, name, caller](Deadline deadline, Executor executor, auto done) {

@@ -18,6 +18,10 @@
 // - Lookup counts (N.1, N.3, L.3): an entry answered raises the inode's count, except for "." and
 //   ".." in a readdirplus; forget lowers it. The session holds the inode while its count is above 0,
 //   one hold whatever the count, settled by one call at a time per inode.
+// - Another founding of the volume's cluster (decision 109): its inodes are others, whatever their numbers.
+//   One the kernel was told of before, but the root, answers ESTALE until an entry of this founding names
+//   it, on which the kernel looks the name up again. The holds there were are let go, and the entries that
+//   come since take their own. The FUSE session has the kernel cache nothing, so there is no more to drop.
 // - Extended attribute sizes (X.4): a size of 0 is answered with the length, a short buffer with ERANGE.
 // - The bound (C.8): at most Options::in_flight requests are answered at once; past it, EAGAIN at once.
 //   One that gives something up (close, release, an unlock) is never refused: the kernel does not ask
@@ -161,6 +165,9 @@ class Mount {
   void listxattr(meta::Ino ino, size_t size, meta::Caller caller, ReplyPtr reply);
   void removexattr(meta::Ino ino, std::string name, meta::Caller caller, ReplyPtr reply);
 
+  // The filesystem has moved into another founding. Called after Filesystem::founded.
+  void founded();
+
   // Answers every request waiting for the cluster with EIO and refuses every later one (EIO). The
   // session's holds, and the waits for locks, end with the Filesystem's stop, which is its owner's.
   void stop();
@@ -184,6 +191,10 @@ class Mount {
     bool busy = false;
     // The generation of the file the kernel's last entry named (decision 52).
     meta::Generation generation = 0;
+    // The founding of that entry, and of the hold, with the generation held.
+    uint64_t founding = 0;
+    uint64_t held_in = 0;
+    meta::Generation held_as = 0;
   };
 
   // What a request counts against, and whether it is refused past the bound.
@@ -201,7 +212,9 @@ class Mount {
   void interrupted(const PendingPtr& pending);
 
   // On the strand.
-  void raise(const meta::Attr& attr, uint64_t count);
+  void raise(const meta::Attr& attr, uint64_t count, uint64_t founding);
+  // Whether the kernel's last entry of the inode is an earlier founding's.
+  bool left_behind(meta::Ino ino) const;
   // The inode as the kernel knows it: its number and the generation its entry carried, or any.
   meta::InodeRef known_ref(meta::Ino ino) const;
   void settle(meta::Ino ino);
@@ -217,6 +230,8 @@ class Mount {
   std::atomic<size_t> _lock_waits{0};
   std::atomic<bool> _stopped{false};
   // On the strand.
+  // How many foundings were left.
+  uint64_t _founding = 0;
   std::map<meta::Ino, Known> _known;
   std::vector<PendingPtr> _waiting;
   // Inodes whose hold could not be settled; tried again when the cluster is reachable.
