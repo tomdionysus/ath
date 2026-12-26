@@ -4,6 +4,15 @@ The design is `TODO/2026-12-06-design.md`; the record is `TODO/COMPLETED.md`.
 
 ## Resume here
 
+STOOD DOWN (Tom, 2026-12-26, relayed by LDC): nothing runs, no cores held, no wait in the queue. Start nothing until LDC says work
+starts again. All work is committed and on GitHub; three branches are NOT YET COMPILED and none of their tests has run. Then, in order:
+  1. Claim two cores and run, each in the background, mending as each ends and carrying mends up the stack: `founding.zsh`
+     (`feature/client-founding`, 6da55e3), `served.zsh` (`feature/bounded-wait`, 35681e3), `answers.zsh` (`feature/answers`, d0f671f), all
+     `zsh build/conform/<name> <ip> 2`. First copy `build/wt-served/build/remote.sh` to `build/wt-answers/build/`.
+  2. Piece 6 on ports: the lease and write-back of decision 115; then piece 3.
+  Waiting, through LDC: Dagda on a writer's end (decision 119), on a former member's open space, on the spread by id, and on a read
+  with no copy in reach; the 4g line's release of Dannan and Dagda; the forge mended, then one push of each branch.
+
 History rewritten (Tom, 2026-12-14): every commit's author and committer is Tom Cully <mail@tomcully.com>, the
 repository's git identity is set to it, and develop was force-pushed with lease to origin and the forge (now
 4fb3729). Every tree is unchanged, but each commit hash written in TODO/ before then is now stale. The old history is
@@ -37,23 +46,23 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   Piece 2 is worked out in the conforming paper's end, 2a to 2e. 2a, 2b and 2e's door: done on `feature/client-identity` (worktree
   `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). The rest of 2e, the list of
   volumes served and the `Founder`: written (9b5ceff), in the same run as 2c and 2d below.
-  2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, not pushed, NOT YET COMPILED. 2c is
+  2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, pushed, NOT YET COMPILED. 2c is
   written with its tests (to 094c363): the welcome, `RemoteSession`, `RemoteVolume`, `RemoteLocks`, `Filesystem`, `Mount`, and all of them
   wired as a root would in `client_filesystem_test.cpp`. Next, in order: one run on a node, `zsh build/conform/founding.zsh <ip> 2` (red with the
-  forms in `build/conform/3/broken/`, green, the suite once, `check`; a claim is waited for); its count in `TODO/COMPLETED.md`; push;
+  forms in `build/conform/3/broken/`, green, the suite once, `check`; a claim is waited for); its count in `TODO/COMPLETED.md`;
   tell LDC. Of 2d, `OpenSessions::founded` (5ff1222) and `lock::RegisterLocks::founded` are written with their tests and are in the
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
   on the spaces, heads and inode numbers are kept, so nothing is in question there). Piece 4a, a mount's wait bounded (C.7), is
   written on the same branch, not compiled, and proved by the same run. In hand: piece 4b, the write levels
-  (decision 117; the paper's end), in worktree `build/wt-served`, branch `feature/bounded-wait`, not pushed and NOT COMPILED. Written:
+  (decision 117; the paper's end), in worktree `build/wt-served`, branch `feature/bounded-wait`, pushed and NOT COMPILED. Written:
   M.4, M.31 and D.7, `PieceStore::spread` in all its stores, `Filesystem`'s part, the `Spread` message with `Session` and
   `RemotePieces`, `ObjectPieceStore::put` at one node, and the forced tests of each. Next: its own run,
   after the founding one, `zsh build/conform/served.zsh <ip> 2` (red with the forms in `build/conform/4/broken/`). `ObjectPieceStore::spread`
   answers `unavailable` until Dagda's answer, asked through LDC (a wait for an object's spread by its id), so with the default
   level every `fsync` on the real store fails until then: the branch is not merged before it.
   After it: piece 5, the answers (decision 118; the paper's end). Points 1 and 2 are written with their tests on `feature/answers`
-  (`build/wt-answers`, d0f671f, off `feature/bounded-wait`), not compiled, not pushed; its run is `build/conform/answers.zsh <ip> <jobs>`,
+  (`build/wt-answers`, d0f671f, off `feature/bounded-wait`), pushed, not compiled; its run is `build/conform/answers.zsh <ip> <jobs>`,
   after `served.zsh`. The adapters' part waits for the Dannan repin. Asked through LDC: whether Dagda's read waits for a copy to come
   within reach. Piece 6: the fence nobody can cover is worked out (decision 119; the
   paper's end), and waits for Dagda to tell a writer's end. Next on ports: the lease and write-back of decision 115, then piece 3.
