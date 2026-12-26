@@ -274,8 +274,10 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     - Its holds and kept copies go as the sessions end (`end_session`) and as the mount lets go.
     - A fault to design for: a change already posted to the work executor could commit on the new founding's head with the last one's
       inode numbers. Counting foundings when the call comes in is not enough, since the head may change between that check and the
-      commit; the mutation must be able to tell which founding the state it is given is of. To settle: whether Dagda's v10 space says
-      so, or ends the last founding's space so that a commit through it fails. If neither, it is a question for Dagda, through LDC.
+      commit; the mutation must be able to tell which founding the state it is given is of. `context_v10.h`
+      (2bd42dd22) does not say what becomes of a space already open at a founding again. Asked of Dagda through LDC, 2026-12-26:
+      does a commit or read through it fail by name from then on, the host opening it anew in the new founding? That is what Ath
+      would build on. Until answered, the engine's part of 2d waits; the sessions' part does not.
     - Leaning: told, not made anew, because `Filesystem` and `Mount` of a store node's own mount hold references to it.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
