@@ -207,7 +207,7 @@ here with its founding and answers once the head is durable on this node. The ro
   Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
 - Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
 
-## Piece 2, worked out (2a, 2b and 2e's door done; 2c written, not yet run; 2d not begun)
+## Piece 2, worked out (2a, 2b and 2e's door done; 2c written, and 2d but for the engine's part; neither yet run)
 
 Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
 
@@ -287,6 +287,10 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
       `record` under way fails, what was seen of other leases is forgotten, and the old lease is ended. The same on a node going on:
       `Filesystem::founded` has failed its handles there already. A client's session is told before its locks are stopped, so that
       stopping them writes nothing.
+      Written with its tests, not compiled. Changed in the writing: the holders are forgotten outright rather than marked lost, since a
+      later call by the same holder is of the new founding; so `stands()` answers well for an old one, and `Filesystem` is told first.
+      What was asked to be given up is answered as done. Not closed here: a change already with the agreement when the founding
+      changes may still land on a node going on, whose fence it then raises by its own head's clock, which that node's head covers.
     - Found on the way, not designed: a fence carried into the new founding may name a clock only the members given up had. Nobody's
       head covers it, so every lock on that file waits and fails for ever, against rule 1. It belongs with the lock mend (piece 6).
     - Leaning: told, not made anew, because `Filesystem` and `Mount` of a store node's own mount hold references to it.
