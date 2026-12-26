@@ -321,7 +321,7 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
   numbers, so it may be enough to look each open file up again by number and generation. EIO is the safe answer; the
   better one waits for the merge paper's fence to be built.
 
-## Piece 4b, worked out, nothing written: write levels
+## Piece 4b, in part written, not compiled: write levels
 
 The fault, found by reading (2026-12-26). A flush puts each piece at Dagda's `replicated` level before it commits the change
 (`fs/filesystem.cpp`, `step_round`; `adapters/object_piece_store.cpp`, `written`). On a node cut off the put falls short, the
@@ -337,19 +337,24 @@ So the write and the wait are two steps:
    has not yet known to be spread. Short at its deadline it answers EIO; bytes and change stay. Close, release, write-back by
    age, a flush for room and `stop` do not wait for it (D.7, M.4).
 
-- The port: `data::PieceStore::put` answers at one node. New: `spread(objects, work, deadline, executor, done)`: success when each
-  object is held by a majority of its copies; `timed_out` or `unavailable` when short, the pieces kept; `not_found` for one the store
-  knows nothing of.
+- The port: `data::PieceStore::put` answers at one node. New: `spread(pieces, work, deadline, executor, done)`, at most 1024 pieces
+  of one file, each with its place, size and object: success when each is held by a majority of its copies; `timed_out` or
+  `unavailable` when short, the pieces kept; `not_found` for one the store knows nothing of; `conflict`, from a store node that serves a
+  client, when the file no longer has one where it is said to be.
 - The mount's level, `fs::Limits::level`: `spread` (default) or `one_node`, where `fsync` ends with the commit and loses data with
   the node. The level is the caller's own promise to itself, so a store node has nothing to enforce.
-- `Inode::owed`, the objects committed and not known to be spread. A spread that succeeds takes its objects out; one that fails
+- `Filesystem::_owed`, by inode and generation and apart from `Inode`, so that it outlives the last close: the objects committed and not known to be spread. A spread that succeeds takes its objects out; one that fails
   leaves them, so every later `fsync` asks again and never says "saved" of a piece still short. This is stricter than Linux, which
-  tells an error once. Bounded by a limit; past it, or on `not_found`, the file's own extents are asked for page by page instead,
-  since an object written over since may rightly be gone.
+  tells an error once. Bounded by `Limits::owed` (16384 pieces and files); past it, or on `not_found` or `conflict`, the file's
+  own extents are asked for page by page instead, since an object written over since may rightly be gone. How far that walk came is
+  kept, so a big file gets further with each `fsync`. A file with no entry is walked from 0, so forgetting is always safe and an
+  `fsync` after a remount is honest; a file opened empty begins with nothing to walk. An object the walk itself finds and the store
+  does not know is `unavailable`. A write that replaced all that stood in its range takes out the owed pieces it covers; an
+  append, and a write asked again, take out none.
 - Under a write lock `fsync` waits for the spread first, then records how far the head goes (M.16): both or EIO.
-- The client protocol: `Put` answers at one node; a new request `Spread{file, objects}`, bounded, which a store node answers only
+- The client protocol: `Put` answers at one node; a new request `Spread{file, pieces}`, bounded, which a store node answers only
   for pieces the file has (as `Get`).
-- `founded()` drops `owed` with the inode.
+- `founded()` drops all of it, and a wait under way then ends as every other call of the old founding does.
 - `docs/operations.md`: M.4, M.31 and D.7's reading; M.1's promise then holds for data as well as names.
 - Forced tests, red first: cut off, a write-back commits; cut off, `fsync` gives EIO and the bytes are read back; a second `fsync` still
   gives EIO; once the copies are there it succeeds; close does not wait; `one_node` succeeds cut off; past the bound the extents are asked.

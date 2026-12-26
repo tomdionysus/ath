@@ -45,9 +45,12 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
   on the spaces, heads and inode numbers are kept, so nothing is in question there). Piece 4a, a mount's wait bounded (C.7), is
-  written on the same branch, not compiled, and proved by the same run. Next: piece 4b, the write levels,
-  worked out in the paper's end (decision 117), nothing written: to be written in worktree `build/wt-served`, branch
-  `feature/bounded-wait`. Its adapter waits for Dagda's answer, through LDC: a wait for an object's spread by its id.
+  written on the same branch, not compiled, and proved by the same run. In hand: piece 4b, the write levels
+  (decision 117; the paper's end), in worktree `build/wt-served`, branch `feature/bounded-wait`, not committed and NOT COMPILED. Written:
+  M.4 and D.7, `PieceStore::spread`, `Filesystem`'s part, the fake's cut-off mode. Next, in order: the forced tests in
+  `fs_filesystem_test.cpp`; `RemotePieces`, `Session` and the `Spread` message; `ObjectPieceStore::put` at one node; M.31's reading;
+  the red forms; its own run. The tree does not build until the other two stores have `spread`. The real adapter's `spread`
+  waits for Dagda's answer, through LDC: a wait for an object's spread by its id.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
