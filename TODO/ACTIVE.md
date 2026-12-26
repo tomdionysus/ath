@@ -37,10 +37,12 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
   `build/wt-hello`, branch `feature/client-identity`, rebased on piece 1, not pushed: 2a and 2b (one commit), and 2e's door
-  (`ClientDoor` asks a function for each volume; the root's list behind it is to be written). QUEUED: `build/conform/queue-hello.zsh`
-  waits for two cores (claim `conform`), runs `hello.zsh` (reds first, from `build/conform/2/broken/`, then green, the suite once,
+  (`ClientDoor` asks a function for each volume; the root's list behind it is to be written). RUNNING on saturn: `build/conform/queue-hello.zsh`
+  (claim `conform`, two cores) runs `hello.zsh` (reds first, from `build/conform/2/broken/`, then green, the suite once,
   `check`) and releases them. Results: `build/conform/hello-{red,green,suite,check}.out`. Until it ends nothing in that worktree
-  is edited. Then: record, push, tell LDC the counts; then the root's list of volumes, 2c and 2d.
+  is edited. Then: record, push, tell LDC the counts; then the root's list of volumes.
+  2c and 2d are being written in `build/wt-founding`, branch `feature/client-founding`, off that branch, behind a fake of the
+  founding; it is rebased if the hello's branch changes.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
   Dannan, to be corrected if wrong. HOLD from Dannan: no change over several keys or several sets; Ath uses none.

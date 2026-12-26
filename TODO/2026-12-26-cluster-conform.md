@@ -1,6 +1,6 @@
-# Conforming to the cluster design (draft 4f)
+# Conforming to the cluster design (draft 4g)
 
-The source is Dannan's `cluster-design-draft4f-2026-12-26.md` (sha256 1fd014fa...), in Dannan's `build/` directory, with
+The source is Dannan's `cluster-design-draft4g-2026-12-26.md` (sha256 f3dba9e4...), in Dannan's `build/` directory, with
 the record of Tom's rulings, rounds 1 to 31, in Dannan's `TODO/2026-12-25-cluster-model.md`, which wins over it. This paper
 says what each part means for Ath. It is a plan: nothing here is built unless it says so.
 
