@@ -2,6 +2,17 @@
 
 The record, newest first, with the gate counts.
 
+## A client names its volume by identity (decision 109, 2026-12-26)
+
+On `feature/client-identity`, the conforming paper's 2a, 2b and 2e's door. The hello, the capability and its proof carry the
+volume's identity, not its name; the door asks a function which volume to serve as each client comes, so one made or ended on
+a running node is served or refused at once, and it keeps none once its client is handed on. The root's list is still to come.
+
+Red on the forms before the change: 4 failed, `OneOfAnotherIdVolumeOrKeyGivesNothing`, `AHelloAndItsAnswerAreReadBackAndNothingElseIs`,
+`AVolumeIsServedFromItsMakingToItsEndAndOneThatEndedIsRefused`, `TheDoorKeepsNoVolumeOnceItsClientIsHandedOn`. Then on saturn
+with Dannan 0.15.0 and Dagda 31dd64440: 246 of 246 named, 1127 of 1127 once, `check` clean. `release` cannot run on this branch
+before Dagda's release.
+
 ## A volume is its identity, made and ended by explicit acts (decisions 109, 111 to 114, 2026-12-26)
 
 On `feature/cluster-conform`, the conforming paper's piece 1. A volume's space is named by a random identity and made by one

@@ -244,7 +244,10 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     generation, while the kernel and old handles still hold it. So: a pin carries its count, and an unpin of an earlier one does
     nothing; and the holds there were are a debt by inode: that many Releases are answered as made and not sent. Which release
     pays does not matter: a hold can only last longer for it, never shorter. A Hold or Release under way at the change pays its own.
-  - `RemoteLocks` forgets what its holders had. `fs::Filesystem` fails every handle until it is released, drops what is buffered
+  - A Begin answered without a root and its proof is no Begin: the session tries the next store node. A Release in doubt at the
+    change is over as made, so that it pays its own debt.
+  - `RemoteLocks` forgets what its holders had; a line of an earlier founding is pinned again before its next request, and an
+    unlock still queued in it is answered as made. `fs::Filesystem` fails every handle until it is released, drops what is buffered
     and tells each descriptor. The mount drops what the kernel caches.
 - **2d. The node's side of it.** On a new founding the node drops its caches of the volume and closes its clients' connections,
   which connect again and are told. The door learns of it from the root, by a call; it does not watch Dannan itself.

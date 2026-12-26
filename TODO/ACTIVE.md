@@ -35,17 +35,13 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   Piece 1, volume identity and the acts `create` and `end`: done on `feature/cluster-conform` (worktree `build/wt-conform`), pushed;
   1125 of 1125 (`TODO/COMPLETED.md`). Left of it: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
   piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
-  Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
-  `build/wt-hello`, branch `feature/client-identity`, rebased on piece 1, not pushed: 2a and 2b (one commit), and 2e's door
-  (`ClientDoor` asks a function for each volume; the root's list behind it is to be written). RUNNING on saturn: `build/conform/queue-hello.zsh`
-  (claim `conform`, two cores) runs `hello.zsh` (reds first, from `build/conform/2/broken/`, then green, the suite once,
-  `check`) and releases them. Results: `build/conform/hello-{red,green,suite,check}.out`. Until it ends nothing in that worktree
-  is edited. Then: record, push, tell LDC the counts; then the root's list of volumes.
-  2c and 2d go in `build/wt-founding`, branch `feature/client-founding`, off that branch, behind a fake of the founding; it is
-  rebased if the hello's branch changes. The design is settled (the conforming paper, under 2c). Written, not compiled, not pushed:
-  the welcome that carries the founding, with its tests (9fd96cd), and `RemoteSession` (cf97e09), whose tests are to be written.
-  `RemoteVolume` still asks in the old form, so the branch does not build yet. Next, in order: the session's tests, `RemoteVolume`,
-  `RemoteLocks`, `Filesystem`, the mount; then the broken forms for the reds, and one run on a node.
+  Piece 2 is worked out in the conforming paper's end, 2a to 2e. 2a, 2b and 2e's door: done on `feature/client-identity` (worktree
+  `build/wt-hello`), pushed; 1127 of 1127 (`TODO/COMPLETED.md`). Left of 2e: the root's list of volumes behind the door's function.
+  2c and 2d: worktree `build/wt-founding`, branch `feature/client-founding`, off that branch, not pushed, NOT YET COMPILED. Written
+  with their tests: the welcome, `RemoteSession`, `RemoteVolume`. Written without: `RemoteLocks::founded` (e536786). Next, in order:
+  the locks' tests; `Filesystem` (every open handle fails until released, buffers dropped, descriptors told); the mount (drops what
+  the kernel caches); 2d; then the broken forms for the reds in `build/conform/3/broken/`, a script like `build/conform/hello.zsh`,
+  and one run on a node.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
   Dannan, to be corrected if wrong. HOLD from Dannan: no change over several keys or several sets; Ath uses none.
