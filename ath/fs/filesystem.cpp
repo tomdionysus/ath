@@ -73,6 +73,10 @@ bool refused_for_good(const Outcome<Reply<T>>& out) {
 
 Outcome<Reply<Nothing>> lock_lost() { return failed<Nothing>(Fault::failed, "a lock taken through the file was lost"); }
 
+// For a handle that fails until it is released.
+Outcome<Reply<Nothing>> handle_lost() { return failed<Nothing>(Fault::failed, "a lock taken through the file, or the founding it was opened in, has gone"); }
+Outcome<Reply<Nothing>> founded_again() { return failed<Nothing>(Fault::failed, "the cluster was founded again"); }
+
 bool writes(const lock::Ranges& ranges) {
   return std::any_of(ranges.begin(), ranges.end(), [](const lock::Range& range) { return range.mode == lock::Mode::write; });
 }
@@ -104,6 +108,8 @@ struct Filesystem::Round {
   // Write locks that went while the round ran: it commits nothing more, and what it holds of these is
   // dropped at its end.
   lock::Ranges gone;
+  // The cluster was founded again while it ran: its file is no longer kept, and its waiters were told.
+  bool left_behind = false;
 };
 
 struct Filesystem::Take {
@@ -466,7 +472,8 @@ void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, 
     if (!rest) return answer(executor, std::move(done), expired<Handle>());
     _metadata.getattr(
         ino, *rest, _strand,
-        [this, ino, flags, caller = std::move(caller), due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
+        [this, ino, flags, founding = _founding, caller = std::move(caller), due, executor = std::move(executor),
+         done = std::move(done)](Outcome<Reply<meta::Attr>> attr) mutable {
           if (!attr.ok() || !attr.value.ok()) return answer(executor, std::move(done), carry<Handle>(attr));
           if (attr.value.value.type == meta::Type::directory) return answer(executor, std::move(done), refused<Handle>(Error::is_directory));
           if (attr.value.value.type != meta::Type::regular) return answer(executor, std::move(done), refused<Handle>(Error::invalid));
@@ -474,15 +481,16 @@ void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, 
           const auto to_hold = left(due);
           if (!to_hold) return answer(executor, std::move(done), expired<Handle>());
           _metadata.hold(ino, _session, *to_hold, _strand,
-                         [this, ino, generation, size = attr.value.value.size, flags, caller = std::move(caller), due, executor = std::move(executor),
+                         [this, ino, generation, size = attr.value.value.size, flags, founding, caller = std::move(caller), due, executor = std::move(executor),
                           done = std::move(done)](Outcome<Reply<Nothing>> held) mutable {
                            if (!held.ok() || !held.value.ok()) return answer(executor, std::move(done), carry<Handle>(held));
-                           if (_stopped || _open.size() >= _limits.handles) {
+                           if (_stopped || founding != _founding || _open.size() >= _limits.handles) {
                              _metadata.release(ino, _session, std::chrono::seconds(5), _strand, [](Outcome<Reply<Nothing>>) {});
+                             if (!_stopped && founding != _founding) return answer(executor, std::move(done), carry<Handle>(founded_again()));
                              return answer(executor, std::move(done), _stopped ? stopped<Handle>() : refused<Handle>(Error::too_many_files));
                            }
                            const Handle handle = _next_handle++;
-                           _open.emplace(handle, Open{ino.ino, generation, flags, caller, {}});
+                           _open.emplace(handle, Open{ino.ino, generation, _founding, flags, caller, {}});
                            Inode& inode = _inodes[ino.ino];
                            if (inode.handles == 0 && !inode.busy && inode.buffered() == 0) inode.generation = generation;
                            inode.size_seen = size;
@@ -520,7 +528,7 @@ void Filesystem::read(Handle handle, uint64_t offset, uint64_t length, Deadline 
     length = std::min(length, data::max_file_size - std::min(offset, data::max_file_size));
     stand(handle, due, [this, ref, offset, length, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return answer(executor, std::move(done), carry<data::Bytes>(stands));
-      read_parts(ref, offset, length, {}, due, std::move(executor), std::move(done));
+      read_parts(ref, _founding, offset, length, {}, due, std::move(executor), std::move(done));
     });
   });
 }
@@ -535,49 +543,52 @@ void Filesystem::seek(Handle handle, uint64_t offset, meta::Seek what, Deadline 
     stand(handle, due, [this, ref, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return answer(executor, std::move(done), carry<uint64_t>(stands));
       flush_inode(ref.ino, due,
-                  [this, ref, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+                  [this, ref, founding = _founding, offset, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
                     if (!went_well(flushed)) return answer(executor, std::move(done), carry<uint64_t>(flushed));
-                    seek_on(ref, offset, offset, what, due, std::move(executor), std::move(done));
+                    seek_on(ref, founding, offset, offset, what, due, std::move(executor), std::move(done));
                   });
     });
   });
 }
 
-void Filesystem::seek_on(meta::InodeRef ref, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done) {
+void Filesystem::seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<uint64_t>());
+  if (founding != _founding) return answer(executor, std::move(done), carry<uint64_t>(founded_again()));
   const auto rest = left(due);
   if (!rest) return answer(executor, std::move(done), expired<uint64_t>());
   _metadata.seek(ref, at, what, *rest, _strand,
-                 [this, ref, from, at, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Sought>> step) mutable {
+                 [this, ref, founding, from, at, what, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<meta::Sought>> step) mutable {
                    // The file was cut below what was looked through, so its end, a hole, may lie there.
                    if (step.ok() && step.value.error == Error::no_address && at != from && what == meta::Seek::hole) {
-                     return seek_on(ref, from, from, what, due, std::move(executor), std::move(done));
+                     return seek_on(ref, founding, from, from, what, due, std::move(executor), std::move(done));
                    }
                    if (!step.ok() || !step.value.ok()) return answer(executor, std::move(done), carry<uint64_t>(step));
                    const meta::Sought& reached = step.value.value;
                    if (reached.found) return answer(executor, std::move(done), Outcome<Reply<uint64_t>>::success(Reply<uint64_t>::success(reached.offset)));
                    // An engine's step always moves on; one that did not would be asked for ever.
                    if (reached.offset <= at) return answer(executor, std::move(done), refused<uint64_t>(Error::io));
-                   seek_on(ref, from, reached.offset, what, due, std::move(executor), std::move(done));
+                   seek_on(ref, founding, from, reached.offset, what, due, std::move(executor), std::move(done));
                  });
 }
 
-void Filesystem::read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done) {
+void Filesystem::read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor,
+                            Answer<data::Bytes> done) {
   if (_stopped) return answer(executor, std::move(done), stopped<data::Bytes>());
+  if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
   // A part's plan is one extents answer, one snapshot (POSIX read atomicity, M.23).
   const uint64_t part = std::min({length, _limits.io_max, meta::extents_range_max});
   settle(ref.ino, due,
-         [this, ref, offset, length, part, got = std::move(got), due, executor = std::move(executor),
+         [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
           done = std::move(done)](Outcome<Reply<Nothing>> settled) mutable {
-           if (settled.ok() && settled.value.ok()) return read_part(ref, offset, length, part, std::move(got), due, std::move(executor), std::move(done));
+           if (settled.ok() && settled.value.ok()) return read_part(ref, founding, offset, length, part, std::move(got), due, std::move(executor), std::move(done));
            // After others read, what was read, as below.
            if (got.empty()) return answer(executor, std::move(done), carry<data::Bytes>(settled));
            answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
          });
 }
 
-void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor,
-                           Answer<data::Bytes> done) {
+void Filesystem::read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due,
+                           Executor executor, Answer<data::Bytes> done) {
   // What this session has written is taken now: the part sees every write answered before it.
   WriteBuffer flushing;
   WriteBuffer dirty;
@@ -593,11 +604,12 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length,
   const auto rest = left(due);
   if (!rest) return answer(executor, std::move(done), expired<data::Bytes>());
   _metadata.extents(ref, offset, part, *rest, _strand,
-                    [this, ref, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, appended,
+                    [this, ref, founding, offset, length, part, got = std::move(got), flushing = std::move(flushing), dirty = std::move(dirty), buffered_end, appended,
                      due, sent = append_sent(ref.ino), executor = std::move(executor), done = std::move(done)](Outcome<Reply<data::ExtentRange>> map) mutable {
                       if (!map.ok() || !map.value.ok()) return answer(executor, std::move(done), carry<data::Bytes>(map));
+                      if (founding != _founding) return answer(executor, std::move(done), carry<data::Bytes>(founded_again()));
                       // An append sent since may be in the plan or not: plan again.
-                      if (append_sent(ref.ino) != sent) return read_parts(ref, offset, length, std::move(got), due, std::move(executor), std::move(done));
+                      if (append_sent(ref.ino) != sent) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
                       // The appends stand at the end, after the ranges buffered. Those made since the part was
                       // asked for are left out: they may follow a range it does not have.
                       if (const auto now = _inodes.find(ref.ino); now != _inodes.end()) {
@@ -617,11 +629,11 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length,
                       // The part answers on the strand; the caller is answered on its own executor.
                       read_planned(
                           ref, map.value.value, offset, part, std::move(flushing), std::move(dirty), buffered_end, due, _strand,
-                          [this, ref, offset, length, part, got = std::move(got), due, executor = std::move(executor),
+                          [this, ref, founding, offset, length, part, got = std::move(got), due, executor = std::move(executor),
                            done = std::move(done)](Outcome<Reply<data::Bytes>> read) mutable {
                             // The extents planned from were replaced since: plan the part again.
                             if (read.fault == Fault::conflict) {
-                              if (left(due)) return read_parts(ref, offset, length, std::move(got), due, std::move(executor), std::move(done));
+                              if (left(due)) return read_parts(ref, founding, offset, length, std::move(got), due, std::move(executor), std::move(done));
                               read = expired<data::Bytes>();
                             }
                             // A part that fails after others read answers what was read, as read(2) does.
@@ -636,7 +648,7 @@ void Filesystem::read_part(meta::InodeRef ref, uint64_t offset, uint64_t length,
                             // A short part is the end of the file.
                             if (!whole || part == length)
                               return answer(executor, std::move(done), Outcome<Reply<data::Bytes>>::success(Reply<data::Bytes>::success(std::move(got))));
-                            read_parts(ref, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
+                            read_parts(ref, founding, offset + part, length - part, std::move(got), due, std::move(executor), std::move(done));
                           });
                     });
 }
@@ -730,7 +742,7 @@ void Filesystem::write_when_room(Handle handle, std::optional<uint64_t> offset, 
   const auto open = _open.find(handle);
   if (open == _open.end()) return answer(executor, std::move(done), refused<uint64_t>(Error::bad_handle));
   // Lost while the write waited for room.
-  if (open->second.lost) return answer(executor, std::move(done), carry<uint64_t>(lock_lost()));
+  if (open->second.lost) return answer(executor, std::move(done), carry<uint64_t>(handle_lost()));
   if (offset && (*offset > data::max_file_size || bytes.size() > data::max_file_size - *offset))
     return answer(executor, std::move(done), refused<uint64_t>(Error::file_too_big));
   // A write at an offset may lie over bytes appended before it, whose place is known once committed.
@@ -801,8 +813,10 @@ void Filesystem::close(Handle handle, lock::Holder holder, Deadline deadline, Ex
   boost::asio::post(_strand, [this, handle, holder, due, executor = std::move(executor), done = std::move(done)]() mutable {
     const auto open = _open.find(handle);
     if (open == _open.end()) return answer(executor, std::move(done), refused<Nothing>(Error::bad_handle));
+    // Nothing is left of what it wrote, nor of its locks.
+    if (open->second.founding != _founding) return answer(executor, std::move(done), handle_lost());
     const meta::InodeRef ref = open->second.ref();
-    const LockKey key{ref.generation, holder};
+    const LockKey key{_founding, ref.generation, holder};
     auto finish = [this, handle, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> out) mutable {
       answer(executor, std::move(done), told(handle, std::move(out)));
     };
@@ -815,7 +829,7 @@ void Filesystem::close(Handle handle, lock::Holder holder, Deadline deadline, Ex
         const auto held = inode->second.locks.find(key);
         if (held == inode->second.locks.end()) return finish(std::move(flushed));
         if (!went_well(flushed)) drop_under(ref.ino, lock::Ranges(held->second));
-        _locks.forget(ref, key.second, left(due).value_or(Deadline{1}), _strand,
+        _locks.forget(ref, key.holder, left(due).value_or(Deadline{1}), _strand,
                       [this, ref, key, flushed = std::move(flushed), finish = std::move(finish)](Outcome<> gone) mutable {
                         // Past its deadline it is still given up, as soon as it can be.
                         clear_holder(ref.ino, key);
@@ -835,11 +849,14 @@ void Filesystem::release(Handle handle, Deadline deadline, Executor executor, An
     const meta::InodeRef ref = open->second.ref();
     const meta::Ino ino = ref.ino;
     const std::set<lock::Holder> holders = std::move(open->second.holders);
+    const uint64_t founding = open->second.founding;
     _open.erase(open);
+    // Of an earlier founding only its hold is left, which the engine counts.
+    if (founding != _founding) return _metadata.release(ino, _session, left(due).value_or(Deadline{1}), std::move(executor), std::move(done));
     --_inodes[ino].handles;
-    flush_inode(ino, due, [this, ino, ref, holders, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
+    flush_inode(ino, due, [this, ino, ref, founding, holders, due, executor = std::move(executor), done = std::move(done)](Outcome<Reply<Nothing>> flushed) mutable {
       for (const lock::Holder& holder : holders) {
-        const LockKey key{ref.generation, holder};
+        const LockKey key{founding, ref.generation, holder};
         const auto inode = _inodes.find(ino);
         if (inode == _inodes.end()) break;
         const auto held = inode->second.locks.find(key);
@@ -941,16 +958,18 @@ void Filesystem::take_lock(const TakePtr& take) {
   const bool allowed = take->ask.range.mode == lock::Mode::write ? open->second.flags.write : open->second.flags.read;
   if (record && !allowed) return end_take(take, refused<Nothing>(Error::bad_handle));
   const meta::InodeRef ref = open->second.ref();
-  const LockKey key{ref.generation, take->ask.holder};
+  const LockKey key{_founding, ref.generation, take->ask.holder};
   stand(take->handle, take->due, [this, take, ref, key](Outcome<Reply<Nothing>> stands) {
     if (!went_well(stands)) return end_take(take, std::move(stands));
     // A loss through another handle is that handle's: this one takes its lock afresh.
     check_locks(ref.ino, {key}, take->due, [this, take, ref, key](Outcome<Reply<Nothing>> known) {
       if (!went_well(known)) return end_take(take, std::move(known));
       const lock::Range& range = take->ask.range;
-      const Inode& inode = _inodes[ref.ino];
-      const auto held = inode.locks.find(key);
-      if (held == inode.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, range.first, range.last, range.mode))) return ask_lock(take);
+      const auto inode = _inodes.find(ref.ino);
+      // Released, or left behind by a founding, meanwhile.
+      if (inode == _inodes.end()) return ask_lock(take);
+      const auto held = inode->second.locks.find(key);
+      if (held == inode->second.locks.end() || !lock::gives_up_write(held->second, lock::lay(held->second, range.first, range.last, range.mode))) return ask_lock(take);
       flush_inode(ref.ino, take->due, [this, take](Outcome<Reply<Nothing>> flushed) {
         if (!went_well(flushed)) return end_take(take, std::move(flushed));
         ask_lock(take);
@@ -962,11 +981,15 @@ void Filesystem::take_lock(const TakePtr& take) {
 void Filesystem::ask_lock(const TakePtr& take) {
   const auto open = _open.find(take->handle);
   if (open == _open.end()) return end_take(take, refused<Nothing>(Error::bad_handle));
-  if (open->second.lost) return end_take(take, lock_lost());
+  if (open->second.lost) return end_take(take, handle_lost());
   if (take->interrupted) return end_take(take, failed<Nothing>(Fault::cancelled, "interrupted"));
   const meta::InodeRef ref = open->second.ref();
   const lock::Want want{ref, take->ask.holder, take->ask.pid, take->ask.range};
-  auto granted = [this, take, ref](Outcome<> out) {
+  auto granted = [this, take, ref, founding = _founding](Outcome<> out) {
+    if (founding != _founding) {
+      if (out.ok()) _locks.forget(ref, take->ask.holder, aside, _strand, [](Outcome<>) {});
+      return end_take(take, handle_lost());
+    }
     if (!out.ok()) return end_take(take, failed<Nothing>(out.fault, out.message));
     const lock::Holder& holder = take->ask.holder;
     const auto still = _open.find(take->handle);
@@ -975,7 +998,7 @@ void Filesystem::ask_lock(const TakePtr& take) {
       _locks.forget(ref, holder, aside, _strand, [](Outcome<>) {});
       return end_take(take, refused<Nothing>(Error::bad_handle));
     }
-    lock::Ranges& held = _inodes[ref.ino].locks[{ref.generation, holder}];
+    lock::Ranges& held = _inodes[ref.ino].locks[{_founding, ref.generation, holder}];
     held = lock::lay(held, take->ask.range.first, take->ask.range.last, take->ask.range.mode);
     still->second.holders.insert(holder);
     end_take(take, succeeded());
@@ -999,14 +1022,14 @@ void Filesystem::drop_lock(Handle handle, lock::Holder holder, uint64_t first, u
     stand(handle, due, [this, handle, holder, first, last, due, finish = std::move(finish)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return finish(std::move(stands));
       const meta::InodeRef ref = _open.at(handle).ref();
-      const LockKey key{ref.generation, holder};
+      const LockKey key{_founding, ref.generation, holder};
       auto give = [this, handle, ref, key, first, last, due, finish = std::move(finish)](Outcome<Reply<Nothing>> flushed) mutable {
         if (!went_well(flushed)) return finish(std::move(flushed));
         const auto open = _open.find(handle);
-        if (open != _open.end() && open->second.lost) return finish(lock_lost());
+        if (open != _open.end() && open->second.lost) return finish(handle_lost());
         const auto rest = left(due);
         if (!rest) return finish(expired<Nothing>());
-        _locks.unlock(ref, key.second, first, last, *rest, _strand, [this, ref, key, first, last, finish = std::move(finish)](Outcome<> out) mutable {
+        _locks.unlock(ref, key.holder, first, last, *rest, _strand, [this, ref, key, first, last, finish = std::move(finish)](Outcome<> out) mutable {
           // Past its deadline it is still given up, as soon as it can be.
           const auto inode = _inodes.find(ref.ino);
           if (inode != _inodes.end()) {
@@ -1057,15 +1080,15 @@ void Filesystem::stands(Handle handle, Deadline deadline, Executor executor, Ans
 void Filesystem::stand(Handle handle, Due due, Ready ready) {
   const auto open = _open.find(handle);
   if (open == _open.end()) return ready(refused<Nothing>(Error::bad_handle));
-  if (open->second.lost) return ready(lock_lost());
+  if (open->second.lost) return ready(handle_lost());
   if (open->second.holders.empty()) return ready(succeeded());
   std::vector<LockKey> keys;
-  for (const lock::Holder& holder : open->second.holders) keys.emplace_back(open->second.generation, holder);
+  for (const lock::Holder& holder : open->second.holders) keys.push_back({open->second.founding, open->second.generation, holder});
   check_locks(open->second.ino, keys, due, [this, handle, ready = std::move(ready)](Outcome<Reply<Nothing>> known) {
     if (!went_well(known)) return ready(std::move(known));
     const auto now = _open.find(handle);
     if (now == _open.end()) return ready(refused<Nothing>(Error::bad_handle));
-    ready(now->second.lost ? lock_lost() : succeeded());
+    ready(now->second.lost ? handle_lost() : succeeded());
   });
 }
 
@@ -1085,7 +1108,7 @@ void Filesystem::check_locks(meta::Ino ino, const std::vector<LockKey>& keys, Du
   gather->pending = held.size();
   gather->ready = std::move(ready);
   for (const LockKey& key : held) {
-    _locks.stands({ino, key.first}, key.second, left(due).value_or(Deadline{1}), _strand, [this, ino, key, gather](Outcome<> out) {
+    _locks.stands({ino, key.generation}, key.holder, left(due).value_or(Deadline{1}), _strand, [this, ino, key, gather](Outcome<> out) {
       if (out.fault == Fault::failed) {
         note_lost(ino, key);
       } else if (!out.ok()) {
@@ -1106,12 +1129,12 @@ void Filesystem::note_lost(meta::Ino ino, const LockKey& key) {
   const lock::Ranges ranges = held->second;
   _log.warn("a lock on inode " + std::to_string(ino) + " was lost; its descriptors fail until they are closed");
   for (auto& [handle, open] : _open) {
-    if (open.ino == ino && open.generation == key.first && open.holders.count(key.second) != 0) open.lost = true;
+    if (open.ino == ino && open.generation == key.generation && open.holders.count(key.holder) != 0) open.lost = true;
   }
   drop_under(ino, ranges);
   clear_holder(ino, key);
   // The loss is kept here, by handle, so that the holder may lock again through another.
-  _locks.forget(meta::InodeRef{ino, key.first}, key.second, aside, _strand, [](Outcome<>) {});
+  _locks.forget(meta::InodeRef{ino, key.generation}, key.holder, aside, _strand, [](Outcome<>) {});
 }
 
 void Filesystem::drop_under(meta::Ino ino, const lock::Ranges& ranges) {
@@ -1150,7 +1173,7 @@ void Filesystem::clear_holder(meta::Ino ino, const LockKey& key) {
   const auto inode = _inodes.find(ino);
   if (inode != _inodes.end()) inode->second.locks.erase(key);
   for (auto& [handle, open] : _open) {
-    if (open.ino == ino && open.generation == key.first) open.holders.erase(key.second);
+    if (open.ino == ino && open.founding == key.founding && open.generation == key.generation) open.holders.erase(key.holder);
   }
 }
 
@@ -1160,9 +1183,34 @@ Outcome<Reply<Nothing>> Filesystem::told(Handle handle, Outcome<Reply<Nothing>> 
   // A failure of its own tells it too.
   const bool dropped = std::exchange(open->second.dropped, false);
   if (!went_well(out)) return out;
-  if (open->second.lost) return lock_lost();
+  if (open->second.lost) return handle_lost();
   if (dropped) return failed<Nothing>(Fault::failed, "bytes written to the file were dropped");
   return out;
+}
+
+void Filesystem::founded() {
+  boost::asio::post(_strand, [this] {
+    ++_founding;
+    if (!_open.empty()) _log.warn("the cluster was founded again; " + std::to_string(_open.size()) + " open files fail until they are closed");
+    for (const auto& [ino, inode] : _inodes) {
+      if (inode.buffered() != 0) tell_dropped(ino, "the cluster was founded again");
+    }
+    for (auto& [handle, open] : _open) {
+      open.lost = true;
+      open.holders.clear();
+    }
+    // The same number may be another file's from here on.
+    auto gone = std::exchange(_inodes, {});
+    _dirty = 0;
+    const auto takes = _takes;
+    for (const auto& [ticket, take] : takes) interrupt_take(take);
+    for (auto& [ino, inode] : gone) {
+      if (inode.current) inode.current->left_behind = true;
+      for (auto& waiter : inode.round) answer(_strand, std::move(waiter.second), founded_again());
+      for (auto& waiter : inode.next) answer(_strand, std::move(waiter.second), founded_again());
+      for (auto& look : inode.looks) look.second(founded_again());
+    }
+  });
 }
 
 // Flushing, on the strand.
@@ -1277,6 +1325,7 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
   const data::Bytes& bytes = ranges_done ? inode.appends.front().bytes : round->pieces[round->at].bytes;
   data::PieceRef ref{_hash.digest(bytes), {}, bytes.size()};
   _pieces.put(bytes, dannan::sched::WorkClass::foreground, *rest, _strand, [this, round, ref = std::move(ref)](Outcome<data::Bytes> put) mutable {
+    if (round->left_behind) return;
     if (!put.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(put.fault, "storing a piece: " + put.message));
     ref.object = std::move(put.value);
     const auto to_stage = left(round->due);
@@ -1284,6 +1333,10 @@ void Filesystem::step_round(const std::shared_ptr<Round>& round) {
     // A copy: the callback below takes `ref`, and argument order is unspecified.
     const data::Bytes to_hold_object = ref.object;
     _pins.stage(_session, to_hold_object, *to_stage, _strand, [this, round, ref = std::move(ref)](Outcome<Nothing> staged) mutable {
+      if (round->left_behind) {
+        if (staged.ok()) unstage(round, ref.object);
+        return;
+      }
       if (!staged.ok()) return end_round(round, Outcome<Reply<Nothing>>::failure(staged.fault, "staging a piece: " + staged.message));
       if (!round->gone.empty()) {
         unstage(round, ref.object);
@@ -1304,6 +1357,7 @@ void Filesystem::commit_range(const std::shared_ptr<Round>& round, data::PieceRe
   round->seen = _metadata.seen();
   _metadata.write(meta::InodeRef{round->ino, file.generation}, offset, piece, 0, size, round->writer, round->repeats ? file.first_sent : std::nullopt, *rest,
                   _strand, [this, round, object = piece.object, offset, size](Outcome<Reply<meta::Attr>> committed) {
+                    if (round->left_behind) return unstage(round, object);
                     const bool laid = committed.ok() && committed.value.ok();
                     const bool lost = refused_for_good(committed);
                     round->unanswered = committed.fault == Fault::timed_out;
@@ -1332,6 +1386,7 @@ void Filesystem::commit_append(const std::shared_ptr<Round>& round, data::PieceR
   file.append_sent = ++_appends_sent;
   _metadata.append(meta::InodeRef{round->ino, file.generation}, meta::AppendId{_session, front.sequence}, front.begins ? data::Bytes{} : file.group, piece, 0,
                    size, round->writer, *rest, _strand, [this, round, object = piece.object, size](Outcome<Reply<meta::Appended>> committed) {
+                     if (round->left_behind) return unstage(round, object);
                      Inode& inode = _inodes[round->ino];
                      const bool laid = committed.ok() && committed.value.ok();
                      inode.appending = false;
@@ -1364,7 +1419,7 @@ void Filesystem::commit_append(const std::shared_ptr<Round>& round, data::PieceR
 }
 
 void Filesystem::unstage(const std::shared_ptr<Round>& round, const data::Bytes& object) {
-  // Committed: the hold has done its work. A failed unstage leaves it to the session's end.
+  // Committed, or left behind: the hold has done its work. A failed unstage leaves it to the session's end.
   const auto rest = left(round->due);
   _pins.unstage(_session, object, rest.value_or(Deadline{1}), _strand, [this](Outcome<Nothing> unstaged) {
     if (!unstaged.ok()) _log.warn("unstaging a committed piece: " + unstaged.message);

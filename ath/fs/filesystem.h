@@ -76,6 +76,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -239,6 +240,11 @@ class Filesystem {
   // failed once a lock taken through it was lost, unavailable while that is not known.
   void stands(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
 
+  // The cluster was founded again, and the ports now ask the new one, where a number may be another file's.
+  // Every handle there is fails until it is released, with what was written and not committed, and its
+  // locks are gone. Called once the ports have been told. On any thread.
+  void founded();
+
   // Flushes every file, ends the waits for locks and the session's holds, and refuses every later call
   // (cancelled).
   void stop(Deadline deadline, Executor executor, Answer<Nothing> done);
@@ -254,11 +260,13 @@ class Filesystem {
     // The file's generation when it was opened (decision 52): a file born since under the number is
     // not this one, and every call made through the handle names it.
     meta::Generation generation = 0;
+    // The count of foundings when it was opened.
+    uint64_t founding = 0;
     OpenFlags flags;
     meta::Caller caller;
     // Who took locks through this handle and has not given them up.
     std::set<lock::Holder> holders;
-    // A lock taken through it was lost: it fails until released (P.5).
+    // A lock taken through it was lost (P.5), or the founding it was opened in: it fails until released.
     bool lost = false;
     // Bytes of the file were dropped, and this handle's next flush is to say so.
     bool dropped = false;
@@ -266,7 +274,13 @@ class Filesystem {
     meta::InodeRef ref() const noexcept { return {ino, generation}; }
   };
   // A holder on one file: the inode's number is where the entry is kept.
-  using LockKey = std::pair<meta::Generation, lock::Holder>;
+  struct LockKey {
+    uint64_t founding = 0;
+    meta::Generation generation = 0;
+    lock::Holder holder;
+
+    bool operator<(const LockKey& other) const { return std::tie(founding, generation, holder) < std::tie(other.founding, other.generation, other.holder); }
+  };
   // A lock being taken.
   struct Take;
   using TakePtr = std::shared_ptr<Take>;
@@ -408,13 +422,16 @@ class Filesystem {
   // At `offset`, or at the end with none.
   void write_when_room(Handle handle, std::optional<uint64_t> offset, data::Bytes bytes, Due due, Executor executor, Answer<uint64_t> done);
   void place(Open& open, std::optional<uint64_t> offset, const data::Bytes& bytes, Executor executor, Answer<uint64_t> done);
-  // Asks the engine on from `at`, step by step, for a search that began at `from`.
-  void seek_on(meta::InodeRef ref, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done);
+  // Asks the engine on from `at`, step by step, for a search that began at `from`. It, and a read, end
+  // with the founding they began in.
+  void seek_on(meta::InodeRef ref, uint64_t founding, uint64_t from, uint64_t at, meta::Seek what, Due due, Executor executor, Answer<uint64_t> done);
   // Reads [offset, offset + length) part by part onto `got`, answering when it is all read or the
   // file ends.
-  void read_parts(meta::InodeRef ref, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
+  void read_parts(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, data::Bytes got, Due due, Executor executor,
+                  Answer<data::Bytes> done);
   // The next `part` bytes of it, once no append's place is unknown.
-  void read_part(meta::InodeRef ref, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor, Answer<data::Bytes> done);
+  void read_part(meta::InodeRef ref, uint64_t founding, uint64_t offset, uint64_t length, uint64_t part, data::Bytes got, Due due, Executor executor,
+                 Answer<data::Bytes> done);
   // Reads the pieces `map` names, `ref`'s extents. conflict when they are its extents no longer.
   void read_planned(meta::InodeRef ref, const data::ExtentRange& map, uint64_t offset, uint64_t length, WriteBuffer flushing, WriteBuffer dirty,
                     uint64_t buffered_end, Due due, Executor executor, Answer<data::Bytes> done);
@@ -443,6 +460,8 @@ class Filesystem {
   // The inodes whose read is being noted, at most Limits::notes.
   std::set<meta::Ino> _noting;
   Handle _next_handle = 1;
+  // How many times the cluster was founded again under this mount.
+  uint64_t _founding = 0;
   uint64_t _dirty = 0;
   bool _timer_set = false;
   // Names the pieces appended, rising (meta::AppendId), and counts the appends sent.
