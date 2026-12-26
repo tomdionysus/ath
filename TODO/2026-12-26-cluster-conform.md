@@ -321,7 +321,7 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
   numbers, so it may be enough to look each open file up again by number and generation. EIO is the safe answer; the
   better one waits for the merge paper's fence to be built.
 
-## Piece 4b, in part written, not compiled: write levels
+## Piece 4b, written with its tests, not compiled: write levels
 
 The fault, found by reading (2026-12-26). A flush puts each piece at Dagda's `replicated` level before it commits the change
 (`fs/filesystem.cpp`, `step_round`; `adapters/object_piece_store.cpp`, `written`). On a node cut off the put falls short, the
@@ -358,6 +358,8 @@ So the write and the wait are two steps:
 - `docs/operations.md`: M.4, M.31 and D.7's reading; M.1's promise then holds for data as well as names.
 - Forced tests, red first: cut off, a write-back commits; cut off, `fsync` gives EIO and the bytes are read back; a second `fsync` still
   gives EIO; once the copies are there it succeeds; close does not wait; `one_node` succeeds cut off; past the bound the extents are asked.
+- Until Dagda has the call, the real adapter's `spread` answers `unavailable` for any piece: it never claims copies it has not been
+  told of. The branch is not merged while that stands.
 
 Asked of Dagda through LDC (the adapter waits, the rest does not): a wait for an object's spread by its id, since a ticket is the
 writing node's own and is lost with a restart or when a client moves to another store node.
