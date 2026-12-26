@@ -133,7 +133,7 @@ or for links to XFS's. A filesystem created without one takes the default.
 | D.4 | read | A read returns fewer bytes than asked only at end of file. Holes read as zeros. |
 | D.5 | write | A write past the end extends the file, leaving any gap as a hole. mtime and ctime are set. A write by an unprivileged caller clears `S_ISUID` and `S_ISGID`. |
 | D.6 | write | A full quota gives `EDQUOT` and a full cluster `ENOSPC`, at write or at the write-back that A.6 reports. Past the size limit gives `EFBIG`. |
-| D.7 | flush | Called at each close; reports errors under A.6. It does not by itself make data durable. |
+| D.7 | flush | Called at each close; reports errors under A.6. It does not by itself make data durable, and waits for no further copy of it. |
 | D.8 | release | Has no error to report. The last release of an unlinked file frees it (K.9). |
 | D.9 | fallocate | Mode 0 extends the size unless `FALLOC_FL_KEEP_SIZE` is set, and reserves both quota and stored space for the range, so later writes in it never give `EDQUOT` or `ENOSPC`. `FALLOC_FL_PUNCH_HOLE` (with `KEEP_SIZE`) and `FALLOC_FL_ZERO_RANGE` leave the range reading as zeros. Every other mode gives `EOPNOTSUPP`. |
 | D.10 | lseek | `SEEK_DATA` and `SEEK_HOLE` report holes at least wherever no piece is stored; the end of the file is a hole. An offset at or past the end gives `ENXIO`, as does `SEEK_DATA` with no data after the offset. The bytes this node has buffered for the file are committed first, so the answer counts them, and their failure is the answer. A search through very many extents is done in several steps, so it is not one snapshot of a file that others change meanwhile. |
@@ -194,12 +194,17 @@ P.1 and P.5, T.6 only where a mount asks for it (M.19), and these additions.
   filesystem; a group commit makes them durable on the node's disk within a bound. Bytes a mount buffers are written
   back once the oldest of a file's is `dirty_age` old (30 s by default, Linux's; zero is refused), whether or not
   the file is ever synced or closed, and later writes do not put it off. A write-back that fails is tried again, the
-  wait doubling up to `dirty_retry_longest` (5 minutes by default), and what is dropped is told as A.6 says. `fsync`
-  returns once the file's data and every change to it (its creation and renames included) are durable on the node's
-  disk and published: its pieces stored in Dagda to quorum, or `EIO`, and the change committed in the namespace. It
-  does not wait for other nodes to receive the change. So a node lost for good, before another has received it, can
-  lose a change whose `fsync` had answered. `fdatasync` and `O_SYNC` follow A.4's split between data and times.
-  `flush` asks for publication and waits for nothing. Every release of a writable handle waits for local durability.
+  wait doubling up to `dirty_retry_longest` (5 minutes by default), and what is dropped is told as A.6 says. A
+  write-back stores each piece on one node's disk and commits the change, and waits for no further copy, so a node
+  cut off goes on writing back. `fsync` returns once the file's data and every change to it (its creation and
+  renames included) are durable and published: the change committed in the namespace, and each piece the mount wrote
+  to the file on a majority of its copies. For a file the mount does not remember, such as after a restart, that is
+  each piece the file has. Short of that by C.7 it gives `EIO`; the data and the change stay, and every later
+  `fsync` gives `EIO` too until the copies are there. A mount set to the one-node level has `fsync` wait for no
+  further copy, and can lose what it answered with the node. `fsync` does not wait for other nodes to receive the
+  change. So a node lost for good, before another has received it, can lose a change whose `fsync` had answered.
+  `fdatasync` and `O_SYNC` follow A.4's split between data and times. `flush` asks for publication and waits for
+  nothing. Every release of a writable handle waits for local durability.
 - **M.5** A full spool makes a write wait, by C.7, until there is room. The disk's free-space reserve and the
   journal's limit give `ENOSPC`. A single write larger than the whole spool is never refused for its size: it
   takes the spool in parts, each waiting for room, and its bytes are taken whole. A failed durability sync
@@ -397,7 +402,8 @@ with these. "Its store node" is the one it is connected to.
   disappear. Until then its requests wait by C.7.
 - **M.31** A client's `write` returns once its bytes are in the client's memory, within a bound; when that is full, a
   write waits as M.5 says. A client that crashes loses what it had not flushed. Its `fsync` returns once its store node
-  has the file's data and changes as M.4 says, and waits for no other node to receive the change. **So a store node lost
+  has the file's data and changes as M.4 says, at the level the client's own mount is set to, and waits for no other
+  node to receive the change. **So a store node lost
   for good, before another has received it, can lose a change that a client was told was saved**, though the client and
   its programs are still running.
 - **M.32** A client reaches only what lies under its capability's root, which is its mount's root: `..` there is that

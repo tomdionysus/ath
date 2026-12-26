@@ -359,6 +359,40 @@ TEST_F(ClientSessionTest, OnlyTheBytesAFileHasAreReadOfAPiece) {
   EXPECT_EQ(pieces.places.back(), (data::FilePlace{file.ino, file.generation, 11}));
 }
 
+TEST_F(ClientSessionTest, OnlyThePiecesAFileHasAreWaitedFor) {
+  begin();
+  const data::PieceRef near = put({1, 2, 3, 4});
+  const data::PieceRef far = put({5, 6});
+  const uint64_t away = 3 * meta::extents_range_max;
+  ASSERT_EQ(ask(Write{file, 10, near, 0, 4, {}, std::nullopt}).error, Error::none);
+  ASSERT_EQ(ask(Write{file, away, far, 0, 2, {}, std::nullopt}).error, Error::none);
+  const InodeRef empty = made(home, "empty", Type::regular);
+  // Another file's, an object the file has elsewhere, one it has not, and one of several.
+  EXPECT_EQ(ask(Spread{empty, {{10, 4, near.object}}}).fault, Fault::conflict);
+  EXPECT_EQ(ask(Spread{file, {{14, 4, near.object}}}).fault, Fault::conflict);
+  EXPECT_EQ(ask(Spread{file, {{10, 4, {5, 5}}}}).fault, Fault::conflict);
+  EXPECT_EQ(ask(Spread{file, {{10, 4, near.object}, {away, 2, near.object}}}).fault, Fault::conflict);
+  EXPECT_TRUE(pieces.spreads.empty());
+  // In either order, and with part of one written over.
+  ASSERT_EQ(ask(Write{file, 10, far, 0, 2, {}, std::nullopt}).error, Error::none);
+  const Response got = ask(Spread{file, {{away, 2, far.object}, {10, 4, near.object}}});
+  EXPECT_EQ(got.fault, Fault::none);
+  EXPECT_EQ(got.error, Error::none);
+  ASSERT_EQ(pieces.spreads.size(), 1u);
+  EXPECT_EQ(pieces.spreads[0],
+            (std::vector<data::LaidPiece>{{{file.ino, file.generation, away}, 2, far.object}, {{file.ino, file.generation, 10}, 4, near.object}}));
+}
+
+TEST_F(ClientSessionTest, AWaitForCopiesThatFallsShortSaysSo) {
+  begin();
+  pieces.cut_off();
+  const data::PieceRef piece = put({1, 2});
+  ASSERT_EQ(ask(Write{file, 0, piece, 0, 2, {}, std::nullopt}).error, Error::none);
+  EXPECT_EQ(ask(Spread{file, {{0, 2, piece.object}}}).fault, Fault::timed_out);
+  pieces.copies_come();
+  EXPECT_EQ(ask(Spread{file, {{0, 2, piece.object}}}).fault, Fault::none);
+}
+
 TEST_F(ClientSessionTest, AWriteSentAgainCarriesWhatItsWriterHadSeen) {
   begin();
   const data::PieceRef piece = put({1});

@@ -20,7 +20,9 @@ inline constexpr bool one_of = (std::is_same_v<T, Kinds> || ...);
 // Whether `operation` changes nothing. One not listed is taken to change something, a new one too.
 bool only_reads(const Operation& operation) {
   return std::visit(
-      []<typename T>(const T&) { return one_of<T, Getattr, Lookup, Readdir, Readlink, Getxattr, Listxattr, Statfs, Extents, Get, TestLock, LockStands>; },
+      []<typename T>(const T&) {
+        return one_of<T, Getattr, Lookup, Readdir, Readlink, Getxattr, Listxattr, Statfs, Extents, Get, TestLock, LockStands, Spread>;
+      },
       operation);
 }
 

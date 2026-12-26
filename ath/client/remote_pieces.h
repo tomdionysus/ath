@@ -22,6 +22,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <vector>
 
 #include "ath/client/remote_volume.h"
 #include "ath/data/ports.h"
@@ -48,6 +49,8 @@ class RemotePieces final : public data::PieceStore, public fs::StagePins {
   void put(data::Bytes bytes, dannan::sched::WorkClass work, Deadline deadline, Executor executor, Answer<data::Bytes> done) override;
   void get(const data::FilePlace& place, const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work, Deadline deadline,
            Executor executor, Answer<data::Bytes> done) override;
+  // One request, so the pieces are of one file: invalid otherwise. No pieces send nothing.
+  void spread(std::vector<data::LaidPiece> pieces, dannan::sched::WorkClass work, Deadline deadline, Executor executor, Answer<Nothing> done) override;
 
   // Sends nothing and succeeds: the put staged it, and a store node refuses a change naming a piece it
   // has not staged.

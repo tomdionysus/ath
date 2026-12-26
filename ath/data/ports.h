@@ -65,6 +65,17 @@ struct FilePlace {
   bool operator==(const FilePlace&) const = default;
 };
 
+// A piece as a file has it: `size` bytes laid at `place`, from the object `object`.
+struct LaidPiece {
+  FilePlace place;
+  uint64_t size = 0;
+  Bytes object;
+
+  bool operator==(const LaidPiece&) const = default;
+};
+// The most pieces one spread() asks after.
+inline constexpr size_t spread_pieces_max = 1024;
+
 // Names a piece. Thread-safe, waits on nothing, holds no state but its configuration.
 class Hash {
  public:
@@ -79,9 +90,9 @@ class PieceStore {
  public:
   virtual ~PieceStore() = default;
 
-  // Stores `bytes` (at least one) as one object at the store's replicated level, and answers with
-  // its object id. Storing bytes already held answers with the same id. Thread-safe; waits on the
-  // store's devices and network, as `work`.
+  // Stores `bytes` (at least one) as one object, and answers with its object id once one node has it on
+  // disk; its other copies follow, and spread() waits for them. Storing bytes already held answers with
+  // the same id. Thread-safe; waits on the store's devices and network, as `work`.
   virtual void put(Bytes bytes, dannan::sched::WorkClass work, dannan::contract::Deadline deadline, dannan::contract::Executor executor,
                    dannan::contract::Done<dannan::contract::Outcome<Bytes>> done) = 0;
 
@@ -92,6 +103,14 @@ class PieceStore {
   // read again. Thread-safe; waits on the store's devices and network, as `work`.
   virtual void get(const FilePlace& place, const Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work,
                    dannan::contract::Deadline deadline, dannan::contract::Executor executor, dannan::contract::Done<dannan::contract::Outcome<Bytes>> done) = 0;
+
+  // Waits until each of `pieces`, all of one file and at most spread_pieces_max, is on a majority of its
+  // copies. timed_out or unavailable when one falls short, all of them kept as they are; not_found when
+  // the store has nothing of one. A store that serves a client looks at the file: conflict when one is no
+  // longer where it is said to be, and the file's extents are to be read again. Thread-safe; waits on the
+  // store's network, as `work`.
+  virtual void spread(std::vector<LaidPiece> pieces, dannan::sched::WorkClass work, dannan::contract::Deadline deadline, dannan::contract::Executor executor,
+                      dannan::contract::Done<dannan::contract::Outcome<>> done) = 0;
 };
 
 }  // namespace ath::data

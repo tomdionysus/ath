@@ -71,7 +71,7 @@ void ObjectPieceStore::put(data::Bytes bytes, dannan::sched::WorkClass work, dan
   if (work == dannan::sched::WorkClass::control) return refuse(executor, std::move(done), Fault::invalid, "control work moves no data (law 1)");
   if (deadline.count() <= 0) return refuse(executor, std::move(done), Fault::invalid, "a put needs a positive deadline");
   dagda::WriteOptions options;
-  options.ack_level = dagda::Durability::replicated;
+  options.ack_level = dagda::Durability::persisted;
   options.frame = dannan::sched::frame_for(work);
   // Shared, so a refusal thrown after the callback was built still has it.
   auto answer = std::make_shared<dannan::contract::Done<Answer>>(std::move(done));
@@ -85,6 +85,13 @@ void ObjectPieceStore::put(data::Bytes bytes, dannan::sched::WorkClass work, dan
     // Larger than an extent (decision 33).
     refuse(executor, std::move(*answer), Fault::invalid, e.what());
   }
+}
+
+void ObjectPieceStore::spread(std::vector<data::LaidPiece> pieces, dannan::sched::WorkClass, dannan::contract::Deadline, dannan::contract::Executor executor,
+                              dannan::contract::Done<dannan::contract::Outcome<dannan::contract::Nothing>> done) {
+  using Told = dannan::contract::Outcome<dannan::contract::Nothing>;
+  if (pieces.empty()) return dannan::contract::answer_now(executor, std::move(done), Told::success());
+  dannan::contract::answer_now(executor, std::move(done), Told::failure(Fault::unavailable, "Dagda does not yet say how far an object it holds has spread"));
 }
 
 void ObjectPieceStore::get(const data::FilePlace&, const data::Bytes& object, uint64_t offset, uint64_t length, dannan::sched::WorkClass work,

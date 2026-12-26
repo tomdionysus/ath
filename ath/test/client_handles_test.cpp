@@ -110,7 +110,8 @@ std::vector<Named> every_operation() {
           {LockStands{a, holder}, {a}},
           {TakeOver{lock::Place(a), holder, 7, {}}, {a}},
           {NoteRead{a}, {a}},
-          {Seek{a, 0, meta::Seek::data}, {a}}};
+          {Seek{a, 0, meta::Seek::data}, {a}},
+          {Spread{a, {{0, 1, {1}}}}, {a}}};
 }
 
 template <size_t Size>

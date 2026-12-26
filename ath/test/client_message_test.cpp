@@ -252,6 +252,25 @@ TEST(ClientMessage, ASeekArrivesWhole) {
   EXPECT_FALSE(decode_response(encode(Response{1, Fault::none, meta::Error::none, {}, meta::Sought{data::max_file_size + 1, true}})));
 }
 
+TEST(ClientMessage, AWaitForCopiesArrivesWholeAndWithinItsBounds) {
+  const std::vector<Spread::Piece> pieces{{7, 8, {9, 10}}, {0, 1, {11}}};
+  const auto spread = sent(Spread{{30, 31}, pieces});
+  EXPECT_EQ(spread.file, (meta::InodeRef{30, 31}));
+  EXPECT_EQ(spread.pieces, pieces);
+  const auto of = [](Spread::Piece piece) { return Spread{{1, 1}, {std::move(piece)}}; };
+  EXPECT_FALSE(taken(Spread{{1, 1}, {}}));
+  EXPECT_TRUE(taken(Spread{{1, 1}, std::vector<Spread::Piece>(data::spread_pieces_max, {0, 1, {1}})}));
+  EXPECT_FALSE(taken(Spread{{1, 1}, std::vector<Spread::Piece>(data::spread_pieces_max + 1, {0, 1, {1}})}));
+  EXPECT_FALSE(taken(of({0, 0, {1}})));
+  EXPECT_TRUE(taken(of({0, piece_max, {1}})));
+  EXPECT_FALSE(taken(of({0, piece_max + 1, {1}})));
+  EXPECT_TRUE(taken(of({data::max_file_size - 1, 1, {1}})));
+  EXPECT_FALSE(taken(of({data::max_file_size, 1, {1}})));
+  EXPECT_FALSE(taken(of({UINT64_MAX, 1, {1}})));
+  EXPECT_FALSE(taken(of({0, 1, {}})));
+  EXPECT_FALSE(taken(of({0, 1, Bytes(data::max_object_id_size + 1, 1)})));
+}
+
 TEST(ClientMessage, LockRequestsArriveWhole) {
   const auto take = sent(TakeLock{want(), Waits::for_ever});
   expect_want(take.want);

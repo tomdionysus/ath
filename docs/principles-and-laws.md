@@ -138,7 +138,7 @@ node to be quiet breaks this.
 1. An acknowledged operation of the agreed engine is linearizable. No cache, delegation or mode may break this
    except "stale reads", which says so.
 2. `fsync` returns only when data is on a majority of its replication set and metadata is committed by durable
-   acceptors.
+   acceptors. On the merged engine it returns as M.4 of `operations.md` says, at the mount's level.
 3. No node is special. Any hint (a preferred proposer, a slot map) may be wrong without harm.
 4. A client is never trusted. Every limit is enforced on a store node.
 5. Nothing a holder has outlives its session, and no one waits on a dead holder longer than its session's time.

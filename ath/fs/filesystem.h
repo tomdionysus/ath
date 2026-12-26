@@ -17,8 +17,13 @@
 // those of a flush under way and then those newer, over what the file holds (read-your-writes); a
 // flush cuts each buffered range into pieces, names each by its hash, stores it, stages it
 // (StagePins), lays it over the file with the engine's write (the commit), and unstages it. What a
-// flush could not commit goes back beneath newer writes and the flush answers why. fsync is a flush:
-// the engine's write is committed when answered (A.5), so it covers every acknowledged write.
+// flush could not commit goes back beneath newer writes and the flush answers why.
+//
+// fsync (M.4, decision 117) is a flush, which covers every acknowledged write, and then a wait for the
+// copies of the pieces the file was given: a piece is committed once one node has it, so that a node cut
+// off goes on. What is not yet known to have its copies is kept for each file, and stays when a wait falls
+// short, so the next fsync asks again. The memory is bounded (Limits::owed). A file it has nothing on, or
+// too much, is asked after by its own extents instead, page by page, and how far that came is kept.
 //
 // Appends (decision 71) are buffered apart, with no offset: where they go is the engine's to say when
 // each is committed, since another node may append meanwhile. A flush commits the buffered ranges, then
@@ -112,7 +117,13 @@ struct LockAsk {
   lock::Range range;
 };
 
+// What fsync waits for: the data on one node's disk, or on a majority of its copies (M.4).
+enum class Level : uint8_t { one_node, spread };
+
 struct Limits {
+  Level level = Level::spread;
+  // The pieces and files remembered as not known to have their copies.
+  size_t owed = 16384;
   // Bytes the session buffers before a write must wait for a flush. At least io_max.
   uint64_t dirty_bytes = uint64_t{64} << 20;
   // Files open at once (ENFILE past it).
@@ -210,7 +221,8 @@ class Filesystem {
   // Buffers `bytes` (at most io_max) at `offset`, or with append to go at the end the file has when they
   // are committed (D.4, M.7b); answers the bytes taken. bad_handle unless open for writing; file_too_big past the largest size.
   void write(Handle handle, uint64_t offset, data::Bytes bytes, Deadline deadline, Executor executor, Answer<uint64_t> done);
-  // Commits what the file has buffered (fsync, fdatasync: D.11, D.12), and under a write lock of this
+  // Commits what the file has buffered and waits for its copies by Limits::level (fsync, fdatasync: D.11,
+  // D.12, M.4), and under a write lock of this
   // mount records how far that goes, for the next holder (M.16).
   void flush(Handle handle, Deadline deadline, Executor executor, Answer<Nothing> done);
   // One close of the file by `holder`, a process: flushes, then gives up its record locks on the file
@@ -349,6 +361,29 @@ class Filesystem {
     bool untaken() const noexcept { return !dirty.empty() || !tail.empty(); }
   };
 
+  // What a file was given that is not known to have its copies.
+  struct Owed {
+    struct Key {
+      uint64_t offset = 0;
+      data::Bytes object;
+
+      bool operator<(const Key& other) const { return offset != other.offset ? offset < other.offset : data::BytesLess{}(object, other.object); }
+    };
+    struct Piece {
+      uint64_t size = 0;
+      // A merge may move it, so nothing laid over its place is known to replace it.
+      bool appended = false;
+    };
+    std::map<Key, Piece> pieces;
+    // From here to the file's end its extents are to be asked after; none when `pieces` is all there is.
+    std::optional<uint64_t> unasked_from;
+    // Counts the times that went back to the beginning, for a wait that would move it on.
+    uint64_t resets = 0;
+  };
+  using OwedMap = std::map<std::pair<meta::Ino, meta::Generation>, Owed>;
+  // One wait for a file's copies, kept across its asynchronous steps.
+  struct Spreading;
+
   template <typename T>
   void answer(const Executor& executor, Answer<T> done, dannan::contract::Outcome<meta::Reply<T>> value);
   // What is left of `due`, or none when it has passed.
@@ -405,6 +440,21 @@ class Filesystem {
   void unstage(const std::shared_ptr<Round>& round, const data::Bytes& object);
   void end_round(const std::shared_ptr<Round>& round, dannan::contract::Outcome<meta::Reply<Nothing>> result);
   void forget_if_idle(meta::Ino ino);
+
+  // The copies of what was committed, on the strand.
+  // The file's entry, made if there is none: with `empty`, the file is known to have no piece yet.
+  Owed& owed_of(meta::InodeRef ref, bool empty = false);
+  // `size` bytes from `object` were laid at `offset`; `over` when they replaced all that stood there.
+  void owe(meta::InodeRef ref, uint64_t offset, uint64_t size, const data::Bytes& object, bool appended, bool over);
+  // Keeps the memory within Limits::owed: files nobody has open are forgotten first, then `keep`'s pieces.
+  void trim_owed(meta::InodeRef keep);
+  void ask_extents_from_start(Owed& owed);
+  // Waits until what the file was given has its copies.
+  void spread(meta::InodeRef ref, Due due, Ready ready);
+  void step_spread(const std::shared_ptr<Spreading>& wait);
+  // Asks after the page of extents at `from`, or moves past the hole there.
+  void page_spread(const std::shared_ptr<Spreading>& wait, uint64_t from);
+  void skip_hole(const std::shared_ptr<Spreading>& wait, uint64_t from);
   // Sets the timer for the file due first, unless it is set already or nothing is due.
   void set_timer();
   // Writes back every file that is due.
@@ -459,6 +509,9 @@ class Filesystem {
   std::map<meta::Ino, Inode> _inodes;
   // The inodes whose read is being noted, at most Limits::notes.
   std::set<meta::Ino> _noting;
+  OwedMap _owed;
+  // The pieces in it.
+  size_t _owed_pieces = 0;
   Handle _next_handle = 1;
   // How many times the cluster was founded again under this mount.
   uint64_t _founding = 0;

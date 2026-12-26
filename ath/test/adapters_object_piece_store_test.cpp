@@ -8,7 +8,7 @@
 // The piece store on Dagda's objects, on a real Dagda cluster of one (two where a case needs a peer;
 // Dagda's own fixture). From
 // the PieceStore port (ath/data/ports.h): a put stores the bytes as one object and answers its id,
-// the same id for the same bytes; a get answers the range asked for, not_found for an object no node
+// the same id for the same bytes, once one node has them (M.4); a get answers the range asked for, not_found for an object no node
 // holds and invalid for a range past its end. A piece holds at least one byte, and control work
 // moves no data (law 1). Every answer is posted to the caller's executor, never made inline (the
 // executor rule), refusals known at once included.
@@ -156,6 +156,13 @@ TEST_F(ObjectPieceStorePairTest, AnObjectNoNodeHoldsIsNotFound) {
   const auto answer = get(data::Bytes(id.bytes.begin(), id.bytes.end()), 0, 1);
   EXPECT_EQ(answer.outcome.fault, Fault::not_found) << answer.outcome.message;
   EXPECT_TRUE(answer.posted);
+}
+
+TEST_F(ObjectPieceStorePairTest, APutIsAnsweredOnceOneNodeHasIt) {  // M.4
+  _cluster[1].stop();
+  const auto stored = put(text("alone"));
+  ASSERT_TRUE(stored.outcome.ok()) << stored.outcome.message;
+  EXPECT_EQ(get(stored.outcome.value, 0, 5).outcome.value, text("alone"));
 }
 
 TEST_F(ObjectPieceStoreTest, RefusalsKnownAtOnceArePostedNotInline) {

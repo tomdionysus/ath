@@ -85,6 +85,7 @@ std::vector<Operation> the_rest() {
           Extents{3, 0, 1},
           Seek{3, 0, meta::Seek::data},
           Get{3, 0, {1}, 0, 1},
+          Spread{3, {{0, 1, {1}}}},
           Unstage{{1}},
           TakeLock{want(meta::InodeRef{3}, lock::Kind::record, lock::Mode::read)},
           TakeLock{want(meta::InodeRef{3}, lock::Kind::flock, lock::Mode::read)},

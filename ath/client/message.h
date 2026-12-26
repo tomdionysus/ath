@@ -279,10 +279,22 @@ struct Seek {
   uint64_t offset = 0;
   meta::Seek what = meta::Seek::data;
 };
+// data::PieceStore's spread, for pieces that lie in `file`: one to data::spread_pieces_max of them, each
+// `size` bytes laid at `offset` of the file from `object`.
+struct Spread {
+  struct Piece {
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    data::Bytes object;
+    bool operator==(const Piece&) const = default;
+  };
+  meta::InodeRef file;
+  std::vector<Piece> pieces;
+};
 
 using Operation = std::variant<Begin, Renew, End, Getattr, Lookup, Readdir, Readlink, Make, Link, Unlink, Rmdir, Rename, Setattr, Getxattr, Listxattr, Setxattr,
                                Removexattr, Hold, Release, Statfs, Extents, Get, Put, Unstage, Write, Append, Punch, TakeLock, InterruptLock, Unlock,
-                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver, NoteRead, Seek>;
+                               ForgetHolder, TestLock, RecordFlush, ConfirmChange, LockStands, TakeOver, NoteRead, Seek, Spread>;
 // The inodes `operation` names, in the order declared.
 std::vector<meta::InodeRef> inodes_of(const Operation& operation);
 // The same where they stand in it, to be changed there.

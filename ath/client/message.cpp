@@ -501,6 +501,18 @@ void carry(C& c, Of<C, Seek>& v) {
   c.kind(v.what, meta::Seek::data, meta::Seek::hole);
 }
 template <typename C>
+void carry(C& c, Of<C, Spread>& v) {
+  carry(c, v.file);
+  c.list(v.pieces, data::spread_pieces_max, [&](auto& piece) {
+    c.number(piece.offset);
+    c.number(piece.size);
+    carry_object(c, piece.object);
+    c.require(piece.size > 0 && piece.size <= piece_max, "a piece of no size a piece has");
+    c.require(piece.offset <= data::max_file_size && piece.size <= data::max_file_size - piece.offset, "a piece past the largest file");
+  });
+  c.require(!v.pieces.empty(), "a wait for no piece");
+}
+template <typename C>
 void carry(C& c, Of<C, meta::Sought>& v) {
   c.number(v.offset);
   c.require(v.offset <= data::max_file_size, "a place past the largest file");
@@ -627,6 +639,7 @@ struct NamedBy {
   Inodes operator()(Of<C, TakeOver>& v) const { return {&v.place.inode}; }
   Inodes operator()(Of<C, NoteRead>& v) const { return {&v.ino}; }
   Inodes operator()(Of<C, Seek>& v) const { return {&v.ino}; }
+  Inodes operator()(Of<C, Spread>& v) const { return {&v.file}; }
 };
 
 // The attributes an answer gives, each named likewise.

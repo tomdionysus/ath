@@ -50,6 +50,21 @@ void RemotePieces::get(const data::FilePlace& place, const data::Bytes& object, 
               });
 }
 
+void RemotePieces::spread(std::vector<data::LaidPiece> pieces, dannan::sched::WorkClass, Deadline deadline, Executor executor, Answer<Nothing> done) {
+  using Told = Outcome<Nothing>;
+  if (pieces.empty()) return dannan::contract::answer_now<Told>(executor, std::move(done), Told::success());
+  Spread asked{{pieces.front().place.ino, pieces.front().place.generation}, {}};
+  asked.pieces.reserve(pieces.size());
+  for (data::LaidPiece& piece : pieces) {
+    if (meta::InodeRef{piece.place.ino, piece.place.generation} != asked.file) {
+      return dannan::contract::answer_now<Told>(executor, std::move(done), Told::failure(Fault::invalid, "pieces of more than one file"));
+    }
+    asked.pieces.push_back({piece.place.offset, piece.size, std::move(piece.object)});
+  }
+  _volume.ask(std::move(asked), deadline, std::move(executor),
+              [done = std::move(done)](RemoteVolume::Answer answer) { done(told<Nothing>(std::move(answer.response))); });
+}
+
 void RemotePieces::stage(meta::SessionId, const data::Bytes&, Deadline, Executor executor, Answer<Nothing> done) {
   dannan::contract::answer_now<Outcome<Nothing>>(executor, std::move(done), Outcome<Nothing>::success());
 }

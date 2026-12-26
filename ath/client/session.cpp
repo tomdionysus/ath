@@ -127,6 +127,7 @@ struct Session::Run {
   void operator()(const LockStands& o) const { locks().stands(o.file, o.holder, within, to._strand, to.relay_done(asked)); }
   void operator()(const NoteRead& o) const { metadata().note_read(o.ino, within, to._strand, relay<Nothing>()); }
   void operator()(const Seek& o) const { metadata().seek(o.ino, o.offset, o.what, within, to._strand, relay<meta::Sought>()); }
+  void operator()(const Spread& o) const { to.spread(asked, o, 0, o.pieces.front().offset, within); }
 };
 
 Session::Session(meta::SessionId id, Capability capability, Services services, Executor strand)
@@ -413,6 +414,32 @@ void Session::read_piece(const AskedPtr& asked, const Get& get, Deadline within)
                            succeed(asked, std::move(bytes.value));
                          });
   });
+}
+
+void Session::spread(const AskedPtr& asked, const Spread& wanted, size_t next, uint64_t from, Deadline within) {
+  _services.metadata.extents(
+      wanted.file, from, meta::extents_range_max, within, _strand, [this, asked, &wanted, next, from](Outcome<meta::Reply<data::ExtentRange>> got) {
+        if (!got.ok()) return fail(asked, got.fault);
+        if (!got.value.ok()) return refuse(asked, got.value.error);
+        const auto more = left(asked);
+        if (!more) return;
+        const auto& extents = got.value.value.extents;
+        const uint64_t seen_to = from + meta::extents_range_max;
+        for (size_t i = next; i < wanted.pieces.size(); ++i) {
+          const Spread::Piece& piece = wanted.pieces[i];
+          if (i > next && piece.offset < from) return spread(asked, wanted, i, piece.offset, *more);
+          const uint64_t end = piece.offset + piece.size;
+          auto at = std::partition_point(extents.begin(), extents.end(), [&piece](const data::Extent& e) { return e.offset + e.length <= piece.offset; });
+          while (at != extents.end() && at->offset < end && at->piece.object != piece.object) ++at;
+          if (at != extents.end() && at->offset < end) continue;
+          if (end <= seen_to || seen_to >= got.value.value.size) return fail(asked, Fault::conflict);
+          return spread(asked, wanted, i, std::max(piece.offset, seen_to), *more);
+        }
+        std::vector<data::LaidPiece> pieces;
+        pieces.reserve(wanted.pieces.size());
+        for (const Spread::Piece& piece : wanted.pieces) pieces.push_back({{wanted.file.ino, wanted.file.generation, piece.offset}, piece.size, piece.object});
+        _services.pieces.spread(std::move(pieces), WorkClass::foreground, *more, _strand, relay_done(asked));
+      });
 }
 
 void Session::put_piece(const AskedPtr& asked, Put& put, Deadline within) {

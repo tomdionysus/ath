@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,8 +46,8 @@ class HashFake final : public data::Hash {
 };
 
 // Pieces in memory. Object ids are nine bytes, a tag and a counter, so nothing may assume they are
-// a hash or of a hash's length. A test may fail the next calls, or hold answers back until it
-// releases them.
+// a hash or of a hash's length. A test may fail the next calls, hold answers back until it
+// releases them, or cut the store off, so that what is put has no copy until they come.
 class PieceStoreFake final : public data::PieceStore {
  public:
   void put(Bytes bytes, dannan::sched::WorkClass work, dannan::contract::Deadline, dannan::contract::Executor executor,
@@ -62,6 +63,7 @@ class PieceStoreFake final : public data::PieceStore {
       auto [it, added] = _ids.try_emplace(bytes, Bytes{});
       if (added) {
         it->second = next_id();
+        if (_cut_off) _short.insert(it->second);
         _objects.emplace(it->second, std::move(bytes));
       }
       answer = Outcome<Bytes>::success(it->second);
@@ -89,6 +91,28 @@ class PieceStoreFake final : public data::PieceStore {
     deliver(std::move(executor), [done = std::move(done), answer = std::move(answer)]() mutable { done(std::move(answer)); });
   }
 
+  void spread(std::vector<data::LaidPiece> asked, dannan::sched::WorkClass work, dannan::contract::Deadline, dannan::contract::Executor executor,
+              dannan::contract::Done<Outcome<>> done) override {
+    last_work = work;
+    Outcome<> answer = Outcome<>::success();
+    for (const data::LaidPiece& piece : asked) {
+      if (_objects.count(piece.object) == 0) {
+        answer = Outcome<>::failure(Fault::not_found, "no such piece");
+        break;
+      }
+      if (_short.count(piece.object) != 0) answer = Outcome<>::failure(Fault::timed_out, "a piece is short of its copies");
+    }
+    if (auto failure = take_failure()) answer = Outcome<>::failure(*failure, "the fake was told to fail");
+    spreads.push_back(std::move(asked));
+    deliver(std::move(executor), [done = std::move(done), answer = std::move(answer)]() mutable { done(std::move(answer)); });
+  }
+
+  // Cut off, what is put lands here and has no other copy.
+  void cut_off() { _cut_off = true; }
+  void copies_come() {
+    _cut_off = false;
+    _short.clear();
+  }
   // The next `count` calls fail with `fault`.
   void fail_next(Fault fault, int count = 1) {
     _failure = fault;
@@ -112,6 +136,8 @@ class PieceStoreFake final : public data::PieceStore {
   std::optional<dannan::sched::WorkClass> last_work;
   // The place each get named, in order.
   std::vector<data::FilePlace> places;
+  // What each spread asked after, in order.
+  std::vector<std::vector<data::LaidPiece>> spreads;
 
  private:
   std::optional<Fault> take_failure() {
@@ -135,6 +161,8 @@ class PieceStoreFake final : public data::PieceStore {
 
   std::map<Bytes, Bytes, data::BytesLess> _ids;
   std::map<Bytes, Bytes, data::BytesLess> _objects;
+  std::set<Bytes, data::BytesLess> _short;
+  bool _cut_off = false;
   uint64_t _counter = 0;
   Fault _failure = Fault::none;
   int _failures = 0;

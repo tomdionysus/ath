@@ -59,6 +59,7 @@ struct NeedsWrite {
   bool operator()(const TakeOver& over) const { return !over.place.name.empty(); }
   bool operator()(const NoteRead&) const { return true; }
   bool operator()(const Seek&) const { return false; }
+  bool operator()(const Spread&) const { return false; }
 };
 
 // Who asks, or null for an operation that does not say.

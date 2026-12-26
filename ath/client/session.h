@@ -18,8 +18,8 @@
 //
 // Nothing is served until Begin has succeeded, once this node's head covers all the client had seen,
 // nor after the end. Two answers tell the client what to do next: not_found for a Write or an Append is
-// a piece not staged here, to be put again; conflict for a Get is a file that no longer has the piece
-// there, whose extents are to be asked for again.
+// a piece not staged here, to be put again; conflict for a Get or a Spread is a file that no longer has
+// the piece there, whose extents are to be asked for again.
 //
 // Under a quota, a change that would take the subtree past it is refused with EDQUOT before the engine
 // is asked, by the growth it can bring: what it writes over is read, and taken off, only where the whole
@@ -159,6 +159,9 @@ class Session {
   void begin(const AskedPtr& asked, Deadline within);
   void list(const AskedPtr& asked, const Readdir& readdir, Deadline within);
   void read_piece(const AskedPtr& asked, const Get& get, Deadline within);
+  // Looks for the pieces from `next` on, the bytes of that one before `from` having been looked through,
+  // and waits for the copies of them all once the file is seen to have some of each where it is said.
+  void spread(const AskedPtr& asked, const Spread& wanted, size_t next, uint64_t from, Deadline within);
   void put_piece(const AskedPtr& asked, Put& put, Deadline within);
   void stage(const AskedPtr& asked, data::PieceRef piece, Deadline within);
   void unstage(const data::Bytes& object, Deadline within, Done done);

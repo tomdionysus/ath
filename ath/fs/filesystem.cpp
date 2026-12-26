@@ -112,6 +112,22 @@ struct Filesystem::Round {
   bool left_behind = false;
 };
 
+struct Filesystem::Spreading {
+  // A run of the file's extents being asked after: where it ends, or none when the file ends in it.
+  struct Page {
+    std::optional<uint64_t> next;
+    uint64_t resets = 0;
+  };
+  meta::InodeRef ref;
+  uint64_t founding = 0;
+  Due due;
+  Ready ready;
+  std::vector<data::LaidPiece> pieces;
+  size_t at = 0;
+  // Set while `pieces` are a page's.
+  std::optional<Page> page;
+};
+
 struct Filesystem::Take {
   Handle handle = 0;
   LockAsk ask;
@@ -494,6 +510,11 @@ void Filesystem::open(meta::InodeRef ino, OpenFlags flags, meta::Caller caller, 
                                          if (inode.handles == 0 && !inode.busy && inode.buffered() == 0) inode.generation = generation;
                                          inode.size_seen = size;
                                          ++inode.handles;
+                                         if (_limits.level == Level::spread) {
+                                           const meta::InodeRef opened{ino.ino, generation};
+                                           owed_of(opened, size == 0);
+                                           trim_owed(opened);
+                                         }
                                          if (!(flags.truncate && flags.write))
                                            return answer(executor, std::move(done), Outcome<Reply<Handle>>::success(Reply<Handle>::success(handle)));
                                          meta::SetAttr zero;
@@ -794,16 +815,19 @@ void Filesystem::flush(Handle handle, Deadline deadline, Executor executor, Answ
     stand(handle, due, [this, handle, ref, due, finish = std::move(finish)](Outcome<Reply<Nothing>> stands) mutable {
       if (!went_well(stands)) return finish(std::move(stands));
       flush_inode(ref.ino, due, [this, handle, ref, due, finish = std::move(finish)](Outcome<Reply<Nothing>> flushed) mutable {
-        const auto inode = _inodes.find(ref.ino);
-        const bool locked =
-            inode != _inodes.end() && std::any_of(inode->second.locks.begin(), inode->second.locks.end(), [](const auto& held) { return writes(held.second); });
-        if (!went_well(flushed) || !locked) return finish(std::move(flushed));
-        const auto rest = left(due);
-        if (!rest) return finish(expired<Nothing>());
-        _locks.record(ref, *rest, _strand, [this, handle, due, finish = std::move(finish)](Outcome<> recorded) mutable {
-          if (!recorded.ok()) return finish(failed<Nothing>(recorded.fault, recorded.message));
-          // A lock lost meanwhile was not recorded.
-          stand(handle, due, std::move(finish));
+        if (!went_well(flushed)) return finish(std::move(flushed));
+        spread(ref, due, [this, handle, ref, due, finish = std::move(finish)](Outcome<Reply<Nothing>> out) mutable {
+          const auto inode = _inodes.find(ref.ino);
+          const bool locked = inode != _inodes.end() &&
+                              std::any_of(inode->second.locks.begin(), inode->second.locks.end(), [](const auto& held) { return writes(held.second); });
+          if (!went_well(out) || !locked) return finish(std::move(out));
+          const auto rest = left(due);
+          if (!rest) return finish(expired<Nothing>());
+          _locks.record(ref, *rest, _strand, [this, handle, due, finish = std::move(finish)](Outcome<> recorded) mutable {
+            if (!recorded.ok()) return finish(failed<Nothing>(recorded.fault, recorded.message));
+            // A lock lost meanwhile was not recorded.
+            stand(handle, due, std::move(finish));
+          });
         });
       });
     });
@@ -1206,6 +1230,8 @@ void Filesystem::founded() {
     }
     // The same number may be another file's from here on.
     auto gone = std::exchange(_inodes, {});
+    _owed.clear();
+    _owed_pieces = 0;
     _dirty = 0;
     const auto takes = _takes;
     for (const auto& [ticket, take] : takes) interrupt_take(take);
@@ -1372,6 +1398,7 @@ void Filesystem::commit_range(const std::shared_ptr<Round>& round, data::PieceRe
                     inode.flushing.drop(offset, size);
                     _dirty -= before - inode.flushing.bytes();
                     unstage(round, object);
+                    if (laid) owe({round->ino, inode.generation}, offset, size, object, false, !round->repeats);
                     if (lost) {
                       tell_dropped(round->ino, "refused for good");
                       return end_round(round, carry<Nothing>(committed));
@@ -1403,6 +1430,7 @@ void Filesystem::commit_append(const std::shared_ptr<Round>& round, data::PieceR
                        inode.appends.pop_front();
                        _dirty -= size;
                        unstage(round, object);
+                       owe({round->ino, inode.generation}, inode.size_seen - std::min(size, inode.size_seen), size, object, true, false);
                      } else if (refused_for_good(committed)) {
                        // The pieces after it were to follow it in its group, so they go too.
                        do {
@@ -1495,6 +1523,139 @@ void Filesystem::forget_if_idle(meta::Ino ino) {
   const Inode& inode = it->second;
   // The last release still has to give up the locks.
   if (inode.handles == 0 && !inode.busy && inode.buffered() == 0 && inode.next.empty() && inode.locks.empty()) _inodes.erase(it);
+}
+
+// The copies of what was committed, on the strand.
+
+Filesystem::Owed& Filesystem::owed_of(meta::InodeRef ref, bool empty) {
+  const auto [at, added] = _owed.try_emplace({ref.ino, ref.generation});
+  if (added && !empty) at->second.unasked_from = 0;
+  return at->second;
+}
+
+void Filesystem::owe(meta::InodeRef ref, uint64_t offset, uint64_t size, const data::Bytes& object, bool appended, bool over) {
+  if (_limits.level != Level::spread) return;
+  Owed& owed = owed_of(ref);
+  if (over) {
+    // What it replaced is no longer the file's.
+    for (auto at = owed.pieces.lower_bound({offset, {}}); at != owed.pieces.end() && at->first.offset - offset < size;) {
+      const bool replaced = !at->second.appended && at->second.size <= size - (at->first.offset - offset);
+      if (!replaced) {
+        ++at;
+        continue;
+      }
+      at = owed.pieces.erase(at);
+      --_owed_pieces;
+    }
+  }
+  if (owed.pieces.insert_or_assign({offset, object}, Owed::Piece{size, appended}).second) ++_owed_pieces;
+  trim_owed(ref);
+}
+
+void Filesystem::trim_owed(meta::InodeRef keep) {
+  if (_owed.size() + _owed_pieces <= _limits.owed) return;
+  // One forgotten is asked after by its extents when it is next synced.
+  for (auto at = _owed.begin(); at != _owed.end();) {
+    const auto& [ino, generation] = at->first;
+    const auto inode = _inodes.find(ino);
+    const bool in_use = inode != _inodes.end() && inode->second.generation == generation && (inode->second.handles != 0 || inode->second.busy);
+    if (in_use || (ino == keep.ino && generation == keep.generation)) {
+      ++at;
+      continue;
+    }
+    _owed_pieces -= at->second.pieces.size();
+    at = _owed.erase(at);
+  }
+  if (_owed.size() + _owed_pieces <= _limits.owed) return;
+  Owed& owed = owed_of(keep);
+  _owed_pieces -= owed.pieces.size();
+  owed.pieces.clear();
+  ask_extents_from_start(owed);
+}
+
+void Filesystem::ask_extents_from_start(Owed& owed) {
+  owed.unasked_from = 0;
+  ++owed.resets;
+}
+
+void Filesystem::spread(meta::InodeRef ref, Due due, Ready ready) {
+  if (_limits.level != Level::spread) return ready(succeeded());
+  auto wait = std::make_shared<Spreading>();
+  wait->ref = ref;
+  wait->founding = _founding;
+  wait->due = due;
+  wait->ready = std::move(ready);
+  // Those owed now: one committed later is a later sync's.
+  for (const auto& [key, piece] : owed_of(ref).pieces) wait->pieces.push_back({{ref.ino, ref.generation, key.offset}, piece.size, key.object});
+  step_spread(wait);
+}
+
+void Filesystem::step_spread(const std::shared_ptr<Spreading>& wait) {
+  if (wait->founding != _founding) return wait->ready(founded_again());
+  if (wait->at == wait->pieces.size()) {
+    Owed& owed = owed_of(wait->ref);
+    if (const auto page = std::exchange(wait->page, std::nullopt); page && page->resets == owed.resets) owed.unasked_from = page->next;
+    if (!owed.unasked_from) return wait->ready(succeeded());
+    return page_spread(wait, *owed.unasked_from);
+  }
+  const auto rest = left(wait->due);
+  if (!rest) return wait->ready(expired<Nothing>());
+  const auto from = wait->pieces.begin() + static_cast<std::ptrdiff_t>(wait->at);
+  const size_t count = std::min(data::spread_pieces_max, wait->pieces.size() - wait->at);
+  std::vector<data::LaidPiece> asked(from, from + static_cast<std::ptrdiff_t>(count));
+  _pieces.spread(std::move(asked), dannan::sched::WorkClass::foreground, *rest, _strand, [this, wait, count](Outcome<> out) {
+    if (wait->founding != _founding) return wait->ready(founded_again());
+    const bool elsewhere = out.fault == Fault::conflict;
+    const bool unknown = out.fault == Fault::not_found;
+    if (!out.ok() && !elsewhere && !unknown) return wait->ready(failed<Nothing>(out.fault, "waiting for a piece's copies: " + out.message));
+    if (wait->page && unknown) return wait->ready(failed<Nothing>(Fault::unavailable, "the store has nothing of a piece the file has"));
+    Owed& owed = owed_of(wait->ref);
+    if (wait->page && elsewhere) {
+      // The file changed under the page: it is read again.
+      wait->page.reset();
+      wait->pieces.clear();
+      wait->at = 0;
+      if (!owed.unasked_from) ask_extents_from_start(owed);
+      return step_spread(wait);
+    }
+    for (size_t i = wait->at; i < wait->at + count; ++i) _owed_pieces -= owed.pieces.erase({wait->pieces[i].place.offset, wait->pieces[i].object});
+    // Where they are now, if the file still has them, is for its extents to say.
+    if (!out.ok()) ask_extents_from_start(owed);
+    wait->at += count;
+    step_spread(wait);
+  });
+}
+
+void Filesystem::page_spread(const std::shared_ptr<Spreading>& wait, uint64_t from) {
+  const auto rest = left(wait->due);
+  if (!rest) return wait->ready(expired<Nothing>());
+  _metadata.extents(wait->ref, from, meta::extents_range_max, *rest, _strand,
+                    [this, wait, from, resets = owed_of(wait->ref).resets](Outcome<Reply<data::ExtentRange>> got) {
+                      if (!went_well(got)) return wait->ready(carry<Nothing>(got));
+                      const data::ExtentRange& range = got.value.value;
+                      // The last extent is given whole, and may reach past the page.
+                      uint64_t next = from + meta::extents_range_max;
+                      wait->pieces.clear();
+                      wait->at = 0;
+                      for (const data::Extent& extent : range.extents) {
+                        next = std::max(next, extent.offset + extent.length);
+                        wait->pieces.push_back({{wait->ref.ino, wait->ref.generation, extent.offset}, extent.length, extent.piece.object});
+                      }
+                      wait->page = Spreading::Page{next < range.size ? std::optional(next) : std::nullopt, resets};
+                      if (range.extents.empty() && wait->page->next) return skip_hole(wait, next);
+                      step_spread(wait);
+                    });
+}
+
+void Filesystem::skip_hole(const std::shared_ptr<Spreading>& wait, uint64_t from) {
+  const auto rest = left(wait->due);
+  if (!rest) return wait->ready(expired<Nothing>());
+  _metadata.seek(wait->ref, from, meta::Seek::data, *rest, _strand, [this, wait](Outcome<Reply<meta::Sought>> got) {
+    const bool none = got.ok() && got.value.error == Error::no_address;
+    if (!none && !went_well(got)) return wait->ready(carry<Nothing>(got));
+    wait->page->next = none ? std::nullopt : std::optional(got.value.value.offset);
+    step_spread(wait);
+  });
 }
 
 // Write-back by age, on the strand.

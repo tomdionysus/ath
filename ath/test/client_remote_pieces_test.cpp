@@ -119,6 +119,25 @@ TEST_F(ClientRemotePiecesTest, AFileThatNoLongerHasThePieceIsAConflict) {
   EXPECT_EQ(get(object.value, 0, 100).fault, Fault::conflict);
 }
 
+TEST_F(ClientRemotePiecesTest, TheCopiesOfAFilesPiecesAreWaitedFor) {
+  begin();
+  const auto spread = [this](std::vector<data::LaidPiece> asked) {
+    return ask<Nothing>([&](auto done) { store->spread(std::move(asked), WorkClass::foreground, 5s, on, done); });
+  };
+  const data::FilePlace place{file.ino, file.generation, 0};
+  pieces.cut_off();
+  const auto object = put(bytes);
+  EXPECT_EQ(spread({{place, 100, object.value}}).fault, Fault::conflict);
+  ASSERT_TRUE(write(bytes, object.value));
+  EXPECT_EQ(spread({{place, 100, object.value}}).fault, Fault::timed_out);
+  pieces.copies_come();
+  EXPECT_TRUE(spread({{place, 100, object.value}}).ok());
+  const size_t sent = connection.sent.size();
+  EXPECT_TRUE(spread({}).ok());
+  EXPECT_EQ(spread({{place, 100, object.value}, {{file.ino + 1, 1, 0}, 100, object.value}}).fault, Fault::invalid);
+  EXPECT_EQ(connection.sent.size(), sent);
+}
+
 TEST_F(ClientRemotePiecesTest, AFaultIsToldAsItCameAndARefusalIsAFailure) {
   begin();
   pieces.fail_next(Fault::unavailable);

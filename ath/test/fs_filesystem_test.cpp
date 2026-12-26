@@ -23,6 +23,9 @@
 //   never sees appended bytes twice or misses them (decision 71).
 // - M.4: a file's bytes are written back unasked once the oldest is dirty_age old; a write-back that
 //   fails is tried again after a growing wait, and what it drops is told by the next flush.
+// - M.4, the write levels: cut off from the other copies, bytes are committed and a close succeeds; a
+//   flush fails until every piece the file has is on a majority of its copies, whoever wrote it, unless
+//   the mount's level is one node.
 // - Each operation answers by its deadline, on the injected time; every answer is posted to the
 //   executor given, never made inline.
 // - stop commits what is buffered, ends the session's holds and refuses every later call.
@@ -46,6 +49,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1401,6 +1405,172 @@ TEST_F(FilesystemTest, AnEngineThatDidNotDecideIsPassedOn) {  // C.5, C.7
   EXPECT_EQ(attr.fault, Fault::timed_out);
 }
 
+// The write levels (M.4): the mount cut off from the pieces' other copies.
+class FilesystemSpreadTest : public FilesystemTest {
+ protected:
+  explicit FilesystemSpreadTest(fs::Limits limits = fs::Limits{}) : FilesystemTest(limits) {}
+
+  static Fault fault_of(const Outcome<Reply<Nothing>>& out) { return out.fault; }
+  static bool good(const Outcome<Reply<Nothing>>& out) { return out.ok() && out.value.ok(); }
+  // A flush by another mount of the same cluster, which never wrote the file.
+  Outcome<Reply<Nothing>> flush_elsewhere(meta::Ino ino) {
+    fs::Filesystem other(fs::Ports{metadata, pieces, hash, cutter, pins, other_locks.locks}, time, tasks.schedule(), strand, session + 1, fs::Limits{},
+                         dannan::status::ScopedLogger(std::make_shared<dannan::status::NullSink>(), "fs"));
+    const auto handle = await<Handle>([&](auto done) { other.open(ino, read_write, alice, deadline, io.get_executor(), done); });
+    EXPECT_TRUE(handle.ok() && handle.value.ok());
+    const auto out = await<Nothing>([&](auto done) { other.flush(handle.value.value, deadline, io.get_executor(), done); });
+    EXPECT_TRUE(good(await<Nothing>([&](auto done) { other.release(handle.value.value, deadline, io.get_executor(), done); })));
+    EXPECT_TRUE(good(await<Nothing>([&](auto done) { other.stop(deadline, io.get_executor(), done); })));
+    return out;
+  }
+};
+
+TEST_F(FilesystemSpreadTest, CutOffAWriteBackCommitsAndAsksForNoCopies) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  pieces.cut_off();
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  tasks.pass(age);
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_TRUE(pieces.spreads.empty());
+}
+
+TEST_F(FilesystemSpreadTest, CutOffAFlushFailsEachTimeAndKeepsTheDataUntilTheCopiesCome) {  // M.4, D.11
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  pieces.cut_off();
+  const data::Bytes bytes = pattern(3000, 1);
+  ASSERT_TRUE(write(handle, 0, bytes).ok());
+  EXPECT_EQ(fault_of(flush(handle)), Fault::timed_out);
+  EXPECT_EQ(committed_size(ino), 3000u);
+  EXPECT_EQ(filesystem.dirty_bytes(), 0u);
+  EXPECT_EQ(read(handle, 0, 4096).value.value, bytes);
+  EXPECT_EQ(fault_of(flush(handle)), Fault::timed_out) << "saved was said of pieces still short";
+  EXPECT_EQ(pieces.puts, 3) << "what is committed was put again";
+  pieces.copies_come();
+  EXPECT_TRUE(good(flush(handle)));
+  ASSERT_FALSE(pieces.spreads.empty());
+  EXPECT_EQ(pieces.spreads.back().size(), 3u);
+  // Known to be spread, they are not asked after again.
+  const size_t asked = pieces.spreads.size();
+  EXPECT_TRUE(good(flush(handle)));
+  EXPECT_EQ(pieces.spreads.size(), asked);
+}
+
+TEST_F(FilesystemSpreadTest, CutOffAReleaseSucceedsAndALaterFlushStillTells) {  // D.7, M.4
+  const meta::Ino ino = make("f");
+  pieces.cut_off();
+  const Handle first = opened(ino);
+  ASSERT_TRUE(write(first, 0, text("hello")).ok());
+  EXPECT_TRUE(good(release(first)));
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_TRUE(pieces.spreads.empty());
+  const Handle second = opened(ino);
+  EXPECT_EQ(fault_of(flush(second)), Fault::timed_out);
+}
+
+TEST_F(FilesystemSpreadTest, AFlushAsksAfterWhatAnotherMountWrote) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  pieces.cut_off();
+  ASSERT_TRUE(write(handle, 0, text("near")).ok());
+  // Past a hole longer than one plan of extents.
+  ASSERT_TRUE(write(handle, 3 * meta::extents_range_max, text("far")).ok());
+  tasks.pass(age);
+  ASSERT_EQ(committed_size(ino), 3 * meta::extents_range_max + 3);
+  EXPECT_EQ(fault_of(flush_elsewhere(ino)), Fault::timed_out);
+  pieces.copies_come();
+  pieces.spreads.clear();
+  EXPECT_TRUE(good(flush_elsewhere(ino)));
+  std::vector<uint64_t> places;
+  for (const auto& spread : pieces.spreads) {
+    for (const data::LaidPiece& piece : spread) places.push_back(piece.place.offset);
+  }
+  EXPECT_EQ(places, (std::vector<uint64_t>{0, 3 * meta::extents_range_max}));
+}
+
+TEST_F(FilesystemSpreadTest, AFlushDoesNotAskAfterWhatWasWrittenOver) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("one")).ok());
+  tasks.pass(age);
+  ASSERT_TRUE(write(handle, 0, text("two")).ok());
+  ASSERT_TRUE(good(flush(handle)));
+  ASSERT_EQ(pieces.spreads.size(), 1u);
+  ASSERT_EQ(pieces.spreads[0].size(), 1u);
+  EXPECT_EQ(pieces.spreads[0][0].object, metadata.space().extents(ino, 0, 3).value.extents.at(0).piece.object);
+}
+
+TEST_F(FilesystemSpreadTest, APieceNoLongerWhereItWasSendsTheFlushToTheExtents) {  // M.4
+  for (const Fault gone : {Fault::conflict, Fault::not_found}) {
+    const meta::Ino ino = make(gone == Fault::conflict ? "c" : "n");
+    const Handle handle = opened(ino);
+    ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+    tasks.pass(age);
+    pieces.spreads.clear();
+    pieces.fail_next(gone);
+    EXPECT_TRUE(good(flush(handle)));
+    EXPECT_EQ(pieces.spreads.size(), 2u) << "the extents were not asked after";
+  }
+}
+
+TEST_F(FilesystemSpreadTest, APieceTheFileHasAndTheStoreDoesNotFailsTheFlush) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  tasks.pass(age);
+  pieces.fail_next(Fault::not_found, 2);
+  EXPECT_EQ(fault_of(flush(handle)), Fault::unavailable);
+}
+
+class FilesystemOneNodeTest : public FilesystemSpreadTest {
+ protected:
+  FilesystemOneNodeTest() : FilesystemSpreadTest(one_node()) {}
+  static fs::Limits one_node() {
+    fs::Limits limits;
+    limits.level = fs::Level::one_node;
+    return limits;
+  }
+};
+
+TEST_F(FilesystemOneNodeTest, AFlushEndsWithTheCommit) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  pieces.cut_off();
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  EXPECT_TRUE(good(flush(handle)));
+  EXPECT_EQ(committed_size(ino), 5u);
+  EXPECT_TRUE(pieces.spreads.empty());
+}
+
+class FilesystemOwedTest : public FilesystemSpreadTest {
+ protected:
+  FilesystemOwedTest() : FilesystemSpreadTest(few_owed()) {}
+  static fs::Limits few_owed() {
+    fs::Limits limits;
+    limits.owed = 2;
+    return limits;
+  }
+};
+
+TEST_F(FilesystemOwedTest, PastTheBoundTheExtentsAreAskedInstead) {  // M.4
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  pieces.cut_off();
+  ASSERT_TRUE(write(handle, 0, pattern(5000, 1)).ok());
+  EXPECT_EQ(fault_of(flush(handle)), Fault::timed_out);
+  EXPECT_EQ(fault_of(flush(handle)), Fault::timed_out);
+  pieces.copies_come();
+  pieces.spreads.clear();
+  EXPECT_TRUE(good(flush(handle)));
+  std::set<uint64_t> places;
+  for (const auto& spread : pieces.spreads) {
+    for (const data::LaidPiece& piece : spread) places.insert(piece.place.offset);
+  }
+  EXPECT_EQ(places, (std::set<uint64_t>{0, 1024, 2048, 3072, 4096}));
+}
+
 class FilesystemLockTest : public FilesystemTest {
  protected:
   using Answered = std::optional<Outcome<Reply<Nothing>>>;
@@ -2005,6 +2175,20 @@ TEST_F(FilesystemNameTest, ANameTheEngineRefusesAsksForNoLock) {
   ASSERT_TRUE(got->has_value() && (*got)->ok());
   EXPECT_NE((*got)->value.error, Error::none);
   EXPECT_EQ(own_locks.registers.changes, 0);
+}
+
+TEST_F(FilesystemLockTest, AFlushShortOfItsCopiesDoesNotRecordTheLock) {  // M.4, M.16
+  const meta::Ino ino = make("f");
+  const Handle handle = opened(ino);
+  ASSERT_TRUE(locked(handle, ask(process, lock::Mode::write)));
+  ASSERT_TRUE(write(handle, 0, text("hello")).ok());
+  pieces.cut_off();
+  EXPECT_EQ(flush(handle).fault, Fault::timed_out);
+  EXPECT_EQ(own_locks.fence.publishes, 0);
+  pieces.copies_come();
+  const auto out = flush(handle);
+  EXPECT_TRUE(out.ok() && out.value.ok()) << out.message;
+  EXPECT_EQ(own_locks.fence.publishes, 1);
 }
 
 TEST_F(FilesystemLockTest, ATestReportsTheLockInTheWay) {  // P.3
