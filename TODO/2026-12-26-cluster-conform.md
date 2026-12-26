@@ -69,7 +69,7 @@ Each is a forced test seen red, then green; the suite once; `check`.
    - While a table's set is in its lease wait, no new lock is granted from that table. A holder told of the loss reads its
      tables there again and writes back what is missing, under its live lease; where another has it, or it cannot do so before
      the wait can end, its lock is lost (EIO).
-   - Asked of Dannan, through LDC (2026-12-26): (1) an ordinary decided answer tells the time left of its set's lease wait; (2) a
+   - To ask of Dannan, through LDC (two sends on 2026-12-26 failed, delivery not confirmed; send again): (1) an ordinary decided answer tells the time left of its set's lease wait; (2) a
      member that still holds the list's lease is told `set_reformed` within a stated bound, shorter than the wait, and can
      tell which registers it touches, also after a restart. No code before the answer.
    The floor (M.16) may be lost too, so the next holder may miss waiting for a write: to be said in M.16.
