@@ -44,8 +44,8 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   tell LDC. Of 2d, `OpenSessions::founded` (5ff1222) and `lock::RegisterLocks::founded` are written with their tests and are in the
   same run; the other classes a node keeps are settled in the paper and need nothing. Left of 2d: the engine's part, which waits for
   Dagda's answer, asked through LDC, on what an open space does when a former member joins and its store is rebound (on a node going
-  on the spaces, heads and inode numbers are kept, so nothing is in question there). Now: piece 4a, a mount's wait bounded, worked out
-  in the paper, nothing written; on a branch of its own off `feature/client-founding`, which must stay clean for its run.
+  on the spaces, heads and inode numbers are kept, so nothing is in question there). Piece 4a, a mount's wait bounded (C.7), is
+  written on the same branch, not compiled, and proved by the same run. Next: the rest of piece 4, the write levels.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
@@ -416,7 +416,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 6. Real mounts on Linux and on macOS (macFUSE).
 7. Collection: a Dagda domain per filesystem, with Ath as its reachability provider. Reason: fits Dagda's one
    provider per domain and seals each filesystem apart.
-8. A mount cut off from its cluster waits and retries until it returns or the request is interrupted; failing at
+8. (Overruled by 116 in its default.) A mount cut off from its cluster waits and retries until it returns or the request is interrupted; failing at
    the deadline is a per-mount setting. Reason: no spurious errors, as with a hard NFS mount.
 9. Macha's cutover is a one-time migration, never a permanent reader of the old format: compact to one full record
    and one head, migrate tree nodes, head, heads file and tombstone batches; drop and rebuild checkpoints, seeds and
@@ -1136,3 +1136,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      The lease is now a count in an ordinary register, which the cluster's lease wait does not cover, and a period's wait of
      Ath's own is not enough: a holder whose table record alone was lost goes on renewing. Leases and tables share one space.
      While its set's lease wait runs no new lock is granted, and a holder has one term to put its locks back or lose them (EIO).
+116. **A mount waits 30 seconds for a cluster out of reach, then answers EIO; a blocking lock request has no bound (Ath,
+     2026-12-26).** Reason: Tom ruled a bounded wait, an option that may be nought and is never without end, and blocking locks as
+     POSIX. The length is Ath's: it is the deadline one engine call already has.
