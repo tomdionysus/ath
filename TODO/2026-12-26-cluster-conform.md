@@ -230,9 +230,15 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     Once begun: `_holds`, `_leases` and `_undecided` are cleared, the clock is Begin's answer's, and every request naming an inode,
     under way or queued, answers `io` (in doubt if it was sent). `io` is M.36's answer for bytes not to be asked for again, so
     the file's descriptors are told by `fsync` and `close` with no new path. Requests naming none are sorted as at a move.
-  - The session then calls one function, given to `start()`, on its strand and before it serves, with Begin's answer. The root
-    wires it to `RemoteVolume`, then `RemoteLocks`, then `fs::Filesystem`, then the mount.
-  - Foundings are counted. `RemoteVolume::ask` gives the count its proofs were kept under, and the session answers `io` to a
+  - What gives up something (Release, Unlock, ForgetHolder) is answered as made instead, there being nothing of it left. Until
+    the session has begun in the other founding nothing is dropped or seen of it, so a client that fails there and finds its
+    old store node again goes on as it was.
+  - `serve()` of the door takes the founding, not `find`: whoever serves a client knows which founding its state is of, and one
+    let in just before a new founding would be told the old one. An id no welcome carries is refused there.
+  - The session then calls one function, given to `watch()`, on its strand and before it serves, with Begin's answer. Not to
+    `start()`: `RemoteVolume` is made from start's answer, and a founding in between would be told to nobody; `watch()` tells the
+    last one at once. The root wires it to `RemoteVolume`, then `RemoteLocks`, then `fs::Filesystem`, then the mount.
+  - Foundings are counted. `RemoteVolume::ask` gives the count its proofs were kept under (`RemoteSession::Proven`), and the session answers `io` to a
     request of an earlier count, so that one asked while it changed is not sent. A request on the root then may answer `io` once.
   - `RemoteVolume` drops every proof and takes the new root and its proof. A number may be learnt again, under the same
     generation, while the kernel and old handles still hold it. So: a pin carries its count, and an unpin of an earlier one does

@@ -42,9 +42,10 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   `check`) and releases them. Results: `build/conform/hello-{red,green,suite,check}.out`. Until it ends nothing in that worktree
   is edited. Then: record, push, tell LDC the counts; then the root's list of volumes.
   2c and 2d go in `build/wt-founding`, branch `feature/client-founding`, off that branch, behind a fake of the founding; it is
-  rebased if the hello's branch changes. The design is settled (the conforming paper, under 2c); no code yet. Order: the welcome
-  that carries the founding (`client/hello`, `connection`, `stream_connection`, `client_door`), `RemoteSession`, `RemoteVolume`,
-  `RemoteLocks`, `Filesystem`, the mount; each rule a forced test, red first.
+  rebased if the hello's branch changes. The design is settled (the conforming paper, under 2c). Written, not compiled, not pushed:
+  the welcome that carries the founding, with its tests (9fd96cd), and `RemoteSession` (cf97e09), whose tests are to be written.
+  `RemoteVolume` still asks in the old form, so the branch does not build yet. Next, in order: the session's tests, `RemoteVolume`,
+  `RemoteLocks`, `Filesystem`, the mount; then the broken forms for the reds, and one run on a node.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
   Dannan, to be corrected if wrong. HOLD from Dannan: no change over several keys or several sets; Ath uses none.
