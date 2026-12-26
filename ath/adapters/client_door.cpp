@@ -19,8 +19,8 @@ namespace asio = boost::asio;
 
 using client::Welcome;
 
-ClientDoor::ClientDoor(std::map<volume::VolumeId, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log)
-    : _shared(std::make_shared<const Shared>(Shared{std::move(volumes), limits, std::move(log)})), _schedule(std::move(schedule)) {}
+ClientDoor::ClientDoor(Find find, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log)
+    : _shared(std::make_shared<const Shared>(Shared{std::move(find), limits, std::move(log)})), _schedule(std::move(schedule)) {}
 
 void ClientDoor::accept(std::shared_ptr<dannan::listen::Stream> stream) {
   const auto executor = stream->get_executor();
@@ -87,13 +87,17 @@ void ClientDoor::Client::greeted(const data::Bytes& message) {
     _state = State::over;
     return _messages->abort();
   }
-  const auto volume = _shared->volumes.find(hello->volume);
-  if (volume == _shared->volumes.end()) {
-    _shared->log.info("a client asked for a volume that is not served here");
+  auto found = _shared->find(hello->volume);
+  if (found.ended) {
+    _shared->log.info("a client asked for volume " + to_string(hello->volume) + ", which has ended");
+    return send_off(Welcome::refused);
+  }
+  if (!found.volume) {
+    _shared->log.info("a client asked for volume " + to_string(hello->volume) + ", which is not served here");
     return send_off(Welcome::unavailable);
   }
   _state = State::admitting;
-  _volume = &volume->second;
+  _volume = std::move(found.volume);
   _session = hello->session;
   std::optional<client::Thumbprint> certificate;
   if (const auto& given = _stream->client_certificate()) certificate = _certificate = given->thumbprint;
@@ -111,7 +115,8 @@ void ClientDoor::Client::admitted(const dannan::contract::Outcome<meta::Reply<cl
   if (!got.value.ok()) return send_off(Welcome::refused);
   _state = State::let_in;
   _capability = got.value.value;
-  _volume->let_in(shared_from_this());
+  const auto volume = std::exchange(_volume, nullptr);
+  volume->let_in(shared_from_this());
 }
 
 void ClientDoor::Client::requested(const data::Bytes& message, const std::shared_ptr<MessageStream::Hold>& hold) {

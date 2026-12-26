@@ -445,7 +445,8 @@ with these. "Its store node" is the one it is connected to.
     of that generation. A capability is not changed once issued: other terms are another capability. Revoking is for good.
     Issuing one also removes up to 16 of those that ended a day ago or more, by the issuing node's clock.
   - **A client names the volume it is for by the volume's identity**, never by its name. A store node that does not serve
-    that volume answers that it cannot serve the client now, and the client tries another.
+    that volume answers that it cannot serve the client now, and the client tries another. One that knows the volume has
+    ended refuses the client. A volume made or ended while the node runs is served, or refused, from then on.
   - **A client is admitted** only with the certificate the capability was issued to, while it is neither revoked nor
     ended and its proof is right. The proof is over the volume's identity too, so one volume's capability is no use on
     another, one of the same name included.

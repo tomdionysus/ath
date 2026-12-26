@@ -77,12 +77,12 @@ struct Guest {
 class ClientDoorTest : public ::testing::Test {
  protected:
   ClientDoorTest() {
-    std::map<volume::VolumeId, ClientDoor::Volume> volumes;
-    volumes.emplace(media, ClientDoor::Volume{_capabilities, [this](std::shared_ptr<ClientDoor::Client> client) {
-                                                let_in.push_back(client);
-                                                if (serves) serve(client);
-                                              }});
-    _door = std::make_unique<ClientDoor>(std::move(volumes), ClientDoor::Limits{10s, 30s, window}, _tasks.schedule(), _log);
+    volumes[media].volume = volume();
+    const auto find = [this](const volume::VolumeId& id) {
+      const auto found = volumes.find(id);
+      return found == volumes.end() ? ClientDoor::Found{} : found->second;
+    };
+    _door = std::make_unique<ClientDoor>(find, ClientDoor::Limits{10s, 30s, window}, _tasks.schedule(), _log);
     _listener.start(_io.get_executor(), [this](std::shared_ptr<Stream> stream) { _door->accept(std::move(stream)); });
 
     client::Capability terms;
@@ -101,6 +101,13 @@ class ClientDoorTest : public ::testing::Test {
     }
     boost::asio::post(_io, [this] { _listener.stop(); });
     _tasks.drain();
+  }
+
+  std::shared_ptr<const ClientDoor::Volume> volume() {
+    return std::make_shared<const ClientDoor::Volume>(ClientDoor::Volume{_capabilities, [this](std::shared_ptr<ClientDoor::Client> client) {
+                                                                           let_in.push_back(client);
+                                                                           if (serves) serve(client);
+                                                                         }});
   }
 
   void serve(const std::shared_ptr<ClientDoor::Client>& client) {
@@ -164,6 +171,8 @@ class ClientDoorTest : public ::testing::Test {
   client::Capabilities _capabilities{{_store, _mac, _entropy, _wall}, dannan::crypto::Secret(std::vector<uint8_t>(32, 1)), media, false, _log};
   client::Capability issued;
 
+  // What this node knows of each volume.
+  std::map<volume::VolumeId, ClientDoor::Found> volumes;
   bool serves = true;
   std::vector<std::shared_ptr<ClientDoor::Client>> let_in;
   Numbers asked;
@@ -243,6 +252,27 @@ TEST_F(ClientDoorTest, ANodeThatCannotTellRefusesNobody) {
     EXPECT_EQ(guest->ended, 1U);
   }
   EXPECT_TRUE(let_in.empty());
+}
+
+TEST_F(ClientDoorTest, AVolumeIsServedFromItsMakingToItsEndAndOneThatEndedIsRefused) {
+  const auto told_of_media = [this] { return connect(hello()).heard; };
+  const auto held = volumes.at(media);
+  volumes.erase(media);
+  EXPECT_EQ(told_of_media(), told(Welcome::unavailable));
+  volumes[media] = held;
+  EXPECT_EQ(told_of_media(), told(Welcome::welcome));
+  volumes[media] = {nullptr, true};
+  EXPECT_EQ(told_of_media(), told(Welcome::refused));
+  EXPECT_EQ(let_in.size(), 1U);
+}
+
+TEST_F(ClientDoorTest, TheDoorKeepsNoVolumeOnceItsClientIsHandedOn) {
+  serves = false;
+  const std::weak_ptr<const ClientDoor::Volume> held = volumes.at(media).volume;
+  connect(hello());
+  ASSERT_EQ(let_in.size(), 1U);
+  volumes.erase(media);
+  EXPECT_TRUE(held.expired());
 }
 
 TEST_F(ClientDoorTest, WhatIsNoHelloEndsTheConnection) {

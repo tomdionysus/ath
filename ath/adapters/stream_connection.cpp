@@ -106,7 +106,8 @@ class StreamConnection::Link : public std::enable_shared_from_this<Link> {
     if (!welcome) return fail(Fault::invalid, "the store node did not answer the hello as this version does");
     switch (*welcome) {
       case client::Welcome::refused:
-        return fail(Fault::refused, "the store node refuses this client: its capability is not there, has ended, or is another certificate's");
+        return fail(Fault::refused,
+                    "the store node refuses this client: its volume has ended, or its capability is not there, has ended, or is another certificate's");
       case client::Welcome::unavailable:
         return fail(Fault::unavailable, "the store node cannot serve the volume now");
       case client::Welcome::welcome:

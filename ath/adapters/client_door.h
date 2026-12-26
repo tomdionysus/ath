@@ -12,7 +12,8 @@
 //
 // A stranger costs little. Until a client is served, one message is read from it, no longer than a hello,
 // and one deadline is on all of it: what has not come to being served by then is ended. A client is told
-// only that it is welcome, refused, or that this node cannot serve it now, which another may.
+// only that it is welcome, refused, or that this node cannot serve it now, which another may. One for a
+// volume that has ended is refused: no other node would serve it, now or later.
 //
 // A client that is served is still not trusted. What is no request ends its connection. What is held for
 // it is bounded: its requests until each is answered, what those that read ask for, and the answers not
@@ -21,7 +22,6 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
-#include <map>
 #include <memory>
 #include <string>
 
@@ -59,16 +59,25 @@ class ClientDoor {
     LetIn let_in;
   };
 
-  // By the volume's identity. The capabilities, and what is let in to, outlive every stream accepted; this
-  // need not.
-  ClientDoor(std::map<volume::VolumeId, Volume> volumes, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log);
+  // What this node says of a volume: it is served, or it is known here to have ended, or neither.
+  struct Found {
+    std::shared_ptr<const Volume> volume;
+    bool ended = false;
+  };
+  // Asked as each client says its hello, on its stream's executor, since volumes are made and ended while
+  // the door is open. Thread-safe, and waits on nothing. The door holds what it is given until the client
+  // is handed on or gone, so whoever ends a volume may let go of it at once.
+  using Find = std::function<Found(const volume::VolumeId&)>;
+
+  // `find`, and what it reads, outlive every stream accepted; this need not.
+  ClientDoor(Find find, Limits limits, dannan::contract::Schedule schedule, dannan::status::ScopedLogger log);
 
   // Takes a stream of tls_for_clients. On the stream's executor.
   void accept(std::shared_ptr<dannan::listen::Stream> stream);
 
  private:
   struct Shared {
-    const std::map<volume::VolumeId, Volume> volumes;
+    const Find find;
     const Limits limits;
     const dannan::status::ScopedLogger log;
   };
@@ -123,7 +132,8 @@ class ClientDoor::Client : public std::enable_shared_from_this<Client> {
 
   // The rest is the stream's executor's.
   State _state = State::hello;
-  const Volume* _volume = nullptr;
+  // Held only until the client is handed on.
+  std::shared_ptr<const Volume> _volume;
   // Keeps what follows the hello unread until the client is served.
   std::shared_ptr<MessageStream::Hold> _unread;
   Asked _asked;
