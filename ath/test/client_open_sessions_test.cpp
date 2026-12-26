@@ -6,7 +6,8 @@
 //
 
 // Which open sessions a store node ends (design 4.3): those of a capability revoked, wherever and
-// whenever it was, and those of one that has ended, and no others. A store that cannot answer ends
+// whenever it was, those of one that has ended, and at a new founding of the cluster (decision 109) those
+// of the last, whenever they are opened, and no others. A store that cannot answer ends
 // nobody and is asked again; a session closed, or a node stopping, is left alone.
 
 #include <gtest/gtest.h>
@@ -37,6 +38,8 @@ class OpenSessionsTest : public ::testing::Test {
   static constexpr Thumbprint bob{2};
   using Ended = std::vector<meta::SessionId>;
 
+  void SetUp() override { sessions.founded("one"); }
+
   Capability issued(const Thumbprint& to, std::chrono::milliseconds lasts = 1h) {
     Capability terms;
     terms.root = {5, 6};
@@ -50,8 +53,8 @@ class OpenSessionsTest : public ::testing::Test {
     tasks.drain();
     return out;
   }
-  void open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate) {
-    sessions.open(id, capability, certificate, [this, id] { ended.push_back(id); });
+  void open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate, const std::string& founding = "one") {
+    sessions.open(id, capability, certificate, founding, [this, id] { ended.push_back(id); });
     tasks.drain();
   }
   void head_moves() {
@@ -169,6 +172,26 @@ TEST_F(OpenSessionsTest, ASessionClosedIsNotEnded) {
   tasks.drain();
   EXPECT_TRUE(closed);
   EXPECT_EQ(ended, Ended{2});
+}
+
+TEST_F(OpenSessionsTest, ANewFoundingEndsTheSessionsOfTheLast) {  // decision 109
+  const Capability capability = issued(alice);
+  open(1, capability, alice);
+  open(2, issued(bob), bob);
+  // Told again of the one it is in.
+  sessions.founded("one");
+  tasks.drain();
+  EXPECT_EQ(ended, Ended{});
+  sessions.founded("two");
+  tasks.drain();
+  EXPECT_EQ(ended, (Ended{1, 2}));
+  open(3, capability, alice, "two");
+  EXPECT_EQ(ended, (Ended{1, 2}));
+  // Welcomed before the change, and opened after it.
+  open(4, capability, alice, "one");
+  EXPECT_EQ(ended, (Ended{1, 2, 4}));
+  head_moves();
+  EXPECT_EQ(ended, (Ended{1, 2, 4}));
 }
 
 TEST_F(OpenSessionsTest, NothingIsEndedOrReadOnceStopped) {

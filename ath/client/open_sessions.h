@@ -7,7 +7,8 @@
 
 #pragma once
 
-// The sessions open on a store node, each ended when its capability is no longer good (design 4.3).
+// The sessions open on a store node, each ended when its capability is no longer good (design 4.3), or when
+// the cluster is founded again.
 //
 // A capability is read when its client connects, and a revocation may come at any time after, from any
 // node. So each time the head of the volume moves, the capability of every open session is read again,
@@ -19,6 +20,10 @@
 // lock waited for for ever would be waited for still. So the end of each is kept here by the clock,
 // whether or not the capability can be read.
 //
+// A session belongs to the founding its client was told at its welcome (ath/client/hello.h). In another, its
+// inodes and opens name nothing, so it is ended; the client connects again and is told the new one. Each is
+// opened with its founding, since the change may come between its welcome and its opening.
+//
 // Thread safety: every member may be called from any thread; the state is the strand's alone.
 
 #include <chrono>
@@ -29,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -63,9 +69,13 @@ class OpenSessions {
   OpenSessions(const OpenSessions&) = delete;
   OpenSessions& operator=(const OpenSessions&) = delete;
 
-  // The session `id`, not open yet, was admitted under `capability` with `certificate`. `end` is called
-  // on the strand, once at most, when it is to be ended; it is then no longer open here.
-  void open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate, std::function<void()> end);
+  // The volume is served in this founding from here on: every session of another is ended. Called before
+  // the first session is opened, and at a new founding before any client is served in it.
+  void founded(std::string founding);
+  // The session `id`, not open yet, was admitted under `capability` with `certificate`, and its client
+  // welcomed in `founding`. `end` is called on the strand, once at most, when it is to be ended; it is then
+  // no longer open here.
+  void open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate, std::string founding, std::function<void()> end);
   // The session is over, or was never open. Once this has answered, its `end` is not called.
   void close(meta::SessionId id, Executor executor, Done done);
 
@@ -82,6 +92,7 @@ class OpenSessions {
   struct Open {
     Key key;
     uint64_t expires_ms = 0;
+    std::string founding;
     std::function<void()> end;
   };
 
@@ -103,6 +114,7 @@ class OpenSessions {
   const Timing _timing;
   const dannan::status::ScopedLogger _log;
 
+  std::string _founding;
   std::map<meta::SessionId, Open> _open;
   // The look under way: what it has still to read, and whether any could not be.
   bool _looking = false;

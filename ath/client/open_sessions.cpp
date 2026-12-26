@@ -25,10 +25,20 @@ OpenSessions::OpenSessions(Capabilities& capabilities, const dannan::contract::W
       _log(std::move(log)),
       _wait(timing.first_wait) {}
 
-void OpenSessions::open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate, std::function<void()> end) {
-  boost::asio::post(_strand, [this, id, key = Key{capability.id, certificate}, expires_ms = capability.expires_ms, end = std::move(end)]() mutable {
+void OpenSessions::founded(std::string founding) {
+  boost::asio::post(_strand, [this, founding = std::move(founding)]() mutable {
     if (*_stopped) return;
-    _open.insert_or_assign(id, Open{key, expires_ms, std::move(end)});
+    _founding = std::move(founding);
+    end_those([this](const Open& open) { return open.founding != _founding; });
+  });
+}
+
+void OpenSessions::open(meta::SessionId id, const Capability& capability, const Thumbprint& certificate, std::string founding, std::function<void()> end) {
+  Open open{{capability.id, certificate}, capability.expires_ms, std::move(founding), std::move(end)};
+  boost::asio::post(_strand, [this, id, open = std::move(open)]() mutable {
+    if (*_stopped) return;
+    if (open.founding != _founding) return open.end();
+    _open.insert_or_assign(id, std::move(open));
     look();
   });
 }
