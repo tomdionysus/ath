@@ -357,10 +357,15 @@ P.1 and P.5, T.6 only where a mount asks for it (M.19), and these additions.
   dropped.
 - **M.25** An unlinked file's extent and attribute entries are left for collection rather than removed in the commit
   that unlinks it.
-- **M.26** A volume holds one record, written at founding and never changed: its extent size, the largest piece and
+- **M.26** A volume is known by its identity, never by its name, and one node makes it. It holds one record, written
+  then and never changed: its extent size, the largest piece and
   every node's store extent size, a power of two from 4 KiB to 64 MiB; and the limits of Part 1 that can be set.
   Every node judges an operation by the record's limits. A node whose configured extent size differs
   from the record refuses to start, and two heads holding different records are of two volumes and never merge.
+  Only the node that makes a volume writes its first head: a second one made elsewhere would give one inode prefix to two
+  nodes (M.18), and would show an empty root for files that are only out of reach. The cost: a node that knows of a volume
+  and has never held a head of it cannot serve it until it reaches a node that has one. Cut off from the rest, it goes on
+  serving every volume it holds.
 - **M.27** A file holds any number of extended attributes, each an entry of its own keyed by the file and the name,
   so a change rewrites only the attribute it names. They merge with the file's
   other attributes (M.24).

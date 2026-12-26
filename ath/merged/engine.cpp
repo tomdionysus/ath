@@ -27,12 +27,8 @@ using dannan::contract::Outcome;
 using meta::Error;
 using meta::Reply;
 
-dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, const Volume& volume,
+dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, const NodeId& maker, const Edit::Root& root, const Volume& volume,
                              int64_t time_ns) {
-  std::sort(founders.begin(), founders.end());
-  if (founders.empty()) throw std::invalid_argument("merged founding: no founder");
-  if (std::adjacent_find(founders.begin(), founders.end()) != founders.end()) throw std::invalid_argument("merged founding: a founder named twice");
-  if (founders.size() > prefix_max) throw std::invalid_argument("merged founding: more founders than prefixes");
   if (const auto fault = volume_fault(volume)) throw std::invalid_argument("merged founding: " + *fault);
 
   // The root is inode 1, under prefix 0: founding numbers nothing.
@@ -41,8 +37,7 @@ dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& node
   if (!made.found_volume(volume).ok()) throw std::logic_error("merged founding: the volume record was not made");
   Head head;
   head.root = tree.update(tree.build({}, nodes), nodes, made.changes());
-  Prefix prefix = 0;
-  for (const NodeId& founder : founders) head.prefixes[++prefix] = founder;
+  head.prefixes[1] = maker;
   return std::make_shared<const Head>(std::move(head));
 }
 

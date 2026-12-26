@@ -56,12 +56,11 @@
 
 namespace ath::merged {
 
-// The head a space of these founders starts from (SpaceSpec::founding, decision 29): the root
-// directory, owned as `root` says, with its times at `time_ns`, the volume's record (decision 45),
-// and prefixes 1..N to the founders in NodeId order. A function of its arguments alone, so founders
-// configured alike build one head. Throws std::invalid_argument for no founder, a founder named
-// twice, more than prefix_max, or a volume record that cannot be stored.
-dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, std::vector<NodeId> founders, const Edit::Root& root, const Volume& volume,
+// The head a volume starts from (SpaceSpec::founding), built on the one node that makes it
+// (decision 109): the root directory, owned as `root` says, with its times at `time_ns`, the volume's
+// record (decision 45), and prefix 1 to `maker`. Every other node claims its own (decision 48).
+// Throws std::invalid_argument for a volume record that cannot be stored.
+dagda::heads::State founding(const Tree& tree, dagda::heads::TreeNodeStore& nodes, const NodeId& maker, const Edit::Root& root, const Volume& volume,
                              int64_t time_ns);
 
 // The namespace's Heads space, as the engine uses it: the port, so a test runs the engine on a fake.

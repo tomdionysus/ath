@@ -10,8 +10,7 @@
 // opens it (ath/node/space.h), an Engine over it through SpaceHeads. Metadata only (decision 33).
 // Macha's multi-node cases, as they land in Ath. What it proves:
 //
-//   Decision 29   founders configured alike found one volume: every node answers its record and
-//                 its root as the settings say.
+//   Decision 45   every node answers the volume's record and its root as they were made.
 //   M.1, M.3      a change acknowledged on one node is seen on every node, and the nodes come to
 //                 one head.
 //   M.7, M.8      changes made on both sides of a split are all there once it heals, and a name
@@ -26,13 +25,14 @@
 //   M.8           two sides that diverged are reconciled by one merge while every node reads.
 //   M.1           a peer that hears and never answers costs no commit after the first its wait.
 //   M.7, M.8      three nodes each cut off from the others reconcile to one namespace.
-//   M.3           a new node that founded nothing takes a gone founder's place: it adopts the
-//                 founders' head unmoved, recovers the namespace, makes nothing while it holds no
+//   M.3           a new node that founded nothing takes a gone node's place: it adopts the
+//                 volume's head unmoved, recovers the namespace, makes nothing while it holds no
 //                 prefix, and commits once it has claimed one.
-//   Decision 48   that node claims the prefix after the founders' once, a policy commit puts it in
-//                 the head, and no founder claims.
-//   Decision 81   a node told the volume's name and not its founders does the same, founds nothing
-//                 alone, and keeps no founder from founding.
+//   Decision 48   that node claims the next prefix once, a policy commit puts it in the head, and
+//                 no node that holds one claims.
+//   Decision 109  one node makes the volume and every other joins it, each claiming the next prefix as
+//                 it first makes something; a node up before the maker founds nothing alone, and does
+//                 not keep the maker from founding.
 //   M.16          the locks' fence on the real heads (HeadFence): a clock published on one node
 //                 covers what was committed there before the call, a node that reached it reads all
 //                 of that at once, and one that cannot is told so at the deadline.
@@ -65,6 +65,7 @@
 #include "ath/merged/space_heads.h"
 #include "ath/node/space.h"
 #include "ath/test/fakes/merged_fakes.h"
+#include "ath/volume/catalogue.h"
 #include "dagda/context.h"
 #include "dagda/node.h"
 #include "dagda/test/fixtures/sim_nodes.h"
@@ -130,8 +131,8 @@ struct Rig {
 
 class MergedNodesTest : public ::testing::Test {
  protected:
-  // `total` simulated nodes, the first `node_count` the volume's founders; the rest start only
-  // when a test starts them.
+  // `total` simulated nodes, the first `node_count` holding a prefix from the start; the rest start
+  // only when a test starts them.
   explicit MergedNodesTest(size_t total = node_count)
       : world(47), nodes(world, total, faults_of(), 0, 0, false), joined(joined_of(prefixes, nodes)), stores(nodes, options_of(*this)) {}
 
@@ -160,27 +161,29 @@ class MergedNodesTest : public ::testing::Test {
     out.keeps_backend = true;
     // Maintenance founds the space and merges the heads.
     out.maintenance = true;
-    out.configure = [&test](size_t i, dagda::NodeOptions& options) {
-      options.spaces = {node::space_spec(test.parts, test.volume_of(i), test.joined.at(i)->joining)};
-    };
+    out.configure = [&test](size_t i, dagda::NodeOptions& options) { options.spaces = {test.spec_of(i)}; };
     return out;
   }
 
-  // The volume as node `i` is configured with it: every node alike, unless a test says otherwise.
-  virtual node::VolumeSettings volume_of(size_t) const { return volume(); }
-
-  // The volume, its founders the first three nodes.
-  node::VolumeSettings volume() const {
-    node::VolumeSettings out;
-    out.name = "shared";
-    out.extent_size = uint64_t{1} << 20;
-    out.founders.assign(nodes.ids().begin(), nodes.ids().begin() + node_count);
-    out.founded_ns = int64_t{1790000000} * 1'000'000'000;
-    out.root = Edit::Root{990, 991, 0750};
-    return out;
+  // The volume's space as node `i` opens it. Here the first three nodes start from the head as it
+  // stands once each of them has joined; how a volume comes to that head is MergedJoinerTest's.
+  virtual dagda::heads::SpaceSpec spec_of(size_t i) {
+    auto spec = node::space_spec(parts, volume_id, std::nullopt, joined.at(i)->joining);
+    if (i < node_count) {
+      const std::vector<NodeId> holders(nodes.ids().begin(), nodes.ids().begin() + node_count);
+      spec.founding = [held = parts, holders, made = founding_by(holders.front())](dagda::heads::TreeNodeStore& store) {
+        return test::joined_head(held->tree, store, holders, made.root, made.record, made.time_ns);
+      };
+    }
+    return spec;
   }
 
-  // Starts the founders, waits for each to know the others, and builds each one's engine.
+  // What `maker` writes as it makes the volume.
+  static node::Founding founding_by(NodeId maker) {
+    return {maker, Edit::Root{990, 991, 0750}, Volume{uint64_t{1} << 20}, int64_t{1790000000} * 1'000'000'000};
+  }
+
+  // Starts the first three nodes, waits for each to know the others, and builds each one's engine.
   void start() {
     for (size_t i = 0; i < node_count; ++i) nodes.start(i);
     ASSERT_TRUE(run_paced(world, [&] { return everyone_knows_everyone(); })) << "the nodes never formed";
@@ -188,7 +191,7 @@ class MergedNodesTest : public ::testing::Test {
     for (size_t i = 0; i < node_count; ++i) build(i);
   }
 
-  dagda::heads::Space* space_of(size_t i) { return stores.node(i).spaces()->find(stores.api(i).heads().id_of(node::space_name("shared"))); }
+  dagda::heads::Space* space_of(size_t i) { return stores.node(i).spaces()->find(stores.api(i).heads().id_of(node::space_name(volume_id))); }
 
   // Builds node `i`'s engine on its space, as athd does once the node is up.
   void build(size_t i) {
@@ -330,6 +333,7 @@ class MergedNodesTest : public ::testing::Test {
   }
 
   const std::shared_ptr<const node::MergedParts> parts = std::make_shared<const node::MergedParts>();
+  const volume::VolumeId volume_id = volume::VolumeId::parse("00112233445566778899aabbccddeeff").value();
   World world;
   SimNodes nodes;
   // The agreement's register of the volume's prefixes (decision 48), and each node's claim on it.
@@ -339,7 +343,7 @@ class MergedNodesTest : public ::testing::Test {
   std::vector<std::unique_ptr<Rig>> rigs;
 };
 
-TEST_F(MergedNodesTest, FoundersConfiguredAlikeFoundOneVolume) {
+TEST_F(MergedNodesTest, EveryNodeAnswersTheVolumeAsItWasMade) {
   start();
   for (size_t n = 0; n < node_count; ++n) {
     SCOPED_TRACE("node " + std::to_string(n));
@@ -725,15 +729,15 @@ TEST_F(MergedNodesTest, ThreeSidesApartReconcileToOneNamespace) {
   for (size_t n = 1; n < node_count; ++n) EXPECT_TRUE(names(n, root_ino, "same", chosen->ino)) << "node " << n;
 }
 
-// Three founders and a fourth node, configured with the same volume, that founded nothing.
+// Three nodes that hold a prefix and a fourth that founded nothing.
 class MergedReplacementTest : public MergedNodesTest {
  protected:
   MergedReplacementTest() : MergedNodesTest(node_count + 1) {}
 
-  // A founder goes for good and the new node starts in its place. It takes the founders' head as it
+  // A node goes for good and the new one starts in its place. It takes the volume's head as it
   // is (a volume founded of its own would have to be merged, and the head would move), and recovers
   // the whole namespace.
-  void replace_a_founder() {
+  void replace_a_node() {
     start();
     dir = make(0, root_ino, "dir", Type::directory);
     ASSERT_TRUE(dir);
@@ -750,7 +754,7 @@ class MergedReplacementTest : public MergedNodesTest {
     EXPECT_TRUE(eventually([&] {
       const auto held = space_of(fresh)->replica().accepted_heads();
       return held.size() == 1 && held.front().hash == before;
-    })) << "the new node never held the founders' head";
+    })) << "the new node never held the volume's head";
     EXPECT_TRUE(same_head(0, fresh) && space_of(0)->replica().accepted_heads().front().hash == before) << "joining moved the head";
     EXPECT_TRUE(eventually([&] { return names(fresh, root_ino, "dir", dir->ino) && names(fresh, dir->ino, "inner", inner->ino); }))
         << "the new node never recovered the namespace";
@@ -764,27 +768,38 @@ class MergedReplacementTest : public MergedNodesTest {
   std::optional<Attr> inner;
 };
 
-// Three founders and a fourth node told the volume's name and not its founders (decision 81).
+// One node makes the volume and every other joins it, as athd opens the space (decision 109).
 class MergedJoinerTest : public MergedReplacementTest {
  protected:
-  // The node that joins; the other three are the founders.
-  size_t joiner = fresh;
+  size_t maker = 0;
 
-  node::VolumeSettings volume_of(size_t i) const override {
-    auto out = volume();
-    out.founders.clear();
-    if (i == joiner) {
-      out.founded_ns = 0;
-      out.root = Edit::Root{};
-      return out;
-    }
-    for (size_t n = 0; n < nodes.size(); ++n)
-      if (n != joiner) out.founders.push_back(nodes.id(n));
-    return out;
+  dagda::heads::SpaceSpec spec_of(size_t i) override {
+    std::optional<node::Founding> founding;
+    if (i == maker) founding = founding_by(nodes.id(i));
+    return node::space_spec(parts, volume_id, founding, joined.at(i)->joining);
+  }
+
+  // Founds the volume on its maker, as the act of making it does. The call waits on the network, which
+  // moves only while the world is stepped. Whether it returned with no error.
+  bool found() {
+    std::atomic<bool> finished{false};
+    std::string why;
+    std::thread caller([&] {
+      try {
+        node::found(*space_of(maker));
+      } catch (const std::exception& error) {
+        why = error.what();
+      }
+      finished = true;
+    });
+    (void)run_paced(world, [&] { return finished.load(); }, std::chrono::minutes(2));
+    caller.join();
+    if (!why.empty()) ADD_FAILURE() << "the maker could not found the volume: " << why;
+    return why.empty();
   }
 };
 
-// The locks' fence on each founder's space, its work on a pool of its own, as athd gives it.
+// The locks' fence on each node's space, its work on a pool of its own, as athd gives it.
 class HeadFenceTest : public MergedNodesTest {
  protected:
   using Clock = dagda::heads::HeadClock;
@@ -949,7 +964,7 @@ TEST_F(HeadFenceTest, APublishAskedDuringAnotherCoversWhatWasCommittedBetween) {
   EXPECT_TRUE(covers(published.value, between));
 }
 
-// Three founders with their fences, as running nodes hold them, and two nodes that join after.
+// Three nodes with their fences, as running nodes hold them, and two nodes that join after.
 class GrownFenceTest : public HeadFenceTest {
  protected:
   GrownFenceTest() : HeadFenceTest(node_count + 2) {}
@@ -1027,11 +1042,11 @@ TEST_F(GrownFenceTest, AMemberThatIsDownStillCounts) {
   EXPECT_EQ(refused.fault, dannan::contract::Fault::unavailable) << "published with two of five holding it";
 }
 
-// rpc_cluster's replacement node, its first half: a new node, not a founder, adopts the volume the
-// founders made and recovers the namespace, and until it holds a prefix of its own (here its claim
+// rpc_cluster's replacement node, its first half: a new node adopts the volume as the
+// others hold it and recovers the namespace, and until it holds a prefix of its own (here its claim
 // cannot be had) it makes nothing: read_only (decision 29).
 TEST_F(MergedReplacementTest, ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPrefix) {
-  ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+  ASSERT_NO_FATAL_FAILURE(replace_a_node());
   prefixes.fail_next();
   const meta::NewNode made{Type::regular, 0644u, 0, {}};
   const auto refused = ask<Attr>(fresh, [&](Engine& e, auto executor, auto done) { e.make(dir->ino, "after", made, root_caller, deadline, executor, done); });
@@ -1040,53 +1055,62 @@ TEST_F(MergedReplacementTest, ANewNodeAdoptsTheVolumeAndMakesNothingWithoutAPref
 }
 
 // rpc_cluster's replacement node, whole: the new node takes the next prefix once, adds it to the
-// head by a policy commit, and commits with the founders that remain (decisions 29 and 48; the
+// head by a policy commit, and commits with the nodes that remain (decision 48; the
 // claim here is the fake register, the agreement's adapter being step 7b).
-TEST_F(MergedReplacementTest, ANewNodeTakesAGoneFoundersPlace) {
-  ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+TEST_F(MergedReplacementTest, ANewNodeTakesAGoneNodesPlace) {
+  ASSERT_NO_FATAL_FAILURE(replace_a_node());
   const auto after = make(fresh, dir->ino, "after");
   ASSERT_TRUE(after) << "the new node could not commit: " << why_not_made(fresh, dir->ino, "after");
   EXPECT_EQ(ino_prefix(after->ino), node_count + 1);
   EXPECT_EQ(joined.at(fresh)->claim.claims(), 1u);
-  for (size_t n = 0; n < node_count; ++n) EXPECT_EQ(joined.at(n)->claim.claims(), 0u) << "founder " << n << " claimed";
+  for (size_t n = 0; n < node_count; ++n) EXPECT_EQ(joined.at(n)->claim.claims(), 0u) << "node " << n << " claimed";
   EXPECT_TRUE(eventually([&] { return names(0, dir->ino, "after", after->ino) && names(1, dir->ino, "after", after->ino); }));
   EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
 }
 
-TEST_F(MergedJoinerTest, ANodeNotToldTheFoundersAdoptsTheVolumeAndCommits) {
-  ASSERT_NO_FATAL_FAILURE(replace_a_founder());
+// Node 0 makes the volume and holds prefix 1, node 1 claims the next as it makes "inner", node 2 makes
+// nothing and claims none, so the new node's is 3.
+TEST_F(MergedJoinerTest, EveryNodeButTheMakerJoinsAndClaimsTheNextPrefixAsItFirstMakesSomething) {
+  ASSERT_NO_FATAL_FAILURE(replace_a_node());
+  EXPECT_EQ(ino_prefix(dir->ino), 1u);
+  EXPECT_EQ(ino_prefix(inner->ino), 2u);
   const auto after = make(fresh, dir->ino, "after");
   ASSERT_TRUE(after) << "the new node could not commit: " << why_not_made(fresh, dir->ino, "after");
-  EXPECT_EQ(ino_prefix(after->ino), node_count + 1);
+  EXPECT_EQ(ino_prefix(after->ino), 3u);
+  EXPECT_EQ(joined.at(maker)->claim.claims(), 0u) << "the maker claimed";
   EXPECT_TRUE(eventually([&] { return names(0, dir->ino, "after", after->ino) && names(1, dir->ino, "after", after->ino); }));
   EXPECT_TRUE(eventually([&] { return one_head(); })) << "the nodes never came to one head";
 }
 
-// The joiner is up first, and has the lowest node id, the one Dagda's maintenance has form a space:
-// it founds nothing alone, and neither its presence nor its id keeps the founders from founding.
-TEST_F(MergedJoinerTest, AJoinerUpBeforeTheFoundersFoundsNothingAndHoldsNoFoundingUp) {
-  joiner = 0;
+// The first node up has the lowest node id, the one Dagda's maintenance has form a space, and did not
+// make the volume: it founds nothing alone, and neither its presence nor its id keeps the maker's act
+// from founding.
+TEST_F(MergedJoinerTest, ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp) {
+  size_t first = 0;
   for (size_t n = 1; n < nodes.size(); ++n)
-    if (nodes.id(n) < nodes.id(joiner)) joiner = n;
+    if (nodes.id(n) < nodes.id(first)) first = n;
+  maker = (first + 1) % nodes.size();
   rigs.resize(nodes.size());
-  nodes.start(joiner);
-  ASSERT_TRUE(run_paced(world, [&] { return stores.up(joiner); }));
-  ASSERT_NO_FATAL_FAILURE(build(joiner));
+  nodes.start(first);
+  ASSERT_TRUE(run_paced(world, [&] { return stores.up(first); }));
+  ASSERT_NO_FATAL_FAILURE(build(first));
   const auto volume_at = [&](size_t n) {
     const auto got = ask<Volume>(n, [&](Engine& e, auto executor, auto done) { e.volume(deadline, executor, done); });
     return got && got->ok();
   };
-  EXPECT_FALSE(eventually([&] { return volume_at(joiner) || generation(joiner) > 1; })) << "the joiner founded a volume";
+  EXPECT_FALSE(eventually([&] { return volume_at(first) || generation(first) > 1; })) << "it founded a volume";
 
   for (size_t n = 0; n < nodes.size(); ++n)
-    if (n != joiner) nodes.start(n);
+    if (n != first) nodes.start(n);
   ASSERT_TRUE(run_paced(world, [&] { return everyone_knows_everyone(); })) << "the nodes never formed";
+  ASSERT_TRUE(found());
+  EXPECT_GT(generation(maker), 1u) << "the act returned before the maker held the head";
   EXPECT_TRUE(eventually([&] {
     for (size_t n = 0; n < nodes.size(); ++n)
       if (generation(n) <= 1) return false;
     return one_head();
-  })) << "the founders never founded the volume, or the joiner never held it";
-  EXPECT_TRUE(volume_at(joiner));
+  })) << "the maker never founded the volume, or another node never held it";
+  EXPECT_TRUE(volume_at(first));
 }
 
 }  // namespace

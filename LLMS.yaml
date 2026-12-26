@@ -72,8 +72,8 @@ project:
         The per-filesystem limits are in docs/operations.md, Part 1. They
         default to names of 255 bytes, link targets of 4,095, extended
         attribute values of 64 KiB and 65,000 links, and each is set when the
-        volume is founded (volume.name_max, volume.symlink_max,
-        volume.xattr_value_max, volume.link_max, up to 2^32 - 1 links). A
+        volume is made and never changed after it (--name-max, --symlink-max,
+        --xattr-value-max, --link-max, up to 2^32 - 1 links). A
         volume numbers 2^64 files less a few reserved: each node numbers under
         24-bit prefixes of its own and claims another when its newest fills.
         A file holds any number of extended attributes, bounded by the space

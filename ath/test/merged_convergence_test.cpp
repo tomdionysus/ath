@@ -116,7 +116,7 @@ struct SimNode {
   const NodeId author;
   boost::asio::io_context work;
   boost::asio::io_context caller;
-  // A founder: it claims only when its prefix is full, which these runs never fill.
+  // The head it starts from gives it a prefix: it claims only when its prefix is full, which these runs never fill.
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim;
   Joining joining;
@@ -145,7 +145,7 @@ struct Snapshot {
 
 class MergedConvergenceTest : public ::testing::Test {
  protected:
-  MergedConvergenceTest() : founded(founding(tree, store, {node(1), node(2), node(3)}, Edit::Root{0, 0, 0755}, Volume{1 << 20}, 1'000'000'000)) {
+  MergedConvergenceTest() : founded(test::joined_head(tree, store, {node(1), node(2), node(3)}, Edit::Root{0, 0, 0755}, Volume{1 << 20}, 1'000'000'000)) {
     // Up to 5 ms of skew between the nodes' clocks; changes are 10 ms apart.
     const uint64_t start_us = 1'800'000'000'000'000;
     const int64_t skew_us[node_count] = {0, 3000, -2000};

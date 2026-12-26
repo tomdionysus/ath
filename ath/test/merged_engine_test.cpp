@@ -7,8 +7,8 @@
 
 // The merged engine (ath/merged/engine.h) over a fake of its heads. What it proves:
 //
-//   Decision 29  founding gives the founders prefixes 1..N in NodeId order, a root and no counter,
-//                the same head from the same configuration; a node with no prefix makes nothing.
+//   Decision 109 founding gives the one node that makes the volume prefix 1, a root and no counter;
+//                a node with no prefix makes nothing.
 //   Decision 48  a node that founded nothing claims the prefix after the highest before its first
 //                make, once, and a policy commit puts it in the head; a failed claim makes nothing
 //                and the next make claims again; Joining leaves genesis and a head that already
@@ -83,7 +83,8 @@ constexpr std::chrono::milliseconds deadline{1000};
 class MergedEngineTest : public ::testing::Test {
  protected:
   MergedEngineTest()
-      : heads(store, founding(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101), wall),
+      : heads(store, test::joined_head(tree, store, {node(3), node(1), node(2)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000), node(1), node(101),
+              wall),
         engine(tree, heads, joining, draws.draw(), work.get_executor(), schedule, wall, Engine::Limits{4}) {
     heads.reconfigure_with([this](const dagda::heads::State& head) { return joining.reconfigure(head); });
   }
@@ -137,7 +138,7 @@ class MergedEngineTest : public ::testing::Test {
   boost::asio::io_context caller;
   std::vector<std::function<void()>> timers;
   const dannan::contract::Schedule schedule = [this](std::chrono::milliseconds, std::function<void()> task) { timers.push_back(std::move(task)); };
-  // The agreement's prefixes; this node, node(1), is a founder and claims only when its prefix is full.
+  // The agreement's prefixes; this node, node(1), made the volume and claims only when its prefix is full.
   test::PrefixRegister prefixes;
   test::PrefixClaimFake claim{prefixes, node(1)};
   Joining joining{node(1), claim};
@@ -146,18 +147,15 @@ class MergedEngineTest : public ::testing::Test {
   Engine engine;
 };
 
-TEST_F(MergedEngineTest, FoundingGivesPrefixesInNodeIdOrderAndOneHead) {
-  const auto state = heads.head();
+TEST_F(MergedEngineTest, FoundingGivesTheMakerAloneThePrefixOneAndMakesTheRoot) {
+  MemoryTreeNodeStore other;
+  const auto state = founding(tree, other, node(7), Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000);
   const Head& head = Codec::head_of(state);
   EXPECT_EQ(head.floor, 1u);
-  EXPECT_EQ(head.prefixes.size(), 3u);
-  EXPECT_EQ(head.prefixes.at(1), node(1));
-  EXPECT_EQ(head.prefixes.at(2), node(2));
-  EXPECT_EQ(head.prefixes.at(3), node(3));
-  // The same configuration, in any order, is the same head.
-  MemoryTreeNodeStore other;
-  const auto again = founding(tree, other, {node(2), node(3), node(1)}, Edit::Root{0, 0, 0777}, Volume{1 << 20}, 1'000'000'000);
-  EXPECT_EQ(Codec::head_of(again), head);
+  ASSERT_EQ(head.prefixes.size(), 1u);
+  EXPECT_EQ(head.prefixes.at(1), node(7));
+  // The namespace is the same whichever node makes it.
+  EXPECT_EQ(head.root, Codec::head_of(heads.head()).root);
 
   const Reply<Attr> root = getattr(root_ino);
   ASSERT_TRUE(root.ok());
@@ -195,10 +193,13 @@ TEST_F(MergedEngineTest, AReadOfAFileRemovedWhileOpenIsNoted) {  // M.19, U.3
   EXPECT_GT(getattr(f).value.atime, before);
 }
 
-TEST_F(MergedEngineTest, FoundingRefusesABadFounderSet) {
+TEST_F(MergedEngineTest, FoundingRefusesAVolumeRecordOutOfItsBounds) {
   MemoryTreeNodeStore other;
-  EXPECT_THROW(founding(tree, other, {}, Edit::Root{}, Volume{1 << 20}, 0), std::invalid_argument);
-  EXPECT_THROW(founding(tree, other, {node(1), node(1)}, Edit::Root{}, Volume{1 << 20}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, node(1), Edit::Root{}, Volume{0}, 0), std::invalid_argument);
+  EXPECT_THROW(founding(tree, other, node(1), Edit::Root{}, Volume{3 << 20}, 0), std::invalid_argument);
+  Volume long_names{1 << 20};
+  long_names.limits.name_max = meta::name_max + 1;
+  EXPECT_THROW(founding(tree, other, node(1), Edit::Root{}, long_names, 0), std::invalid_argument);
 }
 
 TEST_F(MergedEngineTest, FoundingWritesTheVolumeRecordAndTheEngineReadsIt) {
@@ -206,13 +207,10 @@ TEST_F(MergedEngineTest, FoundingWritesTheVolumeRecordAndTheEngineReadsIt) {
   ASSERT_TRUE(got.ok());
   ASSERT_TRUE(got.value.ok()) << meta::error_name(got.value.error);
   EXPECT_EQ(got.value.value.extent_size, uint64_t{1} << 20);
-  // Another size is another head: nodes configured apart found two volumes.
+  // The record is in the tree: another size is another root.
   MemoryTreeNodeStore other;
-  const auto small = founding(tree, other, {node(1), node(2), node(3)}, Edit::Root{0, 0, 0777}, Volume{64 << 10}, 1'000'000'000);
+  const auto small = founding(tree, other, node(1), Edit::Root{0, 0, 0777}, Volume{64 << 10}, 1'000'000'000);
   EXPECT_NE(Codec::head_of(small).root, Codec::head_of(heads.head()).root);
-  // A size out of its bounds founds nothing.
-  EXPECT_THROW(founding(tree, other, {node(1)}, Edit::Root{}, Volume{0}, 0), std::invalid_argument);
-  EXPECT_THROW(founding(tree, other, {node(1)}, Edit::Root{}, Volume{3 << 20}, 0), std::invalid_argument);
 }
 
 TEST_F(MergedEngineTest, AHeadWithoutAVolumeRecordAnswersNoEntry) {

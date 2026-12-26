@@ -53,12 +53,14 @@ add_executable(ath_tests
   meta_namespace_test.cpp
   mount_mount_test.cpp
   mount_mount_table_test.cpp
+  node_making_test.cpp
   node_metadata_room_test.cpp
   node_settings_test.cpp
   node_space_test.cpp
   packaging_unit_test.cpp
   tools_athd_test.cpp
   version_test.cpp
+  volume_choose_test.cpp
 )
 # The fuzz targets, smoked by the suite (fuzz_smoke_test.cpp).
 foreach(format ${ATH_FUZZ_TARGETS})

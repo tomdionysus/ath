@@ -13,11 +13,12 @@
 
 namespace ath::node {
 
-std::string space_name(const std::string& volume) { return "ath/volume/" + volume; }
+std::string space_name(const volume::VolumeId& id) { return "ath/volume/" + dagda::domain::to_string(id); }
 
-dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const VolumeSettings& volume, merged::Joining& joining) {
+dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, const volume::VolumeId& id, const std::optional<Founding>& founding,
+                                   merged::Joining& joining) {
   dagda::heads::SpaceSpec spec;
-  spec.name = space_name(volume.name);
+  spec.name = space_name(id);
   // Each part shares the holder, so Dagda holding any of them holds all.
   spec.codec = std::shared_ptr<const dagda::heads::Codec>(parts, &parts->codec);
   spec.merge = std::shared_ptr<const dagda::heads::Merge>(parts, &parts->merge);
@@ -26,16 +27,17 @@ dagda::heads::SpaceSpec space_spec(std::shared_ptr<const MergedParts> parts, con
   spec.magics = merged::replica_magics();
   // M.1: a commit is acknowledged once this node holds it; the merge converges the rest.
   spec.majority = false;
-  // Decision 81: a node not told the founders founds nothing, and takes the head from a peer.
-  if (!volume.founders.empty()) {
-    spec.founding = [parts, founders = volume.founders, root = volume.root, volume_record = merged::Volume{volume.extent_size, volume.limits},
-                     founded = volume.founded_ns](dagda::heads::TreeNodeStore& nodes) {
-      return merged::founding(parts->tree, nodes, founders, root, volume_record, founded);
+  // Decision 109: a node that did not make the volume founds nothing, and takes the head from a peer.
+  if (founding) {
+    spec.founding = [parts, made = *founding](dagda::heads::TreeNodeStore& nodes) {
+      return merged::founding(parts->tree, nodes, made.maker, made.root, made.record, made.time_ns);
     };
   }
   // A node adds the prefixes it claimed to the head it stands on: a policy commit (decisions 48, 64).
   spec.reconfigure = [&joining](const dagda::heads::State& head) { return joining.reconfigure(head); };
   return spec;
 }
+
+void found(dagda::heads::Space& space) { (void)space.converged(); }
 
 }  // namespace ath::node

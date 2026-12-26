@@ -20,6 +20,9 @@
 //
 // And a seeded draw for a made file's counter (Edit::Draw): splitmix64 from the seed, so a run
 // replays, after any values a test lines up first. Thread-safe: one lock.
+//
+// And a head to start several nodes from: a volume founded by one of them, the others' prefixes
+// claimed, for a test that is about neither.
 
 #include <algorithm>
 #include <atomic>
@@ -28,9 +31,11 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "ath/merged/engine.h"
 #include "ath/merged/joining.h"
@@ -248,5 +253,15 @@ class DrawFake {
   std::deque<uint64_t> _lined DANNAN_GUARDED_BY(_mutex);
   uint64_t _draws DANNAN_GUARDED_BY(_mutex) = 0;
 };
+
+// The head of a volume the lowest of `nodes` made, once the rest have joined it: prefixes 1..N to
+// them in NodeId order. The same nodes, in any order, give the same head.
+inline dagda::heads::State joined_head(const merged::Tree& tree, dagda::heads::TreeNodeStore& store, std::vector<merged::NodeId> nodes,
+                                       const merged::Edit::Root& root, const merged::Volume& volume, int64_t time_ns) {
+  std::sort(nodes.begin(), nodes.end());
+  merged::Head head = merged::Codec::head_of(merged::founding(tree, store, nodes.at(0), root, volume, time_ns));
+  for (size_t n = 1; n < nodes.size(); ++n) head.prefixes[static_cast<merged::Prefix>(n + 1)] = nodes[n];
+  return std::make_shared<const merged::Head>(std::move(head));
+}
 
 }  // namespace ath::test

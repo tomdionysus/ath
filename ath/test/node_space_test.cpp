@@ -7,14 +7,13 @@
 
 // A volume's Dagda heads space (ath/node/space.h). What it proves:
 //
-//   Decision 28   the space is the volume's own, named for it, with the merged engine's codec,
+//   Decision 28   the space is the volume's own, named by its identity, with the merged engine's codec,
 //                 merge, magics and tree; every node holds it, and a commit is acknowledged once
 //                 this node holds it (M.1).
-//   Decision 29   founding is a function of the settings alone: founders named in any order found
-//                 one head, their prefixes in node id order.
-//   Decision 81   a volume with no founders, a joiner's, founds nothing.
-//   Decision 45  the founded head carries the volume's extent size and limits (M.26), which the
-//                 engine reads back, and the root's owner, mode and times are the settings'.
+//   Decision 109  the node that makes the volume founds it and holds its first prefix, alone; a node
+//                 that did not make it founds nothing.
+//   Decision 45   the founded head carries the volume's extent size and limits (M.26), which the
+//                 engine reads back, and the root's owner, mode and times are those it was made with.
 
 #include <gtest/gtest.h>
 
@@ -27,6 +26,7 @@
 #include "ath/node/space.h"
 #include "ath/test/fakes/merged_fakes.h"
 #include "ath/test/fakes/meta_fakes.h"
+#include "ath/volume/catalogue.h"
 
 namespace ath::node {
 namespace {
@@ -42,14 +42,16 @@ NodeId node(uint8_t tag) {
   return out;
 }
 
-VolumeSettings a_volume() {
-  VolumeSettings out;
-  out.name = "shared";
-  out.extent_size = uint64_t{1} << 20;
-  out.founders = {node(3), node(1), node(2)};
-  out.founded_ns = int64_t{1765000000} * 1'000'000'000;
+volume::VolumeId an_id() { return volume::VolumeId::parse("00112233445566778899aabbccddeeff").value(); }
+
+// What node(1), the volume's maker, writes.
+Founding a_founding() {
+  Founding out;
+  out.maker = node(1);
   out.root = merged::Edit::Root{990, 991, 0750};
-  out.limits = meta::Limits{200, 1000, 4096, 100000};
+  out.record.extent_size = uint64_t{1} << 20;
+  out.record.limits = meta::Limits{200, 1000, 4096, 100000};
+  out.time_ns = int64_t{1765000000} * 1'000'000'000;
   return out;
 }
 
@@ -64,9 +66,9 @@ struct Joined {
 TEST(NodeSpace, TheSpaceIsTheVolumesOwnWithTheMergedEnginesParts) {
   const auto parts = std::make_shared<const MergedParts>();
   Joined joined(node(1));
-  const auto spec = space_spec(parts, a_volume(), joined.joining);
-  EXPECT_EQ(spec.name, "ath/volume/shared");
-  EXPECT_EQ(space_name("apt"), "ath/volume/apt");
+  const auto spec = space_spec(parts, an_id(), a_founding(), joined.joining);
+  EXPECT_EQ(spec.name, "ath/volume/00112233445566778899aabbccddeeff");
+  EXPECT_EQ(space_name(an_id()), spec.name);
   EXPECT_EQ(spec.codec.get(), &parts->codec);
   EXPECT_EQ(spec.merge.get(), &parts->merge);
   EXPECT_EQ(spec.tree.get(), &parts->tree);
@@ -84,34 +86,32 @@ TEST(NodeSpace, TheSpaceIsTheVolumesOwnWithTheMergedEnginesParts) {
   ASSERT_TRUE(spec.reconfigure);
 }
 
-// Decision 48: the spec's reconfigure is the node's Joining. A founder's head is left as it is; a
+// Decision 48: the spec's reconfigure is the node's Joining. The maker's head is left as it is; a
 // node that founded nothing and has claimed its prefix stands on the head with that prefix added.
 TEST(NodeSpace, TheSpecsReconfigureAddsAJoinersClaimedPrefix) {
   const auto parts = std::make_shared<const MergedParts>();
   MemoryTreeNodeStore store;
-  Joined founder(node(1));
-  const auto founded = space_spec(parts, a_volume(), founder.joining).founding(store);
-  EXPECT_FALSE(space_spec(parts, a_volume(), founder.joining).reconfigure(founded).has_value());
+  Joined maker(node(1));
+  const auto founded = space_spec(parts, an_id(), a_founding(), maker.joining).founding(store);
+  EXPECT_FALSE(space_spec(parts, an_id(), a_founding(), maker.joining).reconfigure(founded).has_value());
 
   Joined joiner(node(9));
-  const auto spec = space_spec(parts, a_volume(), joiner.joining);
+  const auto spec = space_spec(parts, an_id(), std::nullopt, joiner.joining);
   EXPECT_FALSE(spec.reconfigure(founded).has_value());
   joiner.joining.take(Codec::head_of(founded));
   const auto joined = spec.reconfigure(founded);
   ASSERT_TRUE(joined.has_value());
-  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(4), node(9));
-  EXPECT_EQ(founder.claim.claims(), 0u);
+  EXPECT_EQ(Codec::head_of(*joined).prefixes.at(2), node(9));
+  EXPECT_EQ(maker.claim.claims(), 0u);
 }
 
 // Dagda founds nothing in a space whose spec has no founding.
-TEST(NodeSpace, AVolumeWithNoFoundersFoundsNothing) {
+TEST(NodeSpace, ANodeThatDidNotMakeTheVolumeFoundsNothing) {
   const auto parts = std::make_shared<const MergedParts>();
-  auto volume = a_volume();
-  volume.founders.clear();
   Joined joiner(node(9));
-  const auto spec = space_spec(parts, volume, joiner.joining);
+  const auto spec = space_spec(parts, an_id(), std::nullopt, joiner.joining);
   EXPECT_FALSE(spec.founding);
-  EXPECT_EQ(spec.name, "ath/volume/shared");
+  EXPECT_EQ(spec.name, space_name(an_id()));
   EXPECT_TRUE(spec.reconfigure);
 }
 
@@ -119,33 +119,27 @@ TEST(NodeSpace, TheSpecHoldsItsPartsAlive) {
   auto parts = std::make_shared<const MergedParts>();
   const auto* tree = &parts->tree;
   Joined joined(node(1));
-  const auto spec = space_spec(std::move(parts), a_volume(), joined.joining);
+  const auto spec = space_spec(std::move(parts), an_id(), a_founding(), joined.joining);
   // Nothing else holds them now: the spec's codec still reads through the tree.
   EXPECT_EQ(spec.tree.get(), tree);
   EXPECT_FALSE(spec.codec->genesis().empty());
 }
 
-TEST(NodeSpace, FoundersInAnyOrderFoundOneHead) {
+TEST(NodeSpace, TheMakerAloneHoldsTheFirstPrefix) {
   const auto parts = std::make_shared<const MergedParts>();
-  auto reordered = a_volume();
-  reordered.founders = {node(2), node(3), node(1)};
-  MemoryTreeNodeStore one;
-  MemoryTreeNodeStore two;
+  MemoryTreeNodeStore store;
   Joined joined(node(1));
-  const auto a = space_spec(parts, a_volume(), joined.joining).founding(one);
-  const auto b = space_spec(parts, reordered, joined.joining).founding(two);
-  const Head& head = Codec::head_of(a);
-  EXPECT_EQ(head, Codec::head_of(b));
-  EXPECT_EQ(head.prefixes.size(), 3u);
+  const auto founded = space_spec(parts, an_id(), a_founding(), joined.joining).founding(store);
+  const Head& head = Codec::head_of(founded);
+  ASSERT_EQ(head.prefixes.size(), 1u);
   EXPECT_EQ(head.prefixes.at(1), node(1));
-  EXPECT_EQ(head.prefixes.at(3), node(3));
 }
 
 TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {
   const auto parts = std::make_shared<const MergedParts>();
   MemoryTreeNodeStore store;
   Joined joined(node(1));
-  auto founded = space_spec(parts, a_volume(), joined.joining).founding(store);
+  auto founded = space_spec(parts, an_id(), a_founding(), joined.joining).founding(store);
   test::WallFake wall;
   test::HeadsFake heads(store, std::move(founded), node(1), node(101), wall);
   boost::asio::io_context work;
@@ -168,7 +162,7 @@ TEST(NodeSpace, TheFoundedHeadCarriesTheVolumeAndTheRootAsSet) {
   EXPECT_EQ(root->value.value.uid, 990u);
   EXPECT_EQ(root->value.value.gid, 991u);
   EXPECT_EQ(root->value.value.mode & 07777, 0750u);
-  EXPECT_EQ(root->value.value.mtime, a_volume().founded_ns);
+  EXPECT_EQ(root->value.value.mtime, a_founding().time_ns);
 }
 
 }  // namespace

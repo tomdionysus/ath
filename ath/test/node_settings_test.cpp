@@ -8,15 +8,11 @@
 // athd's own settings (ath/node/settings.h), read as the node-program helper reads them. What it
 // proves:
 //
-//   The volume    its name is required, a short lowercase label; the founders are node ids, each
-//                 named once and at most prefix_max (decision 29); the founding time is Unix seconds.
-//   Decision 81   a joiner is given neither founders nor founding time, and one without the other is
-//                 refused, as is a setting only a founding reads where there are no founders.
+//   Decision 109  the volume is named by its name, a short lowercase label, by its identity, 32 hex
+//                 digits, or by both, and by one at least; nothing that makes a volume is a setting.
 //   M.26          the extent size defaults to 1 MiB (decision 39) and is a power of two from 4 KiB
-//                 to 64 MiB, and it is the store's extent size; the filesystem's limits default to
-//                 Part 1's and are set within their least and most.
-//   Decision 32   the root is root-owned 0755 unless set, its mode octal permission bits, and the
-//                 mount is /srv/ath/<volume> unless set.
+//                 to 64 MiB, and it is the store's extent size.
+//   Decision 32   the mount is /srv/ath/<volume> unless set, by its identity where no name is given.
 //   The store     its DATA directory and limit are required; its state is under the node's, its key
 //                 derived from the cluster key, heads on; a node needs its state and the key.
 //                 Its metadata store's directory, limit and reserve are Dagda's unless set.
@@ -28,7 +24,6 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "ath/node/settings.h"
@@ -59,130 +54,58 @@ dannan::NodeConfig a_node() {
   return node;
 }
 
-const std::string first(32, '1');
-const std::string second(32, 'b');
+const std::string identity = "00112233445566778899aabbccddeeff";
 
-// A volume's required settings, then `more`.
+// A volume's required setting, then `more`.
 std::vector<std::string> volume(std::vector<std::string> more = {}) {
-  std::vector<std::string> out{"--volume-name", "shared", "--volume-founders", second, "--volume-founders", first, "--volume-founded", "1765000000"};
+  std::vector<std::string> out{"--volume-name", "shared"};
   out.insert(out.end(), more.begin(), more.end());
   return out;
 }
 
-merged::NodeId id_of(char digit) {
-  merged::NodeId out;
-  const uint8_t nibble = static_cast<uint8_t>(digit >= 'a' ? digit - 'a' + 10 : digit - '0');
-  out.bytes.fill(static_cast<uint8_t>(nibble << 4 | nibble));
-  return out;
-}
-
-TEST(NodeSettings, AVolumesNameIsRequiredAndItsFoundersAndFoundingTimeGoTogether) {
+TEST(NodeSettings, AVolumesNameOrItsIdentityIsRequired) {
   EXPECT_THROW((void)volume_settings(read({})), config::ConfigError);
-  EXPECT_THROW((void)volume_settings(read({"--volume-founders", first, "--volume-founded", "1"})), config::ConfigError);
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "shared", "--volume-founded", "1"})), config::ConfigError);
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "shared", "--volume-founders", first})), config::ConfigError);
-  const auto got = volume_settings(read(volume()));
-  EXPECT_EQ(got.name, "shared");
-  EXPECT_EQ(got.founders, (std::vector<merged::NodeId>{id_of('b'), id_of('1')}));
-  EXPECT_EQ(got.founded_ns, int64_t{1765000000} * 1'000'000'000);
+  const auto named = volume_settings(read(volume()));
+  EXPECT_EQ(named.name, "shared");
+  EXPECT_FALSE(named.id.has_value());
+  const auto identified = volume_settings(read({"--volume-id", identity}));
+  EXPECT_EQ(identified.name, "");
+  EXPECT_EQ(identified.id, volume::VolumeId::parse(identity));
+  const auto both = volume_settings(read(volume({"--volume-id", identity})));
+  EXPECT_EQ(both.name, "shared");
+  EXPECT_EQ(both.id, volume::VolumeId::parse(identity));
 }
 
-TEST(NodeSettings, AJoinerNeedsTheVolumesNameAlone) {
-  VolumeSettings got;
-  ASSERT_NO_THROW(got = volume_settings(read({"--volume-name", "shared"})));
-  EXPECT_EQ(got.name, "shared");
-  EXPECT_TRUE(got.founders.empty());
-  EXPECT_EQ(got.extent_size, default_extent_size);
-  EXPECT_EQ(got.mount, "/srv/ath/shared");
-  // The extent size is the store's too, so a joiner of a volume founded with another sets it.
-  ASSERT_NO_THROW(got = volume_settings(read({"--volume-name", "shared", "--volume-extent-size", "4096"})));
-  EXPECT_EQ(got.extent_size, 4096u);
+TEST(NodeSettings, AVolumesIdentityIs32HexDigits) {
+  ASSERT_TRUE(volume::VolumeId::parse(identity).has_value());
+  for (const std::string& refused : {std::string(), std::string("shared"), std::string(31, '1'), std::string(33, '1'), std::string(32, 'g')})
+    EXPECT_THROW((void)volume_settings(read(volume({"--volume-id", refused}))), config::ConfigError) << refused;
 }
 
-// What only a founding reads would do nothing on a joiner: refused, naming the setting.
-TEST(NodeSettings, ASettingOnlyAFoundingReadsIsRefusedWithoutFounders) {
-  const std::vector<std::pair<std::string, std::string>> founding{
-      {"volume.name_max", "200"}, {"volume.symlink_max", "1000"}, {"volume.xattr_value_max", "4096"}, {"volume.link_max", "100"},
-      {"volume.root.uid", "990"}, {"volume.root.gid", "991"},     {"volume.root.mode", "0750"}};
-  for (const auto& [key, value] : founding) {
-    SCOPED_TRACE(key);
-    std::string flag = "--" + key;
-    for (auto& c : flag)
-      if (c == '.' || c == '_') c = '-';
-    EXPECT_NO_THROW((void)volume_settings(read(volume({flag, value}))));
-    try {
-      (void)volume_settings(read({"--volume-name", "shared", flag, value}));
-      ADD_FAILURE() << "accepted";
-    } catch (const config::ConfigError& refused) {
-      EXPECT_NE(std::string(refused.what()).find(key), std::string::npos) << refused.what();
-    }
-  }
+// A volume is made by the act alone: what makes one is not a setting, and is refused, not ignored.
+TEST(NodeSettings, NothingThatMakesAVolumeIsASetting) {
+  for (const char* flag : {"--volume-founders", "--volume-founded", "--volume-name-max", "--volume-symlink-max", "--volume-xattr-value-max",
+                           "--volume-link-max", "--volume-root-uid", "--volume-root-gid", "--volume-root-mode", "--volume-extent-size"})
+    EXPECT_THROW((void)read(volume({flag, "1"})), config::ConfigError) << flag;
 }
 
-TEST(NodeSettings, AVolumeNameIsAShortLowercaseLabel) {
-  EXPECT_TRUE(valid_volume_name("shared"));
-  EXPECT_TRUE(valid_volume_name("a"));
-  EXPECT_TRUE(valid_volume_name("apt-2"));
-  EXPECT_TRUE(valid_volume_name(std::string(63, 'v')));
-  EXPECT_FALSE(valid_volume_name(""));
-  EXPECT_FALSE(valid_volume_name(std::string(64, 'v')));
-  EXPECT_FALSE(valid_volume_name("Shared"));
-  EXPECT_FALSE(valid_volume_name("-apt"));
-  EXPECT_FALSE(valid_volume_name("apt-"));
-  EXPECT_FALSE(valid_volume_name("a/b"));
-  EXPECT_FALSE(valid_volume_name("a.b"));
-  EXPECT_FALSE(valid_volume_name(".."));
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "a/b", "--volume-founders", first, "--volume-founded", "1"})), config::ConfigError);
-}
-
-TEST(NodeSettings, TheFoundersAreNodeIdsEachNamedOnce) {
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", "node-one", "--volume-founded", "1"})), config::ConfigError);
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", std::string(31, '1'), "--volume-founded", "1"})), config::ConfigError);
-  EXPECT_THROW((void)volume_settings(read({"--volume-name", "v", "--volume-founders", first, "--volume-founders", first, "--volume-founded", "1"})),
-               config::ConfigError);
-  // Either case, as Dannan prints and parses them.
-  const auto upper = volume_settings(read({"--volume-name", "v", "--volume-founders", std::string(32, 'B'), "--volume-founded", "1"}));
-  EXPECT_EQ(upper.founders, std::vector<merged::NodeId>{id_of('b')});
+TEST(NodeSettings, AVolumesNameIsRefusedUnlessItIsALabel) {
+  for (const char* refused : {"", "a/b", "Shared", "-apt", ".."})
+    EXPECT_THROW((void)volume_settings(read({"--volume-name", refused})), config::ConfigError) << refused;
 }
 
 TEST(NodeSettings, TheExtentSizeDefaultsTo1MiBAndIsAPowerOfTwoInBounds) {
   EXPECT_EQ(volume_settings(read(volume())).extent_size, uint64_t{1} << 20);
-  EXPECT_EQ(volume_settings(read(volume({"--volume-extent-size", "4096"}))).extent_size, 4096u);
-  EXPECT_EQ(volume_settings(read(volume({"--volume-extent-size", "67108864"}))).extent_size, uint64_t{64} << 20);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-extent-size", "4096"}))).extent_size, 4096u);
+  EXPECT_EQ(volume_settings(read(volume({"--storage-extent-size", "67108864"}))).extent_size, uint64_t{64} << 20);
   for (const char* refused : {"0", "2048", "3000", "1572864", "134217728"})
-    EXPECT_THROW((void)volume_settings(read(volume({"--volume-extent-size", refused}))), config::ConfigError) << refused;
-}
-
-TEST(NodeSettings, TheLimitsDefaultToPart1sAndAreSetWithinTheirBounds) {  // M.26
-  EXPECT_EQ(volume_settings(read(volume())).limits, meta::Limits{});
-  const auto least =
-      volume_settings(read(volume({"--volume-name-max", "14", "--volume-symlink-max", "255", "--volume-xattr-value-max", "1", "--volume-link-max", "8"})));
-  EXPECT_EQ(least.limits, (meta::Limits{14, 255, 1, 8}));
-  const auto most = volume_settings(
-      read(volume({"--volume-name-max", "255", "--volume-symlink-max", "4095", "--volume-xattr-value-max", "65536", "--volume-link-max", "4294967295"})));
-  EXPECT_EQ(most.limits, (meta::Limits{255, 4095, 65536, 0xffffffff}));
-  const std::vector<std::vector<std::string>> refused{
-      {"--volume-name-max", "13"},       {"--volume-name-max", "256"},          {"--volume-symlink-max", "254"}, {"--volume-symlink-max", "4096"},
-      {"--volume-xattr-value-max", "0"}, {"--volume-xattr-value-max", "65537"}, {"--volume-link-max", "7"},      {"--volume-link-max", "4294967296"}};
-  for (const auto& setting : refused) EXPECT_THROW((void)volume_settings(read(volume(setting))), config::ConfigError) << setting[0] << " " << setting[1];
-}
-
-TEST(NodeSettings, TheRootIsRootOwned0755UnlessSetAndItsModeIsOctal) {
-  const auto defaults = volume_settings(read(volume()));
-  EXPECT_EQ(defaults.root.uid, 0u);
-  EXPECT_EQ(defaults.root.gid, 0u);
-  EXPECT_EQ(defaults.root.mode, 0755u);
-  const auto set = volume_settings(read(volume({"--volume-root-uid", "990", "--volume-root-gid", "991", "--volume-root-mode", "0750"})));
-  EXPECT_EQ(set.root.uid, 990u);
-  EXPECT_EQ(set.root.gid, 991u);
-  EXPECT_EQ(set.root.mode, 0750u);
-  EXPECT_EQ(volume_settings(read(volume({"--volume-root-mode", "1777"}))).root.mode, 01777u);
-  for (const char* refused : {"", "8", "0789", "17777", "rwx", "-1"})
-    EXPECT_THROW((void)volume_settings(read(volume({"--volume-root-mode", refused}))), config::ConfigError) << refused;
+    EXPECT_THROW((void)volume_settings(read(volume({"--storage-extent-size", refused}))), config::ConfigError) << refused;
 }
 
 TEST(NodeSettings, TheMountIsUnderSrvAthUnlessSet) {
   EXPECT_EQ(volume_settings(read(volume())).mount, std::filesystem::path("/srv/ath/shared"));
+  EXPECT_EQ(volume_settings(read(volume({"--volume-id", identity}))).mount, std::filesystem::path("/srv/ath/shared"));
+  EXPECT_EQ(volume_settings(read({"--volume-id", identity})).mount, std::filesystem::path("/srv/ath") / identity);
   EXPECT_EQ(volume_settings(read(volume({"--mount-path", "/mnt/shared"}))).mount, std::filesystem::path("/mnt/shared"));
 }
 
@@ -220,7 +143,7 @@ TEST(NodeSettings, TheStoresKeyIsTheClusterKeysUnderDagdasLabelAndNoneIsRefused)
   EXPECT_TRUE(std::ranges::equal(key->bytes(), expected.reveal()));
 }
 
-TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsTheVolumes) {
+TEST(NodeSettings, TheStoresDataDirectoryIsRequiredAndItsExtentSizeIsAsSet) {
   VolumeSettings volume;
   volume.extent_size = uint64_t{4} << 20;
   EXPECT_THROW((void)store_options(read(with({})), a_node(), volume), config::ConfigError);
