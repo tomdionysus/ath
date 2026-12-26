@@ -66,12 +66,18 @@ Each is a forced test seen red, then green; the suite once; `check`.
    lost still renews, and still counts the lock as held when the wait ends. The mend, proposed and not built:
    - A mount's lease becomes a Dannan register lease (`Registers::lease`, `renew`, `give_up`). Another mount ends it by being
      granted it, which Dannan refuses while it runs or while `lease_wait` does, over a restart too. `Seen` and Ath's timing go.
-   - While a table's set is in its lease wait, no new lock is granted from that table. A holder told of the loss reads its
-     tables there again and writes back what is missing, under its live lease; where another has it, or it cannot do so before
-     the wait can end, its lock is lost (EIO).
-   - Asked of Dannan, through LDC, which has passed both on (2026-12-26): (1) an ordinary decided answer tells the time left of its set's lease wait; (2) a
-     member that still holds the list's lease is told `set_reformed` within a stated bound, shorter than the wait, and can
-     tell which registers it touches, also after a restart. No code before the answer.
+   - Leases and tables are in one space, so that the space's longest term, which the wait counts, covers both.
+   - Granting: a decided answer will carry `lease_wait_left` (entry 125). A lock laid under an answer that shows time left is
+     taken out again and not granted; a strict read first spares most of these. It is asked again when the wait ends.
+   - Holding: on each `record` event the mount asks `Cluster::place` for the sets it holds locks in. Where the formation differs
+     from the one remembered, it reads its tables there strictly, again until the set answers, and writes back what is missing.
+     A formation changes without a loss too; then everything is found there. Remembered in memory alone: a restarted mount
+     holds no locks. Which set a table is in: `Registers::slot_of`, being added.
+   - The time a holder has: it learns of the formation within F or loses the list's lease, and the wait is at least F and the
+     longest term, so it has one term from when it learnt. A lock not seen or put back by then is lost (EIO). Until then
+     another's lock found in its place is not a loss: it may be one laid and about to be taken out, so the holder asks again.
+   - This is Dannan's answer (2026-12-26, through LDC) and Ath's reading of it, by reasoning, not tested. Each rule above gets a
+     forced test on the fakes, red first.
    The floor (M.16) may be lost too, so the next holder may miss waiting for a write: to be said in M.16.
 7. **Late data and brought volumes.** What a returning node holds of a volume that ended, or that the catalogue does not
    know, is kept and listed until answered: `ath volume keep` (4f's "decide this entry", the same identity) or
@@ -133,7 +139,9 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
   "nothing held", never written and removed being one kind: Ath's absent lease already reads as ended. `cancelled` means that
   nothing was sent. Ath declares no fixed domain, and keeps no administrators (decision 57).
 - Entries 115 to 119, at sha256 cbe832b1 (2026-12-26): no objection. Reading 118 showed the fault now under piece 6.
-- From the same round: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
+- Entries 120 to 125, at sha256 19a0ca64 (2026-12-26): no objection. 125 is Ath's own request, used under piece 6. HOLD from
+  Dannan: no change over several keys or several sets is built until 4.7 passes its model; Ath uses none.
+- From the round on entries 89 to 114: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
   know, since its entry may not have arrived. In 1c's code and tests; not yet run.
 
 ## Live hosts
