@@ -126,8 +126,8 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
   "nothing held", never written and removed being one kind: Ath's absent lease already reads as ended. `cancelled` means that
   nothing was sent. Ath declares no fixed domain, and keeps no administrators (decision 57).
 - Entries 115 to 119, at sha256 cbe832b1 (2026-12-26): no objection. Reading 118 showed the fault now under piece 6.
-- To do in 1c, from the same round: `create` with `--id` and `end` answer `not_found` for a volume this node does not know. Its
-  entry may not have arrived, so both are to answer `unavailable` and say so; the test first, red.
+- From the same round: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
+  know, since its entry may not have arrived. In 1c's code and tests; not yet run.
 
 ## Live hosts
 
