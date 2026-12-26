@@ -55,7 +55,8 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   After it: piece 5, the answers (decision 118; the paper's end). Points 1 and 2 are written with their tests on `feature/answers`
   (`build/wt-answers`, d0f671f, off `feature/bounded-wait`), not compiled, not pushed; its run is `build/conform/answers.zsh <ip> <jobs>`,
   after `served.zsh`. The adapters' part waits for the Dannan repin. Asked through LDC: whether Dagda's read waits for a copy to come
-  within reach. Next on paper and ports: piece 6 (locks, decision 115 and the carried fence), then piece 3 (object classes).
+  within reach. Piece 6: the fence nobody can cover is worked out (decision 119; the
+  paper's end), and waits for Dagda to tell a writer's end. Next on ports: the lease and write-back of decision 115, then piece 3.
   Forge refuses pushes (its store is full): GitHub is the copy until LDC says it is mended, then one push of each branch.
   Draft 4g pass 11, entries 132 to 134: answered, no objection.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
@@ -1158,3 +1159,6 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
      2026-12-26).** Reason: Dagda's `named_and_gone` covers only references its store holds, and a file's extents are not one, so Ath judges
      it from the final "not found", after planning the read again once. A piece out of reach is EIO too, but is asked for again and never
      said to be gone.
+119. **A lock waits for a finished writer's changes only up to the last number the cluster has of it (Ath, 2026-12-26).** Reason: after a
+     founding again a fence may name changes only given-up members had, and waiting for them locks the file, or by the floor the volume,
+     for ever, against rule 1. Dropping a non-member's entry outright would grant a lock before a majority's changes had come.

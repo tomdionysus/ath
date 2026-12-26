@@ -391,3 +391,25 @@ What waits for the Dannan repin, in the adapters (`reason.h` is not in the priva
   lock and prefix adapters answer `unavailable` in places for a change that may have landed: each is read against this then.
 - `domain_ended`: a new state of a served volume, every call EIO; what was unwritten goes to late data (piece 7).
 - `no_such_class`, `options_differ`, `version_refused`, `format_not_read`: a fault of the set-up, refused at start by name.
+
+## Piece 6, the fence that nobody can cover: worked out, not built
+
+The fault: a lock's table and the floor hold a clock, by writer. `HeadFence::reach` waits until this node's head covers all of it. After a
+founding again a writer of a member given up may have had changes no node going on has. The entry is then never covered, and every
+lock on that file fails for ever. The floor is shared, so one such entry in it stops every lock on the volume.
+
+Weighed:
+- Dropping every fence of an earlier founding: no. A node going on that lacks a change another one has would grant a lock over it.
+- Dropping the entries of nodes that are not members: no. After an ordinary retirement a majority still holds that node's last
+  changes, and a node that comes back behind would grant a lock before it had them.
+- **Taken: an entry is waited for up to the last number the cluster has of that writer, once the writer is finished.** Nothing above it
+  can arrive in the space again: a former member writes on under new writer ids, and what it brings from before is late data. So the
+  wait asks for all that can come and no more. The stored form does not change, and `RegisterLocks` does not either: it is `HeadFence`
+  alone, which is given what tells a writer's end, and looks again when a writer is finished as it does when the head moves.
+
+Needed of Dagda (through LDC): for a decided or merged space, whether a writer is finished and the highest number the cluster has of it,
+told to a host, with the event when that is settled; and that at a founding again the writers of members not named are finished so.
+If a node going on is out of reach at the act, the number is not known until it has adopted; until then the lock waits to its deadline.
+Tests, red first, in `merged_nodes_test.cpp`'s `HeadFenceTest`: a finished writer's entry above its last number is reached at that number;
+not before the head has that number; an unfinished one still waits; the writer finished while a reach waits lets it go.
+M.16 to say: what only given-up members had is not waited for.
