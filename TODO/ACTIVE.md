@@ -52,6 +52,9 @@ order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-c
   after the founding one, `zsh build/conform/served.zsh <ip> 2` (red with the forms in `build/conform/4/broken/`). `ObjectPieceStore::spread`
   answers `unavailable` until Dagda's answer, asked through LDC (a wait for an object's spread by its id), so with the default
   level every `fsync` on the real store fails until then: the branch is not merged before it.
+  After it: piece 5, the answers (decision 118; the paper's end), worked out. In hand: points 1 and 2 there, in worktree
+  `build/wt-answers`, branch `feature/answers` off `feature/bounded-wait`: the rule in `docs/operations.md`, the red tests, then the
+  code. Asked through LDC: whether Dagda's read waits for a copy to come within reach.
   Decided in it, reasons in the paper: old handles and old inodes fail (EIO, ESTALE) and are never tried in the new founding.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
@@ -1148,3 +1151,7 @@ All Tom's: 1 to 15 on 2026-12-06, 16 to 24 on 2026-12-07, 25 to 31 on 2026-12-08
 117. **A piece is committed once one node has it on disk, and only `fsync` waits for the spread (Ath, 2026-12-26).** Reason: put at
      `replicated` first, a node cut off commits nothing and its mount fills, against rules 2 and 3. `fsync` short of the spread
      answers EIO, keeps the data, and says so each time until the copies are there. The mount may choose the one-node level.
+118. **A piece the store finally does not hold, and the file still names, is EIO at once with one event, and the file stays (Ath,
+     2026-12-26).** Reason: Dagda's `named_and_gone` covers only references its store holds, and a file's extents are not one, so Ath judges
+     it from the final "not found", after planning the read again once. A piece out of reach is EIO too, but is asked for again and never
+     said to be gone.
