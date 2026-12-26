@@ -2,6 +2,19 @@
 
 The record, newest first, with the gate counts.
 
+## A volume is its identity, made and ended by explicit acts (decisions 109, 111 to 114, 2026-12-26)
+
+On `feature/cluster-conform`, the conforming paper's piece 1. A volume's space is named by a random identity and made by one
+node (`volume/catalogue.h`, `volume/choose`, `node/making`, `node::found`); the acts are `node/create` and `node/end`, over
+ports with fakes, with the maker's durable mark in `adapters/making_marks`. An unknown volume is `unavailable`, since its
+entry may not have arrived. Not yet reachable by a command: the root and the operator route are still to come.
+
+Red on stubs: the nine of `volume/choose`, and 16 of the acts and the marks. Then on saturn with Dannan 0.15.0 and Dagda
+31dd64440: 122 of 122 named, 1125 of 1125 once, `check` clean. `release` cannot run on this branch before Dagda's release.
+
+- `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp` was first red by the code's fault: the maker never
+  founded unless it had the lowest node id (decision 114).
+
 ## `lseek` finds data and holes (D.10, decision 108, 2026-12-26)
 
 On `feature/dagda-0.9`. `SEEK_DATA` and `SEEK_HOLE` are answered by the engine from the file's extents, by a new operation,

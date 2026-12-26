@@ -146,14 +146,14 @@ Answered (LDC, 2026-12-26, relaying Dagda and Tom):
 - Entries 128 to 131, at sha256 f3dba9e4 (2026-12-26): no objection. By 130 that mark is part of the set's loss mark and is
   readable at any later start, so piece 7 can look for it at start and need not have heard the event.
 - From the round on entries 89 to 114: `create` with `--id` and `end` answer `unavailable`, not `not_found`, for a volume this node does not
-  know, since its entry may not have arrived. In 1c's code and tests; not yet run.
+  know, since its entry may not have arrived. Done, with 1c.
 
 ## Live hosts
 
 None. `athd` has never been installed and no Ath volume exists, so nothing is migrated. No `athd` is installed before it
 runs on contract 2 (LDC, 2026-12-26).
 
-## Piece 1b, worked out (written, compiled)
+## Piece 1b, worked out (done)
 
 - `ath/node/making.{h,cpp}`, new: what `ath volume create` is told, `Making{name, meta::Limits limits, Edit::Root root}`, read
   with Dannan's `config::Reader` from flags alone (no variables, no file): `--name-max`, `--symlink-max`,
@@ -178,7 +178,7 @@ runs on contract 2 (LDC, 2026-12-26).
   lowest node id, up first, still founds nothing and holds no founding up. The maker founds by its own call,
   `node::found` (decision 114): Dagda's maintenance would found only on the lowest node id.
 
-## Piece 1c, worked out (on `feature/cluster-conform`)
+## Piece 1c, worked out (done, but for the root and the route)
 
 The act is a class of its own, `ath/node/create.{h,cpp}`, given a `volume::Catalogue&` and a port that opens a volume's space
 here with its founding and answers once the head is durable on this node. The root adapts that port over Dagda.
@@ -207,7 +207,7 @@ here with its founding and answers once the head is durable on this node. The ro
   Dannan's (decision 113). Ath writes the acts behind a port, with a fake; the adapter follows once Dannan has built the route.
 - Settled by `context_v10.h`: `directory_slots` caps nothing (a set holds any number of entries), so a volume keeps the default, 1.
 
-## Piece 2, worked out (nothing written)
+## Piece 2, worked out (2a, 2b and 2e's door written, not yet run)
 
 Nothing has been released, so the hello, the welcome and the proof change in place and stay version 1.
 

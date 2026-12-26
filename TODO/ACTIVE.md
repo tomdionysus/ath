@@ -32,26 +32,15 @@ Baseline on `feature/dagda-0.9`: 1096 of 1096 on jupiter, `check` clean.
 
 IN PROGRESS: conforming to the cluster design, draft 4g (Tom, 2026-12-26, relayed by LDC; decision 109). The pieces, their
 order and what Ath needs from Dannan and Dagda are in `TODO/2026-12-26-cluster-conform.md`. Questions go to LDC.
-  Piece 1, volume identity, in the worktree `build/wt-conform`, branch `feature/cluster-conform`, rebased on `lseek`. 1a and 1b
-  are one local commit, not pushed; 1c is in its tree, uncommitted. RUNNING on saturn since
-  2026-12-26 18:10Z (claim `conform`, which `build/conform/queue.zsh` releases): `build/conform/acts.zsh`, the acts red on
-  stubs, then written, the named tests, the suite once, `check`. Results: `build/conform/acts-{red,green,suite,check}.out`.
-  Until it ends, nothing in the worktree is edited. An earlier run failed on a shadowed name in a test, since mended; `create
-  --id` and `end` now answer `unavailable` for a volume not known here.
-    1a. `volume/catalogue.h` and `volume/choose`: nine tests seen red on a stub, then green (jupiter, 2026-12-26).
-    1b. One maker in place of founders, the space named by the identity, the settings for making gone. 102 of 103 named, 2026-12-26.
-        The one red, `MergedJoinerTest.ANodeUpBeforeTheMakerFoundsNothingAndHoldsNoFoundingUp`, was the code's fault: Dagda's
-        maintenance founds only on the lowest node id present, so a maker of any other id never founded. Mended by
-        `node::found`, the maker's own call (decision 114); not yet run.
-    1c. The acts `create` and `end` (`node/create`, `node/end`, `adapters/making_marks`, `test/fakes/volume_fakes.h`), behind
-        ports with fakes. Still to write: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
-        piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
-  Then: record in COMPLETED, commit (1b's commit gets a body, 1c is its own), push, tell LDC the counts.
+  Piece 1, volume identity and the acts `create` and `end`: done on `feature/cluster-conform` (worktree `build/wt-conform`), pushed;
+  1125 of 1125 (`TODO/COMPLETED.md`). Left of it: the root's `Founder`, over `node::found`, on a thread that may wait; `keep`, with
+  piece 7; the adapter to Dannan's operator route, once Dannan has built it (decision 113).
   Piece 2, the hello and the proof by identity, is worked out in the conforming paper's end, 2a to 2e. In the worktree
-  `build/wt-hello`, branch `feature/client-identity` off 1b's commit, local commits, not compiled, not pushed: 2a and 2b (one
-  commit), and 2e's door (`ClientDoor` asks a function for each volume; the root's list behind it is to be written).
-  Next for them: rebase on 1c once it is committed, then `build/conform/hello.zsh <ip> <jobs>` on claimed cores (reds first,
-  from `build/conform/2/broken/`, then green, the suite once, `check`).
+  `build/wt-hello`, branch `feature/client-identity`, rebased on piece 1, not pushed: 2a and 2b (one commit), and 2e's door
+  (`ClientDoor` asks a function for each volume; the root's list behind it is to be written). QUEUED: `build/conform/queue-hello.zsh`
+  waits for two cores (claim `conform`), runs `hello.zsh` (reds first, from `build/conform/2/broken/`, then green, the suite once,
+  `check`) and releases them. Results: `build/conform/hello-{red,green,suite,check}.out`. Until it ends nothing in that worktree
+  is edited. Then: record, push, tell LDC the counts; then the root's list of volumes, 2c and 2d.
   Locks when a set loses state: a fault found by reading, 2026-12-26; the mend is planned in the conforming paper's piece 6 and
   decision 115, nothing built. It uses `lease_wait_left` and `slot_of`, which Dannan is adding; LDC has put Ath's two readings to
   Dannan, to be corrected if wrong. HOLD from Dannan: no change over several keys or several sets; Ath uses none.
