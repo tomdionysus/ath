@@ -363,3 +363,31 @@ So the write and the wait are two steps:
 
 Asked of Dagda through LDC (the adapter waits, the rest does not): a wait for an object's spread by its id, since a ticket is the
 writing node's own and is lost with a restart or when a client moves to another store node.
+
+## Piece 5, worked out, not built: the answers
+
+Read from `reason.h` and `context_v10.h` (2026-12-26). Ath's ports keep the faults they have; an adapter turns a reason into one,
+so nothing above the adapters names Dannan's or Dagda's reasons.
+
+What can be built now, on the ports and fakes (branch `feature/answers`, off `feature/bounded-wait`):
+
+1. **A piece that is gone.** `PieceStore::get` answers `not_found` for a piece no node holds, and that is final. Dagda gives
+   `named_and_gone` only for a reference its own store holds; a path only Ath knows is not one. So both that and a plain, final "not found"
+   are `not_found` here. Under a hand-over neither is final, and the adapter answers `unavailable`.
+2. A read that meets `not_found` plans the part again once, since its extents may have been replaced and the old piece collected. If the
+   file still names the same object there, the piece is gone: the read gives EIO at once, and one error event names the file (inode and
+   generation), the place and the object. Told once for each file and object, in a bounded memory; forgetting repeats an event, no more.
+   The file and its other pieces stay readable and writable, and a write over the place mends it.
+3. **Copies out of reach** (`unavailable`, `timed_out`): EIO, and the next read asks again. Nothing is remembered. Whether Dagda's
+   read waits for a copy to come within reach up to its deadline, or answers at once, is not said in the header: asked through LDC. If
+   at once, Ath needs the event to wait on, never a retry on a timer.
+
+What waits for the Dannan repin, in the adapters (`reason.h` is not in the private prefix):
+
+- `arriving`, `change_pending`, `directory_recovering`, `lease_wait`: waited for to the caller's deadline, on the contract's event; at
+  the deadline `timed_out`. To read then: which event tells of each, `lease_wait` alone carrying its time.
+- `no_majority`: `unavailable` at once, for the decided call only.
+- `timed_out` alone means "sent, and may yet land"; `refused`, `unavailable`, `cancelled` and `invalid` mean nothing was sent. The
+  lock and prefix adapters answer `unavailable` in places for a change that may have landed: each is read against this then.
+- `domain_ended`: a new state of a served volume, every call EIO; what was unwritten goes to late data (piece 7).
+- `no_such_class`, `options_differ`, `version_refused`, `format_not_read`: a fault of the set-up, refused at start by name.
