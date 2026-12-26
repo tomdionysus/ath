@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 
 #include "ath/client/message.h"
 #include "dannan/contract/completion.h"
@@ -35,11 +36,11 @@ class Connection {
 
   // Drops the connection there is, whose unanswered requests are then answered unavailable, and
   // connects to `server`, naming the client's session by `token`: the store node goes on with the one it
-  // has of that name, if it has one. Answered once, on `executor`, by the deadline: a success, or a
-  // fault and then nothing is connected. Should the connection made be lost, but for another connect,
+  // has of that name, if it has one. Answered once, on `executor`, by the deadline: the id of the
+  // founding the store node serves the volume in, or a fault and then nothing is connected. Should the connection made be lost, but for another connect,
   // `lost` is called once on `executor`, whether or not a request is under way: what is sent on a
   // connection already gone has an outcome nobody knows, for want of having been told. Any thread.
-  virtual void connect(size_t server, const SessionToken& token, Deadline deadline, Executor executor, Done<Outcome<dannan::contract::Nothing>> done,
+  virtual void connect(size_t server, const SessionToken& token, Deadline deadline, Executor executor, Done<Outcome<std::string>> done,
                        std::function<void()> lost) = 0;
 
   // Sends `request` and answers, once and on `executor`, with the store node's answer, or unavailable

@@ -185,12 +185,31 @@ TEST(ClientHelloTest, AHelloAndItsAnswerAreReadBackAndNothingElseIs) {
   std::fill_n(nameless.begin() + 1, sizeof(volume::VolumeId), uint8_t{0});
   EXPECT_FALSE(decode_hello(nameless));
 
-  for (const Welcome each : {Welcome::welcome, Welcome::refused, Welcome::unavailable}) EXPECT_EQ(decode_welcome(encode(each)), each);
+  for (const Welcomed& each : {Welcomed{Welcome::welcome, "0a9f"}, Welcomed{Welcome::refused, {}}, Welcomed{Welcome::unavailable, {}}}) {
+    EXPECT_EQ(decode_welcome(encode(each)), each);
+  }
   EXPECT_FALSE(decode_welcome(Bytes{}));
   EXPECT_FALSE(decode_welcome(Bytes{protocol_version}));
   EXPECT_FALSE(decode_welcome(Bytes{protocol_version, 3}));
-  EXPECT_FALSE(decode_welcome(Bytes{protocol_version, 0, 0}));
-  EXPECT_FALSE(decode_welcome(Bytes{protocol_version + 1, 0}));
+  EXPECT_FALSE(decode_welcome(Bytes{protocol_version + 1, 0, 'a'}));
+}
+
+// A client that does not learn the founding cannot tell a new one, so a welcome without it is no welcome.
+TEST(ClientHelloTest, AWelcomeNamesItsFoundingAndNoOtherAnswerDoes) {  // decision 109, 2c
+  const std::string longest(founding_max, 'f');
+  EXPECT_EQ(encode(Welcomed{Welcome::welcome, longest}).size(), welcome_max);
+  EXPECT_EQ(decode_welcome(encode(Welcomed{Welcome::welcome, longest})), (Welcomed{Welcome::welcome, longest}));
+  const std::vector<Welcomed> wrong = {
+      {Welcome::welcome, {}},   {Welcome::welcome, longest + "f"}, {Welcome::welcome, "0A"},
+      {Welcome::welcome, "0g"}, {Welcome::refused, "0a"},          {Welcome::unavailable, "0a"},
+  };
+  for (const Welcomed& each : wrong) {
+    SCOPED_TRACE(std::to_string(static_cast<int>(each.answer)) + " " + each.founding);
+    EXPECT_THROW(encode(each), std::invalid_argument);
+    Bytes bytes{protocol_version, static_cast<uint8_t>(each.answer)};
+    bytes.insert(bytes.end(), each.founding.begin(), each.founding.end());
+    EXPECT_FALSE(decode_welcome(bytes));
+  }
 }
 
 }  // namespace

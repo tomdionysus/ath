@@ -44,14 +44,14 @@ void ClientDoor::Client::start() {
                    [self = shared_from_this()](const std::string& why) { self->ended(why); });
 }
 
-void ClientDoor::Client::serve(Asked asked, std::function<void()> gone) {
-  asio::post(_stream->get_executor(), [self = shared_from_this(), asked = std::move(asked), gone = std::move(gone)]() mutable {
+void ClientDoor::Client::serve(const std::string& founding, Asked asked, std::function<void()> gone) {
+  asio::post(_stream->get_executor(), [self = shared_from_this(), welcome = client::encode(client::Welcomed{Welcome::welcome, founding}), asked = std::move(asked), gone = std::move(gone)]() mutable {
     if (self->_state != State::let_in) return gone();
     self->_state = State::served;
     self->_asked = std::move(asked);
     self->_gone = std::move(gone);
     self->_messages->allow(client::request_max);
-    self->_messages->send(client::encode(Welcome::welcome));
+    self->_messages->send(std::move(welcome));
     self->_unread.reset();
   });
 }
@@ -136,7 +136,7 @@ void ClientDoor::Client::requested(const data::Bytes& message, const std::shared
 
 void ClientDoor::Client::send_off(Welcome why) {
   _state = State::over;
-  _messages->send(client::encode(why));
+  _messages->send(client::encode(client::Welcomed{why, {}}));
   _messages->close();
 }
 

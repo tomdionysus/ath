@@ -23,7 +23,7 @@ namespace asio = boost::asio;
 
 using client::Response;
 using dannan::contract::Fault;
-using Connected = dannan::contract::Outcome<dannan::contract::Nothing>;
+using Connected = dannan::contract::Outcome<std::string>;
 using Answered = dannan::contract::Outcome<Response>;
 
 // One connect and the connection it made, on the strand. Its callbacks hold it weakly: once it is let go
@@ -37,7 +37,7 @@ class StreamConnection::Link : public std::enable_shared_from_this<Link> {
   bool connecting() const { return _state == State::connecting; }
 
   void reached(std::shared_ptr<dannan::listen::Stream> stream, data::Bytes hello) {
-    const MessageStream::Bounds bounds{client::encode(client::Welcome::welcome).size(), std::numeric_limits<size_t>::max()};
+    const MessageStream::Bounds bounds{client::welcome_max, std::numeric_limits<size_t>::max()};
     _messages = std::make_shared<MessageStream>(std::move(stream), bounds);
     _messages->start(
         [weak = weak_from_this()](const data::Bytes& message, const std::shared_ptr<MessageStream::Hold>&) {
@@ -102,9 +102,9 @@ class StreamConnection::Link : public std::enable_shared_from_this<Link> {
     for (Waiting& one : all.mapped()) dannan::contract::answer_now<Answered>(one.executor, std::move(one.done), Answered::success(*response));
   }
 
-  void greeted(std::optional<client::Welcome> welcome) {
+  void greeted(std::optional<client::Welcomed> welcome) {
     if (!welcome) return fail(Fault::invalid, "the store node did not answer the hello as this version does");
-    switch (*welcome) {
+    switch (welcome->answer) {
       case client::Welcome::refused:
         return fail(Fault::refused,
                     "the store node refuses this client: its volume has ended, or its capability is not there, has ended, or is another certificate's");
@@ -116,7 +116,7 @@ class StreamConnection::Link : public std::enable_shared_from_this<Link> {
     _state = State::open;
     _messages->allow(client::response_max);
     _log.info(_name + ": connected");
-    dannan::contract::answer_now<Connected>(_executor, std::move(_done), Connected::success());
+    dannan::contract::answer_now<Connected>(_executor, std::move(_done), Connected::success(std::move(welcome->founding)));
   }
 
   const std::string _name;
@@ -149,7 +149,7 @@ StreamConnection::~StreamConnection() {
 }
 
 void StreamConnection::connect(size_t server, const client::SessionToken& token, Deadline deadline, Executor executor,
-                               Done<Outcome<dannan::contract::Nothing>> done, std::function<void()> lost) {
+                               Done<Outcome<std::string>> done, std::function<void()> lost) {
   const Server& to = _servers.at(server);
   auto link = std::make_shared<Link>(to.host + ":" + std::to_string(to.port), std::move(executor), std::move(done), std::move(lost), _log);
   _schedule(deadline, [strand = _strand, weak = std::weak_ptr<Link>(link)] {

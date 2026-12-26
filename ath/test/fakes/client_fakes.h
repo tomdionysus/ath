@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,8 @@ class ConnectionFake final : public client::Connection {
   struct Server {
     std::function<void(const client::Request&, client::Requests::Send)> serve;
     bool up = true;
+    // The founding it welcomes a client into.
+    std::string founding = "f1";
   };
   struct Sent {
     size_t server = 0;
@@ -49,9 +52,9 @@ class ConnectionFake final : public client::Connection {
 
   size_t servers() const override { return nodes.size(); }
 
-  void connect(size_t server, const client::SessionToken& token, Deadline, Executor executor, Done<Outcome<dannan::contract::Nothing>> done,
+  void connect(size_t server, const client::SessionToken& token, Deadline, Executor executor, Done<Outcome<std::string>> done,
                std::function<void()> lost) override {
-    using Answer = Outcome<dannan::contract::Nothing>;
+    using Answer = Outcome<std::string>;
     _lost = nullptr;
     drop();
     tried.push_back({server, _time.now()});
@@ -62,7 +65,7 @@ class ConnectionFake final : public client::Connection {
       _lost = [executor, lost = std::move(lost)] { boost::asio::post(executor, lost); };
     }
     dannan::contract::answer_now<Answer>(executor, std::move(done),
-                                         up ? Answer::success() : Answer::failure(dannan::contract::Fault::unavailable, "no store node there"));
+                                         up ? Answer::success(nodes.at(server).founding) : Answer::failure(dannan::contract::Fault::unavailable, "no store node there"));
   }
 
   void send(const client::Request& request, Executor executor, Done<Outcome<client::Response>> done) override {

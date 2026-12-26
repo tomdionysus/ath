@@ -112,6 +112,7 @@ class ClientDoorTest : public ::testing::Test {
 
   void serve(const std::shared_ptr<ClientDoor::Client>& client) {
     client->serve(
+        founding,
         [this](Request request, client::Requests::Send send) {
           asked.push_back(request.number);
           sends.push_back(std::move(send));
@@ -150,7 +151,7 @@ class ClientDoorTest : public ::testing::Test {
     sends[which](response);
   }
 
-  static std::vector<Bytes> told(Welcome welcome) { return {client::encode(welcome)}; }
+  std::vector<Bytes> told(Welcome answer) const { return {client::encode(client::Welcomed{answer, answer == Welcome::welcome ? founding : ""})}; }
 
   using Numbers = std::vector<uint64_t>;
 
@@ -174,6 +175,8 @@ class ClientDoorTest : public ::testing::Test {
   // What this node knows of each volume.
   std::map<volume::VolumeId, ClientDoor::Found> volumes;
   bool serves = true;
+  // What this node serves its clients in.
+  std::string founding = "a1";
   std::vector<std::shared_ptr<ClientDoor::Client>> let_in;
   Numbers asked;
   std::vector<client::Requests::Send> sends;
@@ -228,6 +231,29 @@ TEST_F(ClientDoorTest, AClientIsHandedOnWithWhatItMayDoAndWelcomedWhenServed) {
   _tasks.pass(1min);
   ask(guest, 2);
   EXPECT_EQ(asked, (Numbers{1, 2}));
+  EXPECT_EQ(gone, 0);
+}
+
+TEST_F(ClientDoorTest, AClientIsToldTheFoundingItIsServedInAndNotTheOneItWasLetInTo) {  // decision 109, 2c
+  serves = false;
+  const Guest& guest = connect(hello());
+  ASSERT_EQ(let_in.size(), 1U);
+  founding = "b2";
+  serve(let_in[0]);
+  _tasks.drain();
+  ASSERT_EQ(guest.heard.size(), 1U);
+  EXPECT_EQ(client::decode_welcome(guest.heard[0]), (client::Welcomed{Welcome::welcome, "b2"}));
+}
+
+TEST_F(ClientDoorTest, NoClientIsWelcomedToNoFounding) {
+  serves = false;
+  const Guest& guest = connect(hello());
+  ASSERT_EQ(let_in.size(), 1U);
+  founding.clear();
+  EXPECT_THROW(serve(let_in[0]), std::invalid_argument);
+  let_in[0]->turn_away();
+  _tasks.drain();
+  EXPECT_EQ(guest.heard, told(Welcome::unavailable));
   EXPECT_EQ(gone, 0);
 }
 

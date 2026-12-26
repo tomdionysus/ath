@@ -128,6 +128,11 @@ class ClientNodes : public ::testing::Test {
     tasks.pass(std::chrono::seconds(1));
     ASSERT_EQ(connection.server(), 1u);
   }
+  // The cluster is founded again: no store node knows the client, and each welcomes it into `founding`.
+  void found_again(const std::string& founding) {
+    for (StoreNode* node : {&first, &second}) node->knows = false;
+    for (auto& node : connection.nodes) node.founding = founding;
+  }
 
   boost::asio::io_context io;
   TimeFake time;
