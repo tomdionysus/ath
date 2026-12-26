@@ -272,16 +272,23 @@ Nothing has been released, so the hello, the welcome and the proof change in pla
     `merged::Usage`, `lock::RegisterLocks`, `lock::Walk`, `adapters::AgreedLockRegisters`. Settle for each whether it is told or made anew
     by the root. Begun with the engine, by reading:
     - Its holds and kept copies go as the sessions end (`end_session`) and as the mount lets go.
-    - A fault to design for: a change already posted to the work executor could commit on the new founding's head with the last one's
-      inode numbers. Counting foundings when the call comes in is not enough, since the head may change between that check and the
-      commit; the mutation must be able to tell which founding the state it is given is of. `context_v10.h`
-      (2bd42dd22) does not say what becomes of a space already open at a founding again. Asked of Dagda through LDC, 2026-12-26:
-      does a commit or read through it fail by name from then on, the host opening it anew in the new founding? That is what Ath
-      would build on. Until answered, the engine's part of 2d waits; the sessions' part does not.
+    - A change already posted to the work executor may commit after the founding changed. Corrected the same day, on reading 4.9 of 4g:
+      on a node going on that is no fault, its spaces, their heads and the inode numbers being carried on. It is one on a former
+      member that joins, whose old spaces are set aside: the change must fail, or land in what was brought, never in the new
+      space. `context_v10.h` (2bd42dd22) does not say; asked of Dagda through LDC. Until answered, the engine's part of 2d waits.
     - `merged::SubtreeUsage` needs nothing: its count is of the tree it is brought to, by the difference or by a walk, whichever founding.
     - `lock::Walk` is told nothing: each of its steps is conditional on the register it read. The root calls `begin()` once the new
       founding is served, as at a start, since what it had walked says nothing of the new one.
-    - Still to read: `lock::RegisterLocks`, `adapters::AgreedLockRegisters`.
+    - `adapters::AgreedLockRegisters` is told nothing: it keeps its watchers and nothing of the volume.
+    - `lock::RegisterLocks` is told, by `founded()`. What a holder has is kept by place, and a lock on bytes already held is granted without
+      waiting for the fence; on a joined member the place may now be another file's. And a `record` under way, asked again until it
+      is made, would raise the new table's fence by a clock of the old head, which the new one may never cover: no lock on that file
+      would be granted again. So every holder loses what it had, as when its lease is ended by another, every lock asked for and every
+      `record` under way fails, what was seen of other leases is forgotten, and the old lease is ended. The same on a node going on:
+      `Filesystem::founded` has failed its handles there already. A client's session is told before its locks are stopped, so that
+      stopping them writes nothing.
+    - Found on the way, not designed: a fence carried into the new founding may name a clock only the members given up had. Nobody's
+      head covers it, so every lock on that file waits and fails for ever, against rule 1. It belongs with the lock mend (piece 6).
     - Leaning: told, not made anew, because `Filesystem` and `Mount` of a store node's own mount hold references to it.
 - **2e. The door's volumes.** They are fixed when the door is made, and a volume is now made and ended on a running node. The door
   is given a function from an identity to the volume served, or to why not: not served here is `unavailable`, as now; known here
